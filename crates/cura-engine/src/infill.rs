@@ -201,7 +201,7 @@ fn scan(
                     if zigzag {
                         trail.push(pt(x, y));
                         match from {
-                            Some(f) => link(&t, f, i, &trail, out),
+                            Some(f) => link(&t, f, i, &trail, p.connect, out),
                             None => first_trail = Some((trail.clone(), i)),
                         }
                         trail.clear();
@@ -219,7 +219,7 @@ fn scan(
         }
         if let (Some(f), Some((start, i))) = (from, first_trail) {
             trail.extend(start);
-            link(&t, f, i, &trail, out);
+            link(&t, f, i, &trail, p.connect, out);
         }
     }
     cuts.sort_unstable_by_key(|c| (c.0, c.1));
@@ -249,9 +249,14 @@ fn scan(
 }
 
 /// `ZigzagConnectorProcessor`: every other stretch of the edge between two lines is printed.
-fn link(t: &Turn, from: C, to: C, trail: &[Pt], out: &mut Vec<Poly>) {
-    if from.rem_euclid(2) == 0 {
+/// Where the edge comes back to the line it left, it is printed too, all the way only if
+/// everything is to hold together.
+fn link(t: &Turn, from: C, to: C, trail: &[Pt], whole: bool, out: &mut Vec<Poly>) {
+    if from.rem_euclid(2) == 0 || from == to {
         let mut l: Poly = trail.iter().map(|q| t.undo(q.x as C, q.y as C)).collect();
+        if from == to && !whole {
+            l.pop();
+        }
         l.dedup();
         if l.len() > 1 && (from - to).abs() <= 1 {
             out.push(l);

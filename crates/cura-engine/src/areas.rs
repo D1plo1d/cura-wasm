@@ -412,6 +412,21 @@ fn gradual(layers: &mut [Layer], cfg: &Cfg) {
     }
 }
 
+/// The part of a support that touches the model, and a line's width around it
+fn interface(support: &Shape, solid: &Shape, width: C, offset: C, min_area: f64) -> Shape {
+    let mut s = support.offset(width / 2).intersection(solid).offset(width).intersection(support);
+    if offset != 0 && !s.is_empty() {
+        s = s.offset(offset);
+        if offset > 0 {
+            s = s.intersection(support);
+        }
+    }
+    if min_area > 0.0 {
+        s.remove_small(min_area, false);
+    }
+    s
+}
+
 /// Columns under whatever would hang in the air.
 pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -> Vec<SupportLayer> {
     let n = outlines.len();
@@ -423,7 +438,6 @@ pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -
     let tan = cfg.support_angle.min(89.9).to_radians().tan();
     let reach = (tan * lh as f64) as C;
     let smooth = (400.0 / lh as f64).round().max(1.0) as usize;
-    let empty = Shape::new();
     let floor = |i: usize| belt.map(|b| b.floor(h.top(i), REACH));
 
     // What hangs over the layers below
@@ -493,12 +507,18 @@ pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -
             }
             here = here.union(&grown);
         }
+        let fresh = !here.is_empty();
         let above = &areas[i + 1];
         if !above.is_empty() || !here.is_empty() {
             let mut joined = above.union(&here);
-            if cfg.support_join_distance > 0 && joined.0.len() > 1 {
-                let d = cfg.support_join_distance / 2;
-                joined = joined.union(&joined.offset(d).offset(-d));
+            let d = cfg.support_join_distance;
+            // Gaps close up where something new comes in; what was closed above mostly stays so.
+            if d > 0 && (fresh || i % 5 == 0) {
+                // Growing this far makes every small corner cross many others, so a coarse outline
+                // is used. It only adds; the exact one is joined back in.
+                let (r, rough) = (Join::Round, Simplify { resolution: 1000, deviation: 50, area_deviation: 0 });
+                let grown = joined.offset(-half).simplify(&rough).offset_with(d + half, r).simplify(&rough);
+                joined = grown.offset_with(-d, r).union(&joined);
             }
             let mut solid = outlines[i].clone();
             if i as C >= bottom_gap && (bottom_gap > 0 || stairs > 1) {
@@ -552,27 +572,27 @@ pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -
         if a.is_empty() {
             return;
         }
-        let gather = |range: std::ops::Range<usize>| {
+        let gather = |range: std::ops::RangeInclusive<usize>| {
             let mut m = Shape::new();
-            for l in range.step_by(1) {
-                m = m.union(outlines.get(l).unwrap_or(&empty));
+            for o in range.filter_map(|l| outlines.get(l)) {
+                m.push_all(o);
             }
-            m
+            m.merged()
         };
+        let mut rest = a.clone();
+        let top_gap = ((cfg.support_top_distance + lh - 1) / lh) as usize;
+        if bottom > 0 && i as C >= bottom_gap {
+            let low = i - bottom_gap as usize;
+            let solid = gather(low.saturating_sub(bottom)..=low);
+            s.bottom = interface(&rest, &solid, cfg.support_bottom_line_width, cfg.support_bottom_offset, cfg.minimum_bottom_area);
+            rest = rest.difference(&s.bottom);
+        }
         if roof > 0 {
-            s.roof = a.intersection(&gather(i + gap..i + gap + roof)).offset(cfg.support_roof_offset);
-            s.roof.remove_small(cfg.minimum_roof_area, false);
+            let solid = gather(i + top_gap..=i + top_gap + roof);
+            s.roof = interface(&rest, &solid, cfg.support_roof_line_width, cfg.support_roof_offset, cfg.minimum_roof_area);
+            rest = rest.difference(&s.roof);
         }
-        if bottom > 0 {
-            let low = i as isize - bottom_gap as isize;
-            let from = (low - bottom as isize + 1).max(0) as usize;
-            if low >= 0 {
-                s.bottom = a.intersection(&gather(from..low as usize + 1)).offset(cfg.support_bottom_offset);
-                s.bottom.remove_small(cfg.minimum_bottom_area, false);
-                s.bottom = s.bottom.difference(&s.roof);
-            }
-        }
-        s.infill = a.difference(&s.roof).difference(&s.bottom);
+        s.infill = rest;
         s.infill.remove_small(0.1, false);
     });
     out

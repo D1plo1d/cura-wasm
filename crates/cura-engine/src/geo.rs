@@ -528,9 +528,9 @@ fn offset_contour(src: &[Pt], d: f64, join: Join, out: &mut Vec<Poly>) {
         Join::Miter(l) if l > 2.0 => 2.0 / (l * l),
         _ => 0.5,
     };
-    // Clipper's default: an arc may stray a quarter of a micron.
-    let steps = std::f64::consts::PI / (1.0 - 0.25 / d.abs().max(0.25)).acos().max(1e-3);
-    let steps = steps.min(d.abs() * std::f64::consts::PI) / std::f64::consts::TAU;
+    // An arc may stray 10 microns, as CuraEngine asks for, or a quarter of the distance.
+    let stray = 10f64.min(d.abs() * 0.25);
+    let steps = std::f64::consts::PI / (1.0 - stray / d.abs()).acos() / std::f64::consts::TAU;
     let mut p = Vec::with_capacity(n * 2);
     let mut push = |x: f64, y: f64| p.push(Pt { x: x.round() as i32, y: y.round() as i32 });
     let mut nk = normal(src[n - 1], src[0]);
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(l.iter().map(|l| length(l, false)).sum::<C>(), 7000);
         assert_eq!(Shape(vec![square(0, 9), square(20, 30)]).parts(true).len(), 2);
         let round = a.offset_with(1000, Join::Round).area();
-        assert!((round - (100e6 + 40e6 + std::f64::consts::PI * 1e6)).abs() < 1e4, "{round}");
+        assert!((round - (100e6 + 40e6 + std::f64::consts::PI * 1e6)).abs() < 1e5, "{round}");
     }
 
     #[test]

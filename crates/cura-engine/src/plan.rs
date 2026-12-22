@@ -1333,7 +1333,7 @@ impl<'a> Planner<'a> {
                     shift: 0,
                     z: self.p.z,
                     origin: pt(0, 0),
-                    connect: c.zig_zaggify_support && !zigzag && kind != "concentric",
+                    connect: if zigzag { c.support_connect_zigzags } else { c.zig_zaggify_support && kind != "concentric" },
                     simplify: c.simplify_plain(),
                 };
                 let f = infill::generate(&inner, &p, &ws);

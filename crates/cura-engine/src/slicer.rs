@@ -134,7 +134,7 @@ fn layer(m: &Mesh, faces: &[u32], z: i32, start_of: &mut [u32], simplify: &Simpl
 fn join_open(mut open: Vec<Poly>, closed: &mut Vec<Poly>) {
     const NEGLECTED: C = 20;
     const LARGEST: C = 10_000;
-    for (max, reverse) in [(NEGLECTED, false), (NEGLECTED, true), (LARGEST, false), (LARGEST, true)] {
+    for (max, reverse) in [(NEGLECTED, false), (LARGEST, true)] {
         loop {
             // (gap, end of this, start of that, that one is backwards)
             let mut best: Option<(C, usize, usize, bool)> = None;
@@ -143,6 +143,8 @@ fn join_open(mut open: Vec<Poly>, closed: &mut Vec<Poly>) {
                     best = Some((g, a, b, r));
                 }
             };
+            // Two chains that begin at the same spot
+            let mut heads: Option<(C, usize, usize)> = None;
             let mut starts = Grid::new(max.max(100));
             for (i, p) in open.iter().enumerate() {
                 starts.insert(p[0], (i, false));
@@ -154,13 +156,31 @@ fn join_open(mut open: Vec<Poly>, closed: &mut Vec<Poly>) {
                 let end = p[p.len() - 1];
                 starts.near(end, max, |q, (k, r)| {
                     if !(k == i && r) {
-                        // A chain may close on itself only over a gap much shorter than itself.
-                        if k != i || length(p, false) >= 3 * dist(q, end) {
-                            offer(dist2(q, end), i, k, r);
-                        }
+                        offer(dist2(q, end), i, k, r);
                     }
                     true
                 });
+            }
+            if reverse {
+                for (i, p) in open.iter().enumerate() {
+                    starts.near(p[0], max, |q, (k, r)| {
+                        if !r && k > i {
+                            let d = dist2(q, p[0]);
+                            if d <= max * max && heads.is_none_or(|x: (C, usize, usize)| d < x.0) {
+                                heads = Some((d, i, k));
+                            }
+                        }
+                        true
+                    });
+                }
+            }
+            if let Some((_, a, b)) = heads.filter(|h| best.is_none_or(|b| h.0 < b.0)) {
+                let mut first = std::mem::take(&mut open[a]);
+                first.reverse();
+                first.append(&mut open[b]);
+                open[a] = first;
+                open.swap_remove(b);
+                continue;
             }
             let Some((_, a, b, r)) = best else { break };
             if a == b {

@@ -164,6 +164,16 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         .collect();
     drop(outlines);
     lap(&mut timer, "walls");
+    let mut n = n;
+    if c.remove_empty_first_layers && belt.is_none() {
+        // Slivers too thin to print would leave the rest hanging in the air.
+        let empty = (0..n).take_while(|&i| layers.iter().all(|m| m[i].parts.is_empty())).count();
+        layers.iter_mut().for_each(|m| drop(m.drain(..empty)));
+        n -= empty;
+        if n == 0 {
+            return Err("There is nothing thick enough to print.".into());
+        }
+    }
     if !progress(0.45, "Skin and infill") {
         return stop();
     }
