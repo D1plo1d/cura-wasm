@@ -110,6 +110,7 @@ for (const [size, options] of [["phone", phone], ["small phone", small], ["deskt
         assert.equal(name, "Sample vase.gcode");
         assert.match(g, /;LAYER:213\n/);
         assert.match(g, /;TYPE:SKIRT/);
+        assert.match(g, /;nozzle_diameter = 0.4\n;filament_type = PLA\n;filament_colour = #\w{6}\n/);
         assert.match(g, /M104 S|M109 S/);
         // The slider goes through the layers
         const b = await page.locator("#core").boundingBox();

@@ -515,6 +515,13 @@ impl<'a> Writer<'a> {
             ";TARGET_MACHINE.NAME:{name}\n;Generated with cura-wasm {} (a port of CuraEngine 5.14)\n",
             env!("CARGO_PKG_VERSION")
         );
+        // For print queues, which match a file with a printer that can make it, as other slicers write it
+        head += &format!(";nozzle_diameter = {}\n", c.machine_nozzle_size as f64 / 1000.0);
+        for (key, value) in [("filament_type", &c.filament_type), ("filament_colour", &c.filament_colour)] {
+            if !value.is_empty() {
+                head += &format!(";{key} = {}\n", value.replace(['\n', '\r'], " "));
+            }
+        }
         let mut g = head.into_bytes();
         g.append(&mut self.out.gcode);
         self.out.gcode = g;

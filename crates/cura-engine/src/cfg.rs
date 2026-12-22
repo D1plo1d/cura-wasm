@@ -169,6 +169,7 @@ settings! {
         skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
+        filament_type filament_colour
         machine_name machine_gcode_flavor machine_start_gcode machine_end_gcode
         slicing_tolerance adhesion_type z_seam_type z_seam_corner inset_direction initial_layer_inset_direction
         infill_pattern top_bottom_pattern top_bottom_pattern_0 roofing_pattern ironing_pattern
