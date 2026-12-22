@@ -182,6 +182,10 @@ await test("model tools", desktop, false, async (page) => {
 await test("stop and go on", desktop, false, async (page) => {
     await page.click("#sample");
     await stage(page, "edit");
+    // Enough to do that it is still busy when it is told to stop
+    await page.click("[data-do=copy]");
+    await page.fill("#tool-panel .field", "7");
+    await page.click("#tool-panel .main");
     await page.click("#go");
     await stage(page, "working");
     await page.waitForTimeout(300);
