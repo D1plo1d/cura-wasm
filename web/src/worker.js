@@ -64,6 +64,6 @@ self.onmessage = async ({ data: { id, name, args } }) => {
         const value = await calls[name](args);
         self.postMessage({ id, value }, buffers(value));
     } catch (e) {
-        self.postMessage({ id, error: e?.message || String(e) });
+        self.postMessage({ id, error: e?.message || String(e), crash: e instanceof WebAssembly.RuntimeError });
     }
 };

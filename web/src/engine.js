@@ -5,6 +5,8 @@ export const canThread = () => self.crossOriginIsolated === true && typeof Share
 
 export class Engine {
     #worker; #calls = new Map(); #next = 1; #threads = []; #progress; #stop;
+    /** Set once the slicer has crashed or was ended; only a new one can go on. */
+    dead = false;
     /** How many threads slice, once `start` is done */
     threads = 1;
 
@@ -22,7 +24,12 @@ export class Engine {
             await Promise.all(Array.from({ length: this.threads }, () => new Promise((ok, no) => {
                 const t = new Worker(new URL("./thread.js", import.meta.url), { type: "module" });
                 t.onmessage = ok;
-                t.onerror = (e) => no(new Error(e.message || "A thread could not start."));
+                t.onerror = (e) => {
+                    const why = e.message || "A thread could not start.";
+                    no(new Error(why));
+                    // Whoever waits for this thread would wait for ever.
+                    this.#fail(why);
+                };
                 t.postMessage({ module, memory });
                 this.#threads.push(t);
             })));
@@ -35,17 +42,21 @@ export class Engine {
 
     call(name, args, transfer = []) {
         return new Promise((ok, no) => {
+            if (this.dead) return no(new Error("The slicer has stopped."));
             const id = this.#next++;
             this.#calls.set(id, { ok, no });
             this.#worker.postMessage({ id, name, args }, transfer);
         });
     }
-    #answer({ id, value, error }) {
+    #answer({ id, value, error, crash }) {
+        if (crash) this.#threads.forEach((t) => t.terminate());
+        this.dead ||= !!crash;
         const c = this.#calls.get(id);
         this.#calls.delete(id);
         if (error !== undefined) c?.no(new Error(error)); else c?.ok(value);
     }
     #fail(message) {
+        this.dead = true;
         for (const c of this.#calls.values()) c.no(new Error(message));
         this.#calls.clear();
     }

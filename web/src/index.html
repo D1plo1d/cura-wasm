@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cura in the browser</title>
+<meta name="description" content="UltiMaker Cura's slicer, ported to Rust, running on your own device.">
+<meta name="theme-color" content="#dfe5e9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b2127" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cura">
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preload" href="fonts/barlow-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+<script src="isolate.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body data-stage="empty">
+<canvas id="canvas" aria-label="3D view of the bed"></canvas>
+
+<div id="top">
+  <button id="add" class="round" aria-label="Add a model"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button id="fit" class="round" aria-label="Fit everything in view"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  <button id="more" class="round" aria-label="More" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" class="dots"/></svg></button>
+</div>
+<input id="file" type="file" multiple hidden accept=".stl,.obj,.3mf,model/stl,model/3mf,model/obj,application/octet-stream">
+
+<div id="welcome">
+  <h1>Add a model to print</h1>
+  <p>STL, OBJ or 3MF. It never leaves this device.</p>
+  <div class="pair">
+    <button id="open" class="main">Choose a file</button>
+    <button id="sample" class="quiet">Use a sample part</button>
+  </div>
+</div>
+
+<div id="tools" role="toolbar" aria-label="Model" hidden>
+  <div id="tool-panel" hidden></div>
+  <div id="tool-row">
+    <button data-tool="turn"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9M18 2.5v4h-4"/></svg>Turn</button>
+    <button data-tool="size"><svg viewBox="0 0 24 24"><path d="M4 20 20 4M13 4h7v7M11 20H4v-7"/></svg>Size</button>
+    <button data-do="flat"><svg viewBox="0 0 24 24"><path d="M3 20h18M6 15l7-11 6 4-5 9"/></svg>Lay flat</button>
+    <button data-do="copy"><svg viewBox="0 0 24 24"><path d="M9 9h11v11H9zM5 15H4V4h11v1"/></svg>Copy</button>
+    <button data-do="remove"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>Remove</button>
+  </div>
+</div>
+
+<div id="scrub" hidden>
+  <canvas id="core" role="slider" tabindex="0" aria-label="Layer shown" aria-orientation="vertical"></canvas>
+  <output id="scrub-label"></output>
+</div>
+
+<section id="panel" aria-label="Print settings">
+  <button id="grip" aria-label="Show more settings" aria-expanded="false"><i></i></button>
+  <div id="body">
+    <div id="setup">
+      <button id="printer" class="row">
+        <span class="name">Printer</span><span class="value" id="printer-name">Choose</span>
+        <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+      <label class="row" id="material-row"><span class="name">Filament</span><i class="swatch" id="swatch"></i><select id="material"></select></label>
+      <label class="row" id="quality-row"><span class="name">Quality</span><select id="quality"></select></label>
+      <div class="more">
+        <label class="row" id="variant-row"><span class="name" id="variant-label">Nozzle</span><select id="variant"></select></label>
+        <div class="row tall"><label class="name" for="infill">Infill</label><output id="infill-value"></output>
+          <input id="infill" type="range" min="0" max="100" step="5"></div>
+        <label class="row"><span class="name">Supports</span><input id="support" type="checkbox" role="switch"></label>
+        <div class="row" role="radiogroup" aria-label="Hold to the bed" id="hold"><span class="name">Hold to bed</span><span class="choices"></span></div>
+        <button id="all" class="row"><span class="name">All settings</span><span class="value" id="changed"></span>
+          <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+      </div>
+    </div>
+    <div id="result">
+      <p id="time"></p>
+      <p id="amounts"></p>
+      <ul id="legend" class="more"></ul>
+      <label class="row more"><span class="name">Show travel</span><input id="travel" type="checkbox" role="switch"></label>
+      <ul id="warnings"></ul>
+    </div>
+  </div>
+  <div id="actions">
+    <p id="trouble" role="alert" hidden></p>
+    <button id="back" class="quiet">Edit</button>
+    <button id="go" class="main"><span id="go-label">Slice</span></button>
+  </div>
+</section>
+
+<dialog id="printers" class="sheet" aria-label="Printer">
+  <header><h2>Printer</h2><button class="round" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+  <input type="search" id="find-printer" placeholder="Search 600 printers" autocomplete="off" aria-label="Search printers">
+  <div id="printer-list" class="scroll"></div>
+</dialog>
+
+<dialog id="settings" class="sheet" aria-label="All settings">
+  <header><h2>All settings</h2><button id="reset-all" class="quiet small" hidden>Reset all</button>
+    <button class="round" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+  <input type="search" id="find-setting" placeholder="Search settings" autocomplete="off" aria-label="Search settings">
+  <div id="setting-list" class="scroll"></div>
+</dialog>
+
+<dialog id="speed" class="sheet small" aria-label="Speed test">
+  <header><h2>Speed test</h2><button class="round" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+  <p id="speed-text">Slices the sample part five times and compares this device with the original Cura engine.</p>
+  <div id="speed-result"></div>
+  <button id="speed-go" class="main">Start</button>
+</dialog>
+
+<div id="menu" role="menu" popover>
+  <button role="menuitem" data-menu="arrange">Arrange models</button>
+  <button role="menuitem" data-menu="clear">Remove all models</button>
+  <button role="menuitem" data-menu="speed">Speed test</button>
+  <a role="menuitem" href="https://github.com/D1plo1d/cura-wasm" target="_blank" rel="noopener">Source code</a>
+</div>
+<div id="toast" role="status"></div>
+<div id="drop">Drop to add</div>
+</body>
+</html>
