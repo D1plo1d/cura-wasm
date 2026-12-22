@@ -13,6 +13,8 @@ import { $, el, toast, duration, plain } from "./dom.js";
 
 const body = document.body;
 const get = async (path) => {
+    // Not before it is settled that the page stays: loading again would cut this off.
+    await window.isolation;
     const r = await fetch(path);
     if (!r.ok) throw new Error("The printers could not be loaded. Check the connection and reload.");
     return r;
@@ -22,6 +24,9 @@ const data = {
     materials: get("data/materials.json").then((r) => r.text()),
     printers: get("data/printers.json").then((r) => r.json()),
 };
+
+// Whoever waits for these says what went wrong.
+for (const d of Object.values(data)) d.catch(() => {});
 
 /** A printer's definition. They are files of their own, or several to a file where the list says so. */
 async function printerFile(id) {
