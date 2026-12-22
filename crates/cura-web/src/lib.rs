@@ -190,8 +190,7 @@ impl Slicer {
                 models.push(Placed { model, place });
             }
         }
-        let (settings, _) =
-            self.with_stack(|_, s, _| s.all()).map_err(|e| JsError::new(&e))?;
+        let (settings, _) = self.with_stack(|_, s, _| s.all()).map_err(|e| JsError::new(&e))?;
         let out = cura_engine::slice(&models, &settings, &|p, _| {
             // Threads report out of order; the bar must not go back.
             PROGRESS.fetch_max(p.to_bits(), Ordering::Relaxed);

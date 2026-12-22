@@ -299,7 +299,13 @@ impl SkinJob<'_> {
     fn roofing(&self, part: &Part, outline: Shape) -> Skin {
         let c = self.cfg;
         let i = self.i as isize;
-        let grow = |s: Shape| if c.skin_overlap_mm != 0 { s.offset(c.skin_overlap_mm) } else { s };
+        let grow = |s: Shape| {
+            if c.skin_overlap_mm != 0 {
+                s.offset(c.skin_overlap_mm)
+            } else {
+                s
+            }
+        };
         let count = c.roofing_layer_count.min(c.top_layers) as isize;
         // Only worth telling apart when it is printed differently.
         let same = c.roofing_pattern == c.top_bottom_pattern
@@ -337,11 +343,7 @@ pub fn skins(layers: &mut [Layer], h: &Heights, cfg: &Cfg) {
             let j = SkinJob { cfg, layers, h, i };
             let _ = j.h;
             let vase = cfg.magic_spiralize && i >= cfg.initial_bottom_layers as usize;
-            let parts = layers[i]
-                .parts
-                .iter()
-                .map(|p| if vase { (Shape::new(), vec![]) } else { j.run(p) })
-                .collect();
+            let parts = layers[i].parts.iter().map(|p| if vase { (Shape::new(), vec![]) } else { j.run(p) }).collect();
             let (mut top, mut bottom) = (Shape::new(), Shape::new());
             for p in &layers[i].parts {
                 top.push_all(&p.outline.difference(&j.near(&p.bounds, i as isize + 1)));
@@ -591,12 +593,19 @@ pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -
         if bottom > 0 && i as C >= bottom_gap {
             let low = i - bottom_gap as usize;
             let solid = gather(low.saturating_sub(bottom)..=low);
-            s.bottom = interface(&rest, &solid, cfg.support_bottom_line_width, cfg.support_bottom_offset, cfg.minimum_bottom_area);
+            s.bottom = interface(
+                &rest,
+                &solid,
+                cfg.support_bottom_line_width,
+                cfg.support_bottom_offset,
+                cfg.minimum_bottom_area,
+            );
             rest = rest.difference(&s.bottom);
         }
         if roof > 0 {
             let solid = gather(i + top_gap..=i + top_gap + roof);
-            s.roof = interface(&rest, &solid, cfg.support_roof_line_width, cfg.support_roof_offset, cfg.minimum_roof_area);
+            s.roof =
+                interface(&rest, &solid, cfg.support_roof_line_width, cfg.support_roof_offset, cfg.minimum_roof_area);
             rest = rest.difference(&s.roof);
         }
         s.infill = rest;

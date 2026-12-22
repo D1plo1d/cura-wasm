@@ -222,7 +222,7 @@ impl<'a> Stack<'a> {
     }
 
     pub fn enabled(&self, key: &str) -> bool {
-        self.field(key, "enabled").map_or(true, |v| v.truthy())
+        self.field(key, "enabled").is_none_or(|v| v.truthy())
     }
 
     pub fn minimum(&self, key: &str) -> Option<f64> {
@@ -304,8 +304,7 @@ impl Printer {
             };
             let list = q["for"].as_array().map_or(&[][..], |v| v);
             // The material's own profile, or else the generic one of its kind.
-            if let Some(p) =
-                list.iter().find(|p| fits(p, &c.material)).or_else(|| list.iter().find(|p| fits(p, &kind)))
+            if let Some(p) = list.iter().find(|p| fits(p, &c.material)).or_else(|| list.iter().find(|p| fits(p, &kind)))
             {
                 out.push(Layer::from_json(&p["values"])?);
             }

@@ -153,7 +153,9 @@ fn materials(dir: &Path, names: &HashMap<String, String>) -> Vec<Json> {
     for p in list {
         let id = p.file_name().unwrap().to_string_lossy().replace(".xml.fdm_material", "");
         let text = fs::read_to_string(&p).unwrap_or_default();
-        let Ok(doc) = roxmltree::Document::parse(&text) else { continue };
+        let Ok(doc) = roxmltree::Document::parse(&text) else {
+            continue;
+        };
         let find = |n: &str| {
             doc.descendants().find(|x| x.tag_name().name() == n).and_then(|x| x.text()).unwrap_or("").trim().to_string()
         };
@@ -197,7 +199,9 @@ pub fn pack(resources: &Path, material_dir: &Path, own: Option<&Path>, out: &Pat
     }
     let mut base = defs["fdmprinter"].clone();
     // An extruder has settings of its own.
-    for (category, c) in extruders.get("fdmextruder").or(defs.get("fdmextruder")).unwrap()["settings"].as_object().unwrap() {
+    for (category, c) in
+        extruders.get("fdmextruder").or(defs.get("fdmextruder")).unwrap()["settings"].as_object().unwrap()
+    {
         for (k, v) in c["children"].as_object().unwrap() {
             let mut known = false;
             each(&base["settings"], &mut |key| known |= key == k);
@@ -307,9 +311,7 @@ pub fn pack(resources: &Path, material_dir: &Path, own: Option<&Path>, out: &Pat
         fs::write(out.join("printers").join(format!("{id}.json")), printer.to_string()).unwrap();
         index.push(json!({ "id": id, "name": name, "maker": maker, "belt": m["belt"].is_object() }));
     }
-    index.sort_by_key(|p| {
-        (p["maker"].as_str().unwrap().to_lowercase(), p["name"].as_str().unwrap().to_lowercase())
-    });
+    index.sort_by_key(|p| (p["maker"].as_str().unwrap().to_lowercase(), p["name"].as_str().unwrap().to_lowercase()));
     println!("{} printers", index.len());
     fs::write(out.join("printers.json"), Json::Array(index).to_string()).unwrap();
 }
@@ -324,8 +326,16 @@ fn each(j: &Json, f: &mut impl FnMut(&str)) {
 /// Drops what neither the app nor the engine reads.
 fn strip(j: &mut Json) {
     if let Json::Object(m) = j {
-        for k in ["comments", "settable_globally", "settable_per_mesh", "settable_per_meshgroup", "icon", "warning_value",
-            "minimum_value_warning", "limit_to_extruder"] {
+        for k in [
+            "comments",
+            "settable_globally",
+            "settable_per_mesh",
+            "settable_per_meshgroup",
+            "icon",
+            "warning_value",
+            "minimum_value_warning",
+            "limit_to_extruder",
+        ] {
             m.shift_remove(k);
         }
         m.values_mut().for_each(strip);

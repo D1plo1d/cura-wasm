@@ -506,9 +506,7 @@ pub fn eval(e: &Expr, s: &dyn Scope) -> R<Value> {
             let (a, b) = (eval(a, s)?, eval(b, s)?);
             match (o, &a, &b) {
                 ('+', Value::Str(a), Value::Str(b)) => return Ok(Value::Str(format!("{a}{b}"))),
-                ('+', Value::List(a), Value::List(b)) => {
-                    return Ok(Value::List(a.iter().chain(b).cloned().collect()))
-                }
+                ('+', Value::List(a), Value::List(b)) => return Ok(Value::List(a.iter().chain(b).cloned().collect())),
                 ('*', Value::List(l), n) | ('*', n, Value::List(l)) => {
                     let n = number(n)?.max(0.0) as usize;
                     return Ok(Value::List((0..n).flat_map(|_| l.iter().cloned()).collect()));
@@ -563,7 +561,9 @@ pub fn eval(e: &Expr, s: &dyn Scope) -> R<Value> {
             }
         }
         Expr::For(e, name, list, when) => {
-            let Value::List(l) = eval(list, s)? else { return Err("for needs a list".into()) };
+            let Value::List(l) = eval(list, s)? else {
+                return Err("for needs a list".into());
+            };
             let mut out = vec![];
             for value in l {
                 let inner = Locals { name, value, outer: s };
@@ -595,7 +595,9 @@ pub fn eval(e: &Expr, s: &dyn Scope) -> R<Value> {
 
 fn call(name: &str, args: &[Expr], s: &dyn Scope) -> R<Value> {
     if let ("map", [f, list]) = (name, args) {
-        let Value::List(l) = eval(list, s)? else { return Err("map needs a list".into()) };
+        let Value::List(l) = eval(list, s)? else {
+            return Err("map needs a list".into());
+        };
         let one = |value: Value| match f {
             Expr::Lambda(names, body) => eval(body, &Locals { name: &names[0], value, outer: s }),
             Expr::Name(n) => call(n, &[Expr::Lit(value)], s),
@@ -604,7 +606,9 @@ fn call(name: &str, args: &[Expr], s: &dyn Scope) -> R<Value> {
         return Ok(Value::List(l.into_iter().map(one).collect::<R<_>>()?));
     }
     if let ("min" | "max", [list, Expr::Lambda(names, by)]) = (name, args) {
-        let Value::List(l) = eval(list, s)? else { return Err("this needs a list".into()) };
+        let Value::List(l) = eval(list, s)? else {
+            return Err("this needs a list".into());
+        };
         let mut best: Option<(Value, Value)> = None;
         for value in l {
             let k = eval(by, &Locals { name: &names[0], value: value.clone(), outer: s })?;

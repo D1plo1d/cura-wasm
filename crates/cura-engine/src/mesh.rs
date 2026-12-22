@@ -149,7 +149,7 @@ fn unzip(d: &[u8], want: impl Fn(&str) -> bool) -> Result<HashMap<String, Vec<u8
         let data = d.get(start..start + packed).ok_or_else(bad)?;
         let data = match method {
             0 => data.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, size.max(1).min(1 << 30)).map_err(|_| bad())?,
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, size.clamp(1, 1 << 30)).map_err(|_| bad())?,
             _ => return Err(bad()),
         };
         out.insert(name.trim_start_matches('/').to_string(), data);
@@ -197,9 +197,13 @@ fn threemf(d: &[u8]) -> Result<Model, String> {
         depth: usize,
         out: &mut Vec<P3>,
     ) {
-        let Some(doc) = docs.get(file).filter(|_| depth < 20) else { return };
+        let Some(doc) = docs.get(file).filter(|_| depth < 20) else {
+            return;
+        };
         let found = doc.descendants().find(|n| n.tag_name().name() == "object" && n.attribute("id") == Some(id));
-        let Some(o) = found.filter(|o| o.attribute("type").unwrap_or("model") == "model") else { return };
+        let Some(o) = found.filter(|o| o.attribute("type").unwrap_or("model") == "model") else {
+            return;
+        };
         for part in o.children() {
             match part.tag_name().name() {
                 "mesh" => {

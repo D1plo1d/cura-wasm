@@ -252,11 +252,8 @@ impl Graph<'_> {
         self.e.reserve(segs.len() * 10);
 
         // The diagram in plain arrays.
-        let verts: Vec<Pt> = d
-            .vertices()
-            .iter()
-            .map(|v| pt(v.x().clamp(-2e9, 2e9) as C, v.y().clamp(-2e9, 2e9) as C))
-            .collect();
+        let verts: Vec<Pt> =
+            d.vertices().iter().map(|v| pt(v.x().clamp(-2e9, 2e9) as C, v.y().clamp(-2e9, 2e9) as C)).collect();
         #[derive(Clone, Copy)]
         struct VEdge {
             v0: u32,
@@ -285,7 +282,9 @@ impl Graph<'_> {
         let corner = |c: &Cell| -> Option<(Pt, bool)> {
             let s = segs[c.source_index().usize()];
             Some(match c.source_category() {
-                SourceCategory::SegmentStart => (s.to, sub(s.to, s.from).cross(sub(segs[s.next as usize].to, s.to)) < 0),
+                SourceCategory::SegmentStart => {
+                    (s.to, sub(s.to, s.from).cross(sub(segs[s.next as usize].to, s.to)) < 0)
+                }
                 SourceCategory::SegmentEnd => {
                     let before = segs[s.prev as usize];
                     (s.from, sub(s.from, before.from).cross(sub(s.to, s.from)) < 0)
@@ -309,7 +308,9 @@ impl Graph<'_> {
         };
 
         for cell in cells {
-            let Some(first) = cell.get_incident_edge().map(|e| e.u32()) else { continue };
+            let Some(first) = cell.get_incident_edge().map(|e| e.u32()) else {
+                continue;
+            };
             let (mut start, mut end) = (NONE, NONE);
             let (source_a, source_b);
             if let Some((p, reflex)) = corner(cell) {
@@ -662,9 +663,8 @@ impl Graph<'_> {
                 continue;
             }
             let (a, b) = (self.from(i), self.to(i));
-            let central = !e.extra
-                && a.r.max(b.r) as C >= least
-                && ((b.r - a.r).abs() as f64) < self.len(i) as f64 * cap;
+            let central =
+                !e.extra && a.r.max(b.r) as C >= least && ((b.r - a.r).abs() as f64) < self.len(i) as f64 * cap;
             self.e[i as usize].central = central;
         }
     }
@@ -764,7 +764,9 @@ impl Graph<'_> {
             let len = self.len(i);
             for up in [true, false] {
                 let list = &self.mids[m as usize];
-                let Some(&mid) = (if up { list.last() } else { list.first() }) else { break };
+                let Some(&mid) = (if up { list.last() } else { list.first() }) else {
+                    break;
+                };
                 let (start, travelled) = if up { (i, len - mid.pos) } else { (self.edge(i).twin, mid.pos) };
                 let refs = self.nearby_transitions(start, mid, travelled, up, 0).unwrap_or_default();
                 let mut dissolve = !refs.is_empty();
@@ -899,9 +901,7 @@ impl Graph<'_> {
             let count = next.iter().filter(|&&o| self.edge(o).central).count();
             let (mut only_down, mut went) = (true, false);
             for o in next {
-                if !self.edge(o).central
-                    || count > 1 && going_up && self.going_down(o, 0, end - len + half, lower, 0)
-                {
+                if !self.edge(o).central || count > 1 && going_up && self.going_down(o, 0, end - len + half, lower, 0) {
                     continue;
                 }
                 only_down &= self.transition_end(o, 0, end - len, half, rest, end_rest, lower, depth + 1);
@@ -1313,11 +1313,8 @@ impl Graph<'_> {
                     };
                     for k in 0..n {
                         let (a, b) = (from[from.len() - 1 - k], to[to.len() - 1 - k]);
-                        let (ao, bo) = if k == n - 1 {
-                            (odd_at(self, sn, a.p), odd_at(self, en, b.p))
-                        } else {
-                            (false, false)
-                        };
+                        let (ao, bo) =
+                            if k == n - 1 { (odd_at(self, sn, a.p), odd_at(self, en, b.p)) } else { (false, false) };
                         let odd = ao && bo;
                         let next = self.edge(start).next;
                         if odd && passed[self.edge(next).twin as usize] {
@@ -1396,10 +1393,7 @@ impl Graph<'_> {
             }
             let max = self.s.beads.inner * 3 / 2;
             let v = V { x: n.p.x as C, y: n.p.y as C };
-            match centres
-                .iter_mut()
-                .find(|c| dist2(pt(c.0.x / c.2, c.0.y / c.2), n.p) < max * max)
-            {
+            match centres.iter_mut().find(|c| dist2(pt(c.0.x / c.2, c.0.y / c.2), n.p) < max * max) {
                 Some(c) => *c = (V { x: c.0.x + v.x, y: c.0.y + v.y }, c.1 + w, c.2 + 1),
                 None => centres.push((v, w, 1)),
             }
@@ -1436,7 +1430,9 @@ fn interpolate(l: &Beading, ratio: f64, r: &Beading) -> Beading {
 
 fn interpolate_at(l: &Beading, ratio: f64, r: &Beading, radius: C) -> Beading {
     let out = interpolate(l, ratio, r);
-    let Some(i) = l.at.iter().rposition(|&a| radius > a) else { return out };
+    let Some(i) = l.at.iter().rposition(|&a| radius > a) else {
+        return out;
+    };
     if i + 1 == l.at.len() || i >= out.at.len() || i >= r.at.len() || out.at[i] <= radius {
         return out;
     }

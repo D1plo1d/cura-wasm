@@ -1,0 +1,111 @@
+name: Check
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
+env:
+  CURA: 5.14.0
+  RUST: 1.97.0
+  WASM_BINDGEN: 0.2.130
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $RUST --profile minimal --component rustfmt,clippy && rustup default $RUST
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --release --locked
+      - run: cargo test --release
+        working-directory: vendor/boostvoronoi
+
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $RUST --profile minimal --component rust-src && rustup default $RUST && rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-directories: "target/cura\ntarget/cura_single" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Tools
+        run: |
+          curl -sSfL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN/wasm-bindgen-$WASM_BINDGEN-x86_64-unknown-linux-musl.tar.gz | tar xz --strip-components 1 -C ~/.cargo/bin
+          cd web && npm install --no-audit --no-fund && npx playwright install --with-deps chromium webkit
+      - name: Cura's printers and materials
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse --branch $CURA https://github.com/Ultimaker/Cura.git ../cura-source
+          git -C ../cura-source sparse-checkout set resources
+          git clone --quiet --depth 1 --branch $CURA https://github.com/Ultimaker/fdm_materials.git ../fdm_materials
+      - run: WASM_OPT=$PWD/web/node_modules/.bin/wasm-opt ./build.sh ../cura-source/resources ../fdm_materials
+      - run: cargo run --release --locked -p cura-cli -- check web/dist/data
+      - run: SHOTS=shots BROWSER=chromium CHROME=none node web/test/app.mjs
+      - run: SHOTS=shots-webkit BROWSER=webkit node web/test/app.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: "shots*" }
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: web/dist }
+
+  # An M1 is as near to an iPhone as these machines get: the same cores, the same browser engine.
+  speed:
+    needs: app
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, file: linux-X64.AppImage }
+          - { os: macos-15, file: macos-ARM64.dmg }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: web/dist }
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p cura-cli
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd web && npm install --no-audit --no-fund && npx playwright install --with-deps chromium webkit
+      - name: The original CuraEngine
+        run: |
+          curl -sSfL -o cura-download https://github.com/Ultimaker/Cura/releases/download/$CURA/UltiMaker-Cura-$CURA-${{ matrix.file }}
+          if [ "$RUNNER_OS" = Linux ]; then
+            chmod +x cura-download && ./cura-download --appimage-extract > /dev/null
+            A=$PWD/squashfs-root
+            printf '#!/bin/bash\nexec /lib64/ld-linux-x86-64.so.2 --library-path %s:%s/runtime/compat:%s/usr/lib/x86_64-linux-gnu %s/CuraEngine "$@"\n' $A $A $A $A > engine
+          else
+            hdiutil attach -quiet -nobrowse -mountpoint /tmp/cura cura-download
+            E=$(find /tmp/cura -name CuraEngine -type f | head -1)
+            printf '#!/bin/bash\nexec "%s" "$@"\n' "$E" > engine
+          fi
+          chmod +x engine && ./engine help 2>&1 | head -5
+      - run: CHROME=none OUT=speed.md node web/test/versus.mjs ./engine target/release/cura-cli
+      - uses: actions/upload-artifact@v4
+        with: { name: "speed-${{ matrix.os }}", path: speed.md }
+
+  # Publishes the app once GitHub Pages is switched on for this repository, with "GitHub Actions" as its source.
+  pages:
+    needs: [test, app]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - id: pages
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh api repos/${{ github.repository }}/pages > /dev/null 2>&1; then echo on=1 >> $GITHUB_OUTPUT; else echo "::notice::GitHub Pages is off, so nothing was published."; fi
+      - uses: actions/download-artifact@v4
+        if: steps.pages.outputs.on
+        with: { name: app, path: app }
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.pages.outputs.on
+        with: { path: app }
+      - id: deploy
+        uses: actions/deploy-pages@v4
+        if: steps.pages.outputs.on

@@ -8,6 +8,13 @@ version = "0.1.0"
 edition = "2021"
 repository = "https://github.com/D1plo1d/cura-wasm"
 
+[workspace.lints.clippy]
+type_complexity = "allow"
+collapsible_if = "allow"
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+len_without_is_empty = "allow"
+
 [profile.release]
 opt-level = 3
 lto = "fat"

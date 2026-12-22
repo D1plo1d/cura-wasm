@@ -425,28 +425,26 @@ impl Shape {
 
     /// Drops points where the outline turns straight back.
     pub fn remove_degenerate(&mut self) {
-        self.0.retain_mut(|p| {
-            loop {
-                let n = p.len();
-                if n < 3 {
-                    return false;
+        self.0.retain_mut(|p| loop {
+            let n = p.len();
+            if n < 3 {
+                return false;
+            }
+            let mut keep = Vec::with_capacity(n);
+            for i in 0..n {
+                let last = *keep.last().unwrap_or(&p[n - 1]);
+                let (a, b) = (sub(p[i], last), sub(p[(i + 1) % n], p[i]));
+                let back = a.len2() == 0
+                    || (a.cross(b) == 0 && a.dot(b) < 0)
+                    || (a.dot(b) < 0 && (a.dot(b) as f64).powi(2) >= a.len2() as f64 * b.len2() as f64 * 0.99999999);
+                if !back {
+                    keep.push(p[i]);
                 }
-                let mut keep = Vec::with_capacity(n);
-                for i in 0..n {
-                    let last = *keep.last().unwrap_or(&p[n - 1]);
-                    let (a, b) = (sub(p[i], last), sub(p[(i + 1) % n], p[i]));
-                    let back = a.len2() == 0
-                        || (a.cross(b) == 0 && a.dot(b) < 0)
-                        || (a.dot(b) < 0 && (a.dot(b) as f64).powi(2) >= a.len2() as f64 * b.len2() as f64 * 0.99999999);
-                    if !back {
-                        keep.push(p[i]);
-                    }
-                }
-                let done = keep.len() == n;
-                *p = keep;
-                if done {
-                    return true;
-                }
+            }
+            let done = keep.len() == n;
+            *p = keep;
+            if done {
+                return true;
             }
         });
     }
@@ -487,7 +485,9 @@ impl Shape {
 /// 1 inside, 0 on the border, -1 outside.
 pub fn inside_poly(poly: &[Pt], p: Pt) -> i32 {
     let mut odd = false;
-    let Some(mut a) = poly.last().copied() else { return -1 };
+    let Some(mut a) = poly.last().copied() else {
+        return -1;
+    };
     for &b in poly {
         if (a.y > p.y) != (b.y > p.y) {
             let c = sub(b, a).cross(sub(p, a));
@@ -665,7 +665,9 @@ impl Simplify {
                 }
             }
             while left > min {
-                let Some(Reverse((v, i))) = heap.pop() else { break };
+                let Some(Reverse((v, i))) = heap.pop() else {
+                    break;
+                };
                 let now = self.importance(&p, &l, i as usize, closed);
                 if now != v {
                     if now <= max {
@@ -736,7 +738,9 @@ impl Simplify {
             }
             (p[a].at(), p[i].at(), p[b].at(), p[l.next[b] as usize].at(), b)
         };
-        let Some(x) = line_line(f0, f1, g0, g1) else { return false };
+        let Some(x) = line_line(f0, f1, g0, g1) else {
+            return false;
+        };
         if dist2_segment(x, f1, g0) > self.deviation * self.deviation {
             return false;
         }

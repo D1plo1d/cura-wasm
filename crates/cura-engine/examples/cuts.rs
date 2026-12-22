@@ -8,6 +8,9 @@ fn main() {
     let z: Vec<i32> = (0..8).map(|i| 100 + 200 * i).collect();
     let s = Simplify { resolution: 250, deviation: 25, area_deviation: 0 };
     for (z, l) in z.iter().zip(slicer::slice(&mesh, &z, &s, 1000)) {
-        println!("{z}: {:?}", l.0.iter().map(|p| (p.len(), (area(p) / 1e6 * 100.0).round() / 100.0)).collect::<Vec<_>>());
+        println!(
+            "{z}: {:?}",
+            l.0.iter().map(|p| (p.len(), (area(p) / 1e6 * 100.0).round() / 100.0)).collect::<Vec<_>>()
+        );
     }
 }

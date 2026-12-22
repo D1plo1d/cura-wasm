@@ -133,7 +133,7 @@ async function show() {
     $("infill-value").textContent = `${plain(infill, 0)}%`;
     $("support").checked = value("support_enable") === true;
     const belt = value("machine_belt") === true;
-    const ways = belt ? [["none", "Nothing"], ["brim", "Brim"]] : [["none", "Nothing"], ["skirt", "Skirt"], ["brim", "Brim"], ["raft", "Raft"]];
+    const ways = belt ? [["none", "None"], ["brim", "Brim"]] : [["none", "None"], ["skirt", "Skirt"], ["brim", "Brim"], ["raft", "Raft"]];
     $("hold").querySelector(".choices").replaceChildren(...ways.map(([v, name]) => {
         const b = el("button", { role: "radio", onclick: () => change("adhesion_type", v) }, name);
         b.setAttribute("aria-checked", value("adhesion_type") === v);
@@ -314,7 +314,9 @@ function room() {
     const under = wide.matches ? 0 : Math.min(p.height, innerHeight * 0.62);
     document.documentElement.style.setProperty("--under", `${under}px`);
     const left = body.dataset.stage === "done" ? (wide.matches ? 100 : 56) : 0;
-    view.inset = wide.matches ? { left, right: p.width, bottom: 0 } : { left, right: 0, bottom: under };
+    // The model's buttons need their place too.
+    const tools = body.dataset.stage === "edit" ? 80 : 0;
+    view.inset = wide.matches ? { left, right: p.width, bottom: 0 } : { left, right: 0, bottom: under + tools };
     view.draw();
 }
 function tall(on) {
@@ -346,7 +348,11 @@ async function run() {
         changed: (all) => { trouble(); if (all) view.frame(); view.draw(); },
     });
     view.onPick = (hit) => {
-        if (tools.flat && hit) { tools.lay(hit); return pick(hit.object); }
+        if (tools.flat) {
+            if (!hit) return;
+            tools.lay(hit);
+            return pick(hit.object);
+        }
         if (!view.path) pick(hit?.object || null);
     };
     view.onMove = (o, x, y) => { if (view.selected !== o) pick(o); scene.move(o, x, y); trouble(); };

@@ -210,20 +210,51 @@ pub fn styles(c: &Cfg, i: usize, height: C) -> [Style; STYLES] {
     set(S::Skin, make(Skin, c.skin_line_width, c.skin_material_flow, st, at, jt));
     set(
         S::Roofing,
-        make(Skin, c.roofing_line_width, c.roofing_material_flow, c.speed_roofing, c.acceleration_roofing, c.jerk_roofing),
+        make(
+            Skin,
+            c.roofing_line_width,
+            c.roofing_material_flow,
+            c.speed_roofing,
+            c.acceleration_roofing,
+            c.jerk_roofing,
+        ),
     );
-    set(S::Infill, make(Infill, c.infill_line_width, c.infill_material_flow, c.speed_infill, c.acceleration_infill, c.jerk_infill));
+    set(
+        S::Infill,
+        make(Infill, c.infill_line_width, c.infill_material_flow, c.speed_infill, c.acceleration_infill, c.jerk_infill),
+    );
     set(
         S::Support,
-        make(SupportInfill, c.support_line_width, c.support_material_flow, c.speed_support_infill, c.acceleration_support_infill, c.jerk_support_infill),
+        make(
+            SupportInfill,
+            c.support_line_width,
+            c.support_material_flow,
+            c.speed_support_infill,
+            c.acceleration_support_infill,
+            c.jerk_support_infill,
+        ),
     );
     set(
         S::SupportRoof,
-        make(SupportInterface, c.support_roof_line_width, c.support_roof_material_flow, c.speed_support_roof, c.acceleration_support_roof, c.jerk_support_roof),
+        make(
+            SupportInterface,
+            c.support_roof_line_width,
+            c.support_roof_material_flow,
+            c.speed_support_roof,
+            c.acceleration_support_roof,
+            c.jerk_support_roof,
+        ),
     );
     set(
         S::SupportBottom,
-        make(SupportInterface, c.support_bottom_line_width, c.support_bottom_material_flow, c.speed_support_bottom, c.acceleration_support_bottom, c.jerk_support_bottom),
+        make(
+            SupportInterface,
+            c.support_bottom_line_width,
+            c.support_bottom_material_flow,
+            c.speed_support_bottom,
+            c.acceleration_support_bottom,
+            c.jerk_support_bottom,
+        ),
     );
     set(
         S::Skirt,
@@ -234,7 +265,10 @@ pub fn styles(c: &Cfg, i: usize, height: C) -> [Style; STYLES] {
             ..make(SkirtBrim, c.skirt_brim_line_width, c.skirt_brim_material_flow, 1.0, 0.0, 0.0)
         },
     );
-    set(S::Ironing, make(Skin, c.ironing_line_spacing, c.ironing_flow, c.speed_ironing, c.acceleration_ironing, c.jerk_ironing));
+    set(
+        S::Ironing,
+        make(Skin, c.ironing_line_spacing, c.ironing_flow, c.speed_ironing, c.acceleration_ironing, c.jerk_ironing),
+    );
     let bridge = |f, w, flow: f64, speed: f64, a, j, fan: f64| Style {
         bridge: true,
         fan: (fan * 100.0) as f32,
@@ -246,8 +280,14 @@ pub fn styles(c: &Cfg, i: usize, height: C) -> [Style; STYLES] {
     set(S::BridgeX, bridge(InnerWall, wx, bf, bs, c.acceleration_wall_x, c.jerk_wall_x, fan));
     let sw = c.skin_line_width;
     set(S::BridgeSkin, bridge(Skin, sw, c.bridge_skin_material_flow, c.bridge_skin_speed, at, jt, fan));
-    set(S::BridgeSkin2, bridge(Skin, sw, c.bridge_skin_material_flow_2, c.bridge_skin_speed_2, at, jt, c.bridge_fan_speed_2));
-    set(S::BridgeSkin3, bridge(Skin, sw, c.bridge_skin_material_flow_3, c.bridge_skin_speed_3, at, jt, c.bridge_fan_speed_3));
+    set(
+        S::BridgeSkin2,
+        bridge(Skin, sw, c.bridge_skin_material_flow_2, c.bridge_skin_speed_2, at, jt, c.bridge_fan_speed_2),
+    );
+    set(
+        S::BridgeSkin3,
+        bridge(Skin, sw, c.bridge_skin_material_flow_3, c.bridge_skin_speed_3, at, jt, c.bridge_fan_speed_3),
+    );
     let raft = |w, flow, speed: f64| Style {
         width: w,
         flow,
@@ -318,7 +358,16 @@ impl<'a> Planner<'a> {
         if new {
             let from = self.p.points.len() as u32;
             self.p.paths.push(Path {
-                style, flow, width, speed, fan, retract: false, hop: false, spiral: false, from, to: from,
+                style,
+                flow,
+                width,
+                speed,
+                fan,
+                retract: false,
+                hop: false,
+                spiral: false,
+                from,
+                to: from,
             });
             self.split = false;
         }
@@ -701,11 +750,8 @@ impl<'a> Planner<'a> {
         }
         let outside_in =
             (if self.i == 0 { &c.initial_layer_inset_direction } else { &c.inset_direction }) == "outside_in";
-        let order = if c.optimize_wall_printing_order {
-            by_region(&lines, outside_in)
-        } else {
-            by_inset(&lines, outside_in)
-        };
+        let order =
+            if c.optimize_wall_printing_order { by_region(&lines, outside_in) } else { by_inset(&lines, outside_in) };
         let n = lines.len();
         let mut wait = vec![0u32; n];
         let mut after: Vec<SmallVec<[u32; 4]>> = vec![Default::default(); n];
@@ -790,7 +836,15 @@ impl<'a> Planner<'a> {
         // A closed line ends with its first point again.
         let m = if l.closed { n - 1 } else { n };
         let back = !l.closed && start > 0;
-        let at = |k: usize| if l.closed { l.j[(start + k) % m] } else if back { l.j[n - 1 - k] } else { l.j[k] };
+        let at = |k: usize| {
+            if l.closed {
+                l.j[(start + k) % m]
+            } else if back {
+                l.j[n - 1 - k]
+            } else {
+                l.j[k]
+            }
+        };
         let count = if l.closed { m + 1 } else { n };
         let mut a = at(0);
         self.travel(a.p);
@@ -886,7 +940,8 @@ impl<'a> Planner<'a> {
                 x * x + y * y
             };
             // The bounds are enough to rule most out; only the likely ones are measured.
-            let exact = |p: &Part| p.outline.0.first().map_or(C::MAX, |o| o.iter().map(|q| dist2(*q, from)).min().unwrap());
+            let exact =
+                |p: &Part| p.outline.0.first().map_or(C::MAX, |o| o.iter().map(|q| dist2(*q, from)).min().unwrap());
             let mut best = (C::MAX, 0);
             for (k, (_, p)) in parts.iter().enumerate() {
                 if gap(p) < best.0 {
@@ -1119,7 +1174,9 @@ impl<'a> Planner<'a> {
         if c.bridge_settings_enabled && self.i > 0 && !roofing {
             let more = if c.bridge_enable_more_layers { 3 } else { 1 };
             for k in 1..=more.min(self.i).min(c.bottom_layers.max(1) as usize) {
-                let Some(a) = self.bridge_angle(area, k) else { continue };
+                let Some(a) = self.bridge_angle(area, k) else {
+                    continue;
+                };
                 (style, density, angle) = match k {
                     1 => (S::BridgeSkin, c.bridge_skin_density, a),
                     2 => (S::BridgeSkin2, c.bridge_skin_density_2, a + if c.bottom_layers > 2 { 45.0 } else { 90.0 }),
@@ -1228,7 +1285,8 @@ impl<'a> Planner<'a> {
         }
         let area = skin.area();
         let on = skin.intersection(&held);
-        if c.bridge_skin_support_threshold == 0.0 || on.area() / (area + 1.0) >= c.bridge_skin_support_threshold / 100.0 {
+        if c.bridge_skin_support_threshold == 0.0 || on.area() / (area + 1.0) >= c.bridge_skin_support_threshold / 100.0
+        {
             return None;
         }
         // Try directions, and see how much of the length is held on both ends.
@@ -1238,8 +1296,15 @@ impl<'a> Planner<'a> {
         for k in 0..36 {
             let angle = k as f64 * 5.0;
             let p = Pattern {
-                kind: "lines", line_width: 400, distance: step, angle, shift: step / 2, z: 0, origin: pt(0, 0),
-                connect: false, simplify: c.simplify_plain(),
+                kind: "lines",
+                line_width: 400,
+                distance: step,
+                angle,
+                shift: step / 2,
+                z: 0,
+                origin: pt(0, 0),
+                connect: false,
+                simplify: c.simplify_plain(),
             };
             let grown = skin.offset(c.skin_line_width);
             let (mut good, mut all, mut count) = (0.0, 0.0, 0.0);
@@ -1264,7 +1329,9 @@ impl<'a> Planner<'a> {
     fn ironing(&mut self) {
         let c = self.j.cfg;
         for m in 0..self.j.layers.len() {
-            let Some(l) = self.j.layers[m].get(self.i) else { continue };
+            let Some(l) = self.j.layers[m].get(self.i) else {
+                continue;
+            };
             if c.ironing_only_highest_layer && self.j.layers[m][self.i + 1..].iter().any(|l| !l.parts.is_empty()) {
                 continue;
             }
@@ -1292,7 +1359,9 @@ impl<'a> Planner<'a> {
     }
 
     fn support(&mut self) {
-        let Some(s) = self.j.support.get(self.i) else { return };
+        let Some(s) = self.j.support.get(self.i) else {
+            return;
+        };
         if s.is_empty() {
             return;
         }
@@ -1300,16 +1369,43 @@ impl<'a> Planner<'a> {
         self.inside = false;
         let first = self.i == 0 && self.belt_line.is_none();
         let ws = c.walls(first);
-        let pick = |a: &[f64], i: usize, or: &[f64]| if a.is_empty() { or[i % or.len()] } else { a[i % a.len()] };
+        let pick = |a: &[f64], i: usize, or: &[f64]| {
+            if a.is_empty() {
+                or[i % or.len()]
+            } else {
+                a[i % a.len()]
+            }
+        };
         let distance = if first && c.support_initial_layer_line_distance > 0 {
             c.support_initial_layer_line_distance
         } else {
             c.support_line_distance
         };
         let jobs = [
-            (&s.infill, S::Support, c.support_pattern.as_str(), distance, pick(&c.support_infill_angles, self.i, &[0.0]), c.support_wall_count),
-            (&s.bottom, S::SupportBottom, c.support_bottom_pattern.as_str(), c.support_bottom_line_distance, pick(&c.support_bottom_angles, self.i, &[45.0, 135.0]), c.support_bottom_wall_count),
-            (&s.roof, S::SupportRoof, c.support_roof_pattern.as_str(), c.support_roof_line_distance, pick(&c.support_roof_angles, self.i, &[45.0, 135.0]), c.support_roof_wall_count),
+            (
+                &s.infill,
+                S::Support,
+                c.support_pattern.as_str(),
+                distance,
+                pick(&c.support_infill_angles, self.i, &[0.0]),
+                c.support_wall_count,
+            ),
+            (
+                &s.bottom,
+                S::SupportBottom,
+                c.support_bottom_pattern.as_str(),
+                c.support_bottom_line_distance,
+                pick(&c.support_bottom_angles, self.i, &[45.0, 135.0]),
+                c.support_bottom_wall_count,
+            ),
+            (
+                &s.roof,
+                S::SupportRoof,
+                c.support_roof_pattern.as_str(),
+                c.support_roof_line_distance,
+                pick(&c.support_roof_angles, self.i, &[45.0, 135.0]),
+                c.support_roof_wall_count,
+            ),
         ];
         for (area, style, kind, distance, angle, count) in jobs {
             if area.is_empty() || distance <= 0 {
@@ -1333,7 +1429,11 @@ impl<'a> Planner<'a> {
                     shift: 0,
                     z: self.p.z,
                     origin: pt(0, 0),
-                    connect: if zigzag { c.support_connect_zigzags } else { c.zig_zaggify_support && kind != "concentric" },
+                    connect: if zigzag {
+                        c.support_connect_zigzags
+                    } else {
+                        c.zig_zaggify_support && kind != "concentric"
+                    },
                     simplify: c.simplify_plain(),
                 };
                 let f = infill::generate(&inner, &p, &ws);
@@ -1405,7 +1505,8 @@ impl<'a> Planner<'a> {
                     // Not through anything that stands in a hole
                     let clear = solid.offset(c.brim_gap);
                     if outside && ring.0.iter().flatten().any(|p| clear.inside(*p)) {
-                        let mut lines: Vec<Poly> = ring.0.iter().map(|r| r.iter().chain(r.first()).copied().collect()).collect();
+                        let mut lines: Vec<Poly> =
+                            ring.0.iter().map(|r| r.iter().chain(r.first()).copied().collect()).collect();
                         lines = clear.cut_lines(&lines, true);
                         self.lines(&lines, &order_lines(&lines, self.at()), S::Skirt, 0, -1.0);
                     } else {
@@ -1426,7 +1527,9 @@ impl<'a> Planner<'a> {
     /// that touches the belt, so together they make a sheet.
     fn belt_brim(&mut self) {
         let c = self.j.cfg;
-        let (Some(belt), "brim") = (self.j.belt, c.adhesion_type.as_str()) else { return };
+        let (Some(belt), "brim") = (self.j.belt, c.adhesion_type.as_str()) else {
+            return;
+        };
         let w = self.p.styles[S::Skirt as usize].width;
         let reach = (c.brim_line_count * w).max(0);
         if reach == 0 || self.j.heights.step == 0 {
@@ -1436,7 +1539,9 @@ impl<'a> Planner<'a> {
         let ahead = (reach / along(self.j.heights.step).max(1)) as usize;
         // Where the part touches the belt, on this layer and those within reach
         let touch = |i: usize| -> Vec<(C, C)> {
-            let Some(o) = self.j.outlines.get(i).filter(|o| !o.is_empty()) else { return vec![] };
+            let Some(o) = self.j.outlines.get(i).filter(|o| !o.is_empty()) else {
+                return vec![];
+            };
             let z = self.j.heights.top(i);
             let y = belt.line(z) + belt.strip(self.j.heights.thickness(i)) / 2 + 10;
             let l = vec![pt(-REACH, y), pt(REACH, y)];
@@ -1459,8 +1564,7 @@ impl<'a> Planner<'a> {
         let y = belt.line(self.p.z) + w / 2;
         let own = self.j.outlines.get(self.i).cloned().unwrap_or_default().offset(c.brim_gap.max(0) + w / 2);
         let lines: Vec<Poly> = merged.iter().map(|m| vec![pt(m.0, y), pt(m.1, y)]).collect();
-        let lines: Vec<Poly> =
-            own.cut_lines(&lines, true).into_iter().filter(|l| length(l, false) > w).collect();
+        let lines: Vec<Poly> = own.cut_lines(&lines, true).into_iter().filter(|l| length(l, false) > w).collect();
         self.inside = false;
         self.lines(&lines, &order_lines(&lines, self.at()), S::Skirt, 0, -1.0);
     }
@@ -1586,7 +1690,7 @@ fn by_inset(lines: &[Line], outside_in: bool) -> Vec<(u32, u32)> {
 fn by_region(lines: &[Line], outside_in: bool) -> Vec<(u32, u32)> {
     let n = lines.len();
     let points: Vec<Poly> = lines.iter().map(|l| l.points()).collect();
-    let bounds: Vec<Box2> = points.iter().map(|p| Box2::of(p)).collect();
+    let bounds: Vec<Box2> = points.iter().map(Box2::of).collect();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| bounds[a].area().total_cmp(&bounds[b].area()));
     let mut graph: Vec<SmallVec<[u32; 4]>> = vec![Default::default(); n];
@@ -1706,10 +1810,20 @@ pub fn raft(j: &Job) -> Vec<Planned> {
     let mut z = 0;
     let mut kinds = vec![(S::RaftBase, c.raft_base_thickness, c.raft_base_line_spacing, 0.0)];
     for k in 0..c.raft_interface_layers {
-        kinds.push((S::RaftInterface, c.raft_interface_thickness, c.raft_interface_line_spacing, if k % 2 == 0 { 45.0 } else { 135.0 }));
+        kinds.push((
+            S::RaftInterface,
+            c.raft_interface_thickness,
+            c.raft_interface_line_spacing,
+            if k % 2 == 0 { 45.0 } else { 135.0 },
+        ));
     }
     for k in 0..c.raft_surface_layers {
-        kinds.push((S::RaftSurface, c.raft_surface_thickness, c.raft_surface_line_spacing, if k % 2 == 0 { 0.0 } else { 90.0 }));
+        kinds.push((
+            S::RaftSurface,
+            c.raft_surface_thickness,
+            c.raft_surface_line_spacing,
+            if k % 2 == 0 { 0.0 } else { 90.0 },
+        ));
     }
     for (k, (style, height, spacing, angle)) in kinds.into_iter().enumerate() {
         z += height;
@@ -1719,8 +1833,15 @@ pub fn raft(j: &Job) -> Vec<Planned> {
         let f = infill::generate(
             &area.offset(-w / 2),
             &Pattern {
-                kind: "zigzag", line_width: w, distance: spacing.max(w), angle, shift: 0, z: 0, origin: pt(0, 0),
-                connect: false, simplify: c.simplify_plain(),
+                kind: "zigzag",
+                line_width: w,
+                distance: spacing.max(w),
+                angle,
+                shift: 0,
+                z: 0,
+                origin: pt(0, 0),
+                connect: false,
+                simplify: c.simplify_plain(),
             },
             &c.walls(false),
         );

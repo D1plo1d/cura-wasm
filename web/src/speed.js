@@ -5,7 +5,7 @@ import { samplePart, toStl } from "./sample.js";
 
 /** Seconds that CuraEngine 5.14.0 took for the same part and settings, by its number of threads.
  *  Measured on two cores of a cloud server; the README says how. */
-export const NATIVE = { seconds: 0, threads: 2 };
+export const NATIVE = { seconds: 4.0, threads: 2 };
 const TIMES = 5;
 
 export async function speedTest(engine, get) {

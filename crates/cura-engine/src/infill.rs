@@ -474,7 +474,8 @@ fn gyroid(b: &Box2, distance: C, z: C) -> Vec<Poly> {
         }
     }
     // Along the waves, and across them
-    let (along, across) = if upright { ((b.min.y, b.max.y), (b.min.x, b.max.x)) } else { ((b.min.x, b.max.x), (b.min.y, b.max.y)) };
+    let (along, across) =
+        if upright { ((b.min.y, b.max.y), (b.min.x, b.max.x)) } else { ((b.min.x, b.max.x), (b.min.y, b.max.y)) };
     let from = ((across.0 as C).div_euclid(pitch) - 2) * pitch - if upright { pitch / 4 } else { 0 };
     let mut out = vec![];
     let mut u = from;
@@ -556,8 +557,18 @@ mod tests {
         ]);
         let walls = crate::cfg::Cfg::default().walls(false);
         for (kind, sets) in [
-            ("lines", 1), ("zigzag", 1), ("grid", 2), ("triangles", 3), ("cubic", 3), ("trihexagon", 3),
-            ("tetrahedral", 2), ("quarter_cubic", 2), ("gyroid", 1), ("honeycomb", 1), ("octagon", 1), ("concentric", 1),
+            ("lines", 1),
+            ("zigzag", 1),
+            ("grid", 2),
+            ("triangles", 3),
+            ("cubic", 3),
+            ("trihexagon", 3),
+            ("tetrahedral", 2),
+            ("quarter_cubic", 2),
+            ("gyroid", 1),
+            ("honeycomb", 1),
+            ("octagon", 1),
+            ("concentric", 1),
         ] {
             for connect in [false, true] {
                 let p = Pattern {

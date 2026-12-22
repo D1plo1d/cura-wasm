@@ -22,7 +22,8 @@ pub fn slice(m: &Mesh, z: &[i32], simplify: &Simplify, min_length: C) -> Vec<Sha
         // Corners at the height of a cut count as above it.
         (z.partition_point(|&z| z <= lo), z.partition_point(|&z| z <= hi))
     };
-    let spans: Vec<(u32, u32)> = m.f.par_iter().with_min_len(4096).map(|f| span(f)).map(|(a, b)| (a as u32, b as u32)).collect();
+    let spans: Vec<(u32, u32)> =
+        m.f.par_iter().with_min_len(4096).map(span).map(|(a, b)| (a as u32, b as u32)).collect();
     let mut start = vec![0u32; z.len() + 2];
     for &(a, b) in &spans {
         for l in a..b {
@@ -79,7 +80,9 @@ fn layer(m: &Mesh, faces: &[u32], z: i32, start_of: &mut [u32], simplify: &Simpl
                 _ => {}
             }
         }
-        let (Some(d), Some(u)) = (down, up) else { continue };
+        let (Some(d), Some(u)) = (down, up) else {
+            continue;
+        };
         let (from, to) = (d, u);
         segs.push(Segment { a: cut(c[from], c[(from + 1) % 3]), b: cut(c[to], c[(to + 1) % 3]), to: e[to] });
         starts.push(e[from]);
@@ -205,8 +208,7 @@ mod tests {
     fn cube() {
         let c = |i: usize| [(i & 1) as f64 * 10.0, (i >> 1 & 1) as f64 * 10.0, (i >> 2) as f64 * 10.0];
         let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
-        let t: Vec<[f64; 3]> =
-            quads.iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]).map(c).collect();
+        let t: Vec<[f64; 3]> = quads.iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]).map(c).collect();
         let m = Mesh::new(t.iter().copied());
         assert_eq!((m.v.len(), m.f.len(), m.edges), (8, 12, 18));
         let s = Simplify { resolution: 250, deviation: 25, area_deviation: 0 };

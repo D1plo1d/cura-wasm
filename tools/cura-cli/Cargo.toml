@@ -12,3 +12,6 @@ cura-engine = { path = "../../crates/cura-engine" }
 serde_json = { version = "1", features = ["preserve_order"] }
 roxmltree = "0.21"
 rayon = "1"
+
+[lints]
+workspace = true

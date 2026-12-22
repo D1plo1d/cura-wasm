@@ -184,7 +184,7 @@ impl Strategy {
         if n <= self.max {
             let mut r = self.w_compute(t, n);
             let n = r.at.len();
-            if n % 2 == 0 && n as C == self.max && half > 0 {
+            if n.is_multiple_of(2) && n as C == self.max && half > 0 {
                 let (a, w) = (r.at[half - 1], r.widths[half - 1]);
                 r.at.insert(half, a + w / 2);
                 r.widths.insert(half, 0);
@@ -202,7 +202,7 @@ impl Strategy {
             r.at[n / 2] = t / 2;
             r.widths[n / 2] = t - best;
         }
-        for i in 0..(n + 1) / 2 {
+        for i in 0..n.div_ceil(2) {
             r.at[n - 1 - i] = t - r.at[i];
         }
         let (a, w) = (r.at[half - 1], r.widths[half - 1]);
