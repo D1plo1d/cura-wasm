@@ -548,6 +548,35 @@ pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -
         })
         .collect();
 
+    if cfg.support_structure == "tree" && belt.is_none() {
+        // Dense layers right under the model, and the branches below those
+        let roof =
+            if cfg.support_roof_enable { (cfg.support_roof_height as f64 / lh as f64).round() as usize } else { 0 };
+        let mut held = vec![Shape::new(); n];
+        for i in gap..n {
+            if overhang[i].is_empty() {
+                continue;
+            }
+            let low = i - gap;
+            for l in &mut out[(low + 1).saturating_sub(roof)..low + 1] {
+                l.roof.push_all(&overhang[i]);
+            }
+            if let Some(h) = low.checked_sub(roof) {
+                held[h].push_all(&overhang[i]);
+            }
+        }
+        held.par_iter_mut().for_each(|h| *h = h.merged());
+        let trunks = crate::tree::grow(outlines, &held, &keep_off, h, cfg);
+        out.par_iter_mut().zip(trunks).enumerate().for_each(|(i, (l, t))| {
+            if !l.roof.is_empty() {
+                l.roof = l.roof.merged().difference(&keep_off[i]).opened(half);
+                l.roof.remove_small(cfg.minimum_roof_area, false);
+            }
+            l.infill = if l.roof.is_empty() { t } else { t.difference(&l.roof) };
+        });
+        return out;
+    }
+
     // From the top down
     let bottom_gap = (cfg.support_bottom_distance + lh - 1) / lh;
     let stairs = (cfg.support_bottom_stair_step_height / lh + 1).max(1) as usize;

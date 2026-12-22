@@ -23,7 +23,7 @@ async function test(name, options, plain, f) {
     const context = await browser.newContext(options), page = await context.newPage(), errors = [];
     page.setDefaultTimeout(60000);
     page.on("pageerror", (e) => errors.push(e.message));
-    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    page.on("console", (m) => m.type() === "error" && !page.offline && errors.push(m.text()));
     page.shot = async (n) => {
         if (!shots) return;
         await page.waitForTimeout(500);
@@ -31,7 +31,7 @@ async function test(name, options, plain, f) {
     };
     const start = performance.now();
     try {
-        await page.goto(server.url);
+        await page.goto(server.url + (options.query || ""));
         await page.waitForSelector("body[data-ready]");
         await f(page, context, server);
         assert.deepEqual(errors, []);
@@ -39,6 +39,7 @@ async function test(name, options, plain, f) {
     } catch (e) {
         failed++;
         console.log(`FAIL  ${kind}: ${name}\n${e.stack}\n${errors.join("\n")}`);
+        console.log("state:", await page.evaluate(() => [document.body.dataset.stage, ...["trouble", "time", "amounts", "toast", "go"].map((i) => document.getElementById(i).textContent)].join(" | ")).catch(String));
         await page.shot("failed").catch(() => {});
     }
     await context.close();
@@ -190,10 +191,22 @@ await test("stop and go on", desktop, false, async (page) => {
     await stage(page, "done");
 });
 
-await test("one core and no isolation", phone, true, async (page) => {
+await test("one core", { ...phone, query: "?nosw" }, true, async (page) => {
+    assert.equal(await page.evaluate(() => self.crossOriginIsolated), false);
+    await page.click("#sample");
+    await stage(page, "edit");
+    await page.click("#go");
+    await stage(page, "working");
+    await page.click("#go");
+    await stage(page, "edit");
+    await page.click("#go");
+    await stage(page, "done");
+    assert.match(await text(page, "#amounts"), /300 layers/);
+});
+
+await test("host without the headers", phone, true, async (page) => {
     // The service worker makes the page isolated, unless it is told not to.
     await page.waitForFunction(() => self.crossOriginIsolated);
-    await page.goto(page.url() + "?x");
     await page.waitForSelector("body[data-ready]");
     await page.click("#sample");
     await stage(page, "edit");
@@ -208,6 +221,7 @@ await test("without a network", phone, true, async (page, context, server) => {
     await page.reload();
     await page.waitForSelector("body[data-ready]");
     server.stop();
+    page.offline = true;
     await page.reload();
     await page.waitForSelector("body[data-ready]");
     await page.click("#sample");

@@ -6,6 +6,7 @@
 
 - **Cura's settings.** The 615 printers, 223 materials, quality profiles and formulas of Cura 5.14.0 are read from Cura's own files. The settings of a print are worked out as Cura does.
 - **CuraEngine's paths.** Arachne walls, skins, infill, supports, brims, rafts, bridging, combing, seams and cooling follow CuraEngine 5.14.0. On our test models the plastic comes out within 1% for walls, skin and infill.
+- **Tree supports**, with Cura's settings and branch shapes, but with a simpler way of our own to find each branch's path.
 - **Conveyor belt printers**, which Cura does not have: Creality CR-30, IdeaFormer IR3 V2, and a general one to adjust.
 - **Phones and desktops**, light and dark, and without a network once it has been opened.
 
@@ -70,7 +71,7 @@ Lifting the nozzle, rafts, skirts and spiral vases make no sense on a belt and a
 A setting that is not there yet says so in the app, and again after slicing if it was changed.
 
 - More than one extruder: prime towers, ooze shields, and everything else for them. Printers with several print with the first.
-- Tree supports (ordinary ones are made instead), support towers, conical supports.
+- Tree supports on a belt (ordinary ones are made instead), support towers, conical supports.
 - Lightning, cross and cubic subdivision infill.
 - Settings for one model only, printing one model after the other, and intent profiles.
 - Scarf seams, coasting, and a separate style for the lowest skins ("flooring").

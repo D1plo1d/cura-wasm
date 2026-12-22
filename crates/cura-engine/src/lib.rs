@@ -12,6 +12,7 @@ pub mod plan;
 pub mod route;
 pub mod slicer;
 pub mod time;
+mod tree;
 pub mod walls;
 
 use areas::{Belt, Heights, Layer};
@@ -258,8 +259,8 @@ fn tidy(c: &mut Cfg, warnings: &mut Vec<String>) {
         }
         _ => {}
     }
-    if c.support_enable && c.support_structure == "tree" {
-        warnings.push("Tree support is not ported yet. Normal support is used instead.".into());
+    if c.support_enable && c.support_structure == "tree" && c.belt.is_some() {
+        warnings.push("Tree support does not know belts yet. Normal support is used instead.".into());
     }
     if c.belt.is_some() {
         if c.magic_spiralize {

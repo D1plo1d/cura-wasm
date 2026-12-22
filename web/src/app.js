@@ -32,6 +32,7 @@ const said = (e) => trouble(e?.message || String(e));
 // ---- The slicer ----------------------------------------------------------------------------
 
 async function start() {
+    await window.isolation;
     let e = new Engine();
     try { await e.start(); } catch (why) {
         // Too little memory for threads, perhaps. One core is better than none.

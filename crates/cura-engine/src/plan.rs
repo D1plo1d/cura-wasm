@@ -1465,7 +1465,7 @@ impl<'a> Planner<'a> {
             ),
         ];
         for (area, style, kind, distance, angle, count) in jobs {
-            if area.is_empty() || distance <= 0 {
+            if area.is_empty() || (distance <= 0 && count <= 0) {
                 continue;
             }
             let w = self.p.styles[style as usize].width;
@@ -1493,7 +1493,7 @@ impl<'a> Planner<'a> {
                     },
                     simplify: c.simplify_plain(),
                 };
-                let f = infill::generate(&inner, &p, &ws);
+                let f = if distance > 0 { infill::generate(&inner, &p, &ws) } else { Default::default() };
                 lines.extend(f.walls);
                 self.walls(&lines, (style, style), (style, style), island.bounds().middle(), 0, -1.0);
                 self.inside = false;

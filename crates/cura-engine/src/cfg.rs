@@ -79,6 +79,8 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
+        support_tree_tip_diameter support_tree_branch_diameter support_tree_max_diameter support_tree_bp_diameter
+        support_tree_branch_reach_limit
         machine_width machine_depth machine_nozzle_size machine_nozzle_tip_outer_diameter
         layer_height layer_height_0 layer_0_z_overlap wall_line_width_0 wall_line_width_x skin_line_width
         infill_line_width skirt_brim_line_width support_line_width support_roof_line_width support_bottom_line_width
@@ -106,6 +108,7 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        support_tree_angle support_tree_angle_slow support_tree_branch_diameter_angle support_tree_top_rate
         support_brim_minimum_hole_area
         wall_transition_angle min_infill_area minimum_support_area minimum_roof_area minimum_bottom_area
         meshfix_maximum_extrusion_area_deviation support_angle
@@ -149,6 +152,7 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        support_tree_limit_branch_reach
         machine_center_is_zero machine_heated_bed relative_extrusion machine_firmware_retract
         material_bed_temp_prepend material_print_temp_prepend material_bed_temp_wait material_print_temp_wait
         meshfix_union_all meshfix_union_all_remove_holes
