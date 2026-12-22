@@ -12,11 +12,18 @@
 
 ## Speed
 
-<!-- speed -->
-CuraEngine is Cura's own, native, on the same machine and all of its cores. More than 100% means that the browser is faster.
-<!-- /speed -->
+CuraEngine is Cura's own engine, running natively. The app ran on the same machine, and both used all four cores (AMD EPYC 9V45). More than 100% means that the browser is faster.
 
-The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. An iPhone has not been measured yet.
+| Model | CuraEngine 5.14.0 | Chrome | speed | WebKit (Safari's engine) | speed |
+|---|---|---|---|---|---|
+| Sample part | 2.06 s | 0.83 s (first 1.24 s) | 249% | 0.82 s (first 1.22 s) | 250% |
+| Stanford bunny, 90 mm | 3.31 s | 1.65 s (first 2.15 s) | 200% | 1.66 s (first 2.62 s) | 200% |
+| Armadillo, 120 mm | 5.20 s | 2.58 s (first 3.01 s) | 202% | 2.62 s (first 2.96 s) | 199% |
+| Armadillo, supports | 17.18 s | 6.24 s (first 6.59 s) | 275% | 6.17 s (first 6.67 s) | 279% |
+
+The first time a page slices, the browser is still compiling. Every change is timed like this in CI, on Linux and on an Apple M1; the tables are in the summaries of the "Check" runs.
+
+The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. No iPhone has been measured yet.
 
 ## Build and run
 
