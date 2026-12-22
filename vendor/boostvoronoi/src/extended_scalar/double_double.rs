@@ -246,3 +246,40 @@ impl Neg for DoubleDouble {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever is not in doubt has to agree with the exact integers.
+    #[test]
+    fn agrees_with_integers() {
+        let mut seed = 1u64;
+        let mut next = |bits: u32| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed as i64) >> (64 - bits)
+        };
+        let (mut sure, mut unsure) = (0, 0);
+        for round in 0..200_000 {
+            let bits = 3 + round % 29;
+            let v: Vec<i64> = (0..6).map(|_| next(bits)).collect();
+            fn work<E: Exact>(v: &[i64]) -> E {
+                let n: Vec<E> = v.iter().map(|v| E::of(*v)).collect();
+                // Nearly cancels when two of the numbers are close to each other
+                let a = n[0].clone() * &n[1] * &n[2] - n[3].clone() * &n[4] * &n[5];
+                let b = n[0].clone() * &n[4] - n[1].clone() * &n[3];
+                a.clone() * &a * &b - b.clone() * &b * &a
+            }
+            let (x, y) = (work::<DoubleDouble>(&v), work::<ExtendedInt>(&v));
+            let (zero, neg, f) = (x.is_zero(), Exact::is_neg(&x), x.fpt());
+            if doubt() {
+                unsure += 1;
+                continue;
+            }
+            sure += 1;
+            assert_eq!((zero, neg), (Exact::is_zero(&y), Exact::is_neg(&y)));
+            assert!((f.d() - y.d()).abs() <= y.d().abs() * 4.0 * f64::EPSILON, "{v:?}");
+        }
+        assert!(sure > 100 * unsure, "{sure} {unsure}");
+    }
+}
