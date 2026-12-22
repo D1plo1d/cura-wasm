@@ -38,7 +38,7 @@ export class Settings {
             const found = this.all.filter((s) => {
                 const text = `${s.label} ${s.key.replaceAll("_", " ")}`.toLowerCase();
                 return words.every((w) => text.includes(w));
-            }).sort((a, b) => b.enabled - a.enabled);
+            }).sort((a, b) => (b.enabled && !b.idle) - (a.enabled && !a.idle));
             list.replaceChildren(...found.slice(0, 80).map((s) => this.#row(s, true)));
             if (!found.length) list.append(el("p", { class: "none" }, "No setting has that name. Try a shorter word."));
             return;
@@ -48,7 +48,7 @@ export class Settings {
         // The machine comes last: it is set once, if ever.
         groups.sort((a, b) => (a[1][0]?.category === "machine_settings") - (b[1][0]?.category === "machine_settings"));
         if (changed.length) groups.unshift(["Changed", changed]);
-        list.replaceChildren(...groups.filter(([, s]) => s.length).map(([label, some]) => {
+        list.replaceChildren(...groups.filter(([, s]) => s.some((o) => !o.idle)).map(([label, some]) => {
             const d = el("details", {}, el("summary", {}, label));
             const keys = some.map((s) => s.key);
             d.ontoggle = () => {
@@ -93,7 +93,7 @@ export class Settings {
         const bad = el("p", { class: "bad" });
         const undo = el("button", { class: "undo", onclick: () => { bad.textContent = ""; set(undefined); } }, "Undo");
         undo.setAttribute("aria-label", `Undo the change to ${s.label}`);
-        const about = el("p", { class: "about", hidden: true }, s.about);
+        const about = el("p", { class: "about", hidden: true }, s.idle ? `Not ported yet, so it changes nothing. ${s.about}` : s.about);
         const label = el("button", { class: "label", onclick: () => { about.hidden = !about.hidden; } }, s.label);
         label.setAttribute("aria-label", `${s.label}: what it does`);
         field.setAttribute("aria-label", s.label);
@@ -103,8 +103,8 @@ export class Settings {
             long ? field : null, bad, about);
         row.update = (n) => {
             row.setting = n;
-            row.hidden = !n.enabled && !always;
-            row.classList.toggle("off", !n.enabled);
+            row.hidden = (!n.enabled || !!n.idle) && !always;
+            row.classList.toggle("off", !n.enabled || !!n.idle);
             undo.hidden = !("original" in n);
             put(n);
         };

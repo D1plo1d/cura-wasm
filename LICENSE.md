@@ -11,3 +11,9 @@ The web app contains the engine, so the app as a whole is under the AGPL: whoeve
 too, has to offer them its source.
 
 Cura and CuraEngine are copyright UltiMaker and their contributors. This port is not made or supported by UltiMaker.
+
+Also included:
+
+- `vendor/boostvoronoi`: [boostvoronoi](https://codeberg.org/eadf/boostvoronoi_rs), under the Boost Software License 1.0.
+- `web/src/fonts`: Barlow, under the SIL Open Font License 1.1.
+- The libraries named in `Cargo.lock`, under MIT, Apache-2.0 and similar licences.

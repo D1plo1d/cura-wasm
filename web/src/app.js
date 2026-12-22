@@ -32,6 +32,7 @@ const said = (e) => trouble(e?.message || String(e));
 // ---- The slicer ----------------------------------------------------------------------------
 
 async function start() {
+    await window.isolation;
     let e = new Engine();
     try { await e.start(); } catch (why) {
         // Too little memory for threads, perhaps. One core is better than none.
@@ -133,7 +134,7 @@ async function show() {
     $("infill-value").textContent = `${plain(infill, 0)}%`;
     $("support").checked = value("support_enable") === true;
     const belt = value("machine_belt") === true;
-    const ways = belt ? [["none", "Nothing"], ["brim", "Brim"]] : [["none", "Nothing"], ["skirt", "Skirt"], ["brim", "Brim"], ["raft", "Raft"]];
+    const ways = belt ? [["none", "None"], ["brim", "Brim"]] : [["none", "None"], ["skirt", "Skirt"], ["brim", "Brim"], ["raft", "Raft"]];
     $("hold").querySelector(".choices").replaceChildren(...ways.map(([v, name]) => {
         const b = el("button", { role: "radio", onclick: () => change("adhesion_type", v) }, name);
         b.setAttribute("aria-checked", value("adhesion_type") === v);
@@ -228,10 +229,12 @@ function removeObject(o) {
 
 // ---- Slicing ---------------------------------------------------------------------------------
 
+let stopping = false;
 async function slice() {
     if (body.dataset.stage === "working") {
         // Without shared memory the slicer cannot be told, only ended. It starts again when needed.
-        if (!engine.stop()) engine.end();
+        stopping = true;
+        if (engine && !engine.stop()) engine.end();
         return;
     }
     if (body.dataset.stage === "done") return save();
@@ -243,7 +246,7 @@ async function slice() {
         return trouble(out.length === scene.objects.length && out.length === 1 ? `${out[0].name} does not fit. Move it, or make it smaller under Size.`
             : `${out.length} of ${scene.objects.length} models do not fit. Move them, or remove some.`);
     }
-    await queue;
+    stopping = false;
     pick(null);
     stage("working");
     $("go-label").textContent = "Stop";
@@ -251,8 +254,12 @@ async function slice() {
     try { lock = await navigator.wakeLock?.request("screen"); } catch { /* It may dim. */ }
     const bar = setInterval(() => $("go").style.setProperty("--done", engine.progress ?? 0), 60);
     try {
+        await queue;
         const e = await slicer();
+        if (stopping) throw new Error("Stopped.");
         const r = await e.call("slice", scene.placed());
+        // Safari shares only straight after a tap, so the file has to be there by then.
+        r.file = new File([await e.call("gcode")], fileName(), { type: "text/plain" });
         finish(r);
     } catch (e) {
         stage("edit");
@@ -296,7 +303,7 @@ const fileName = () => {
 /** On a phone a file is of no use in a downloads folder; its share sheet knows where it can go. */
 const canShare = () => matchMedia("(pointer: coarse)").matches && !!navigator.canShare?.({ files: [new File(["G"], "a.gcode", { type: "text/plain" })] });
 async function save() {
-    const file = new File([await engine.call("gcode")], fileName(), { type: "text/plain" });
+    const { file } = result;
     if (canShare()) {
         try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === "AbortError") return; }
     }
@@ -314,7 +321,9 @@ function room() {
     const under = wide.matches ? 0 : Math.min(p.height, innerHeight * 0.62);
     document.documentElement.style.setProperty("--under", `${under}px`);
     const left = body.dataset.stage === "done" ? (wide.matches ? 100 : 56) : 0;
-    view.inset = wide.matches ? { left, right: p.width, bottom: 0 } : { left, right: 0, bottom: under };
+    // The model's buttons need their place too.
+    const tools = body.dataset.stage === "edit" ? 80 : 0;
+    view.inset = wide.matches ? { left, right: p.width, bottom: 0 } : { left, right: 0, bottom: under + tools };
     view.draw();
 }
 function tall(on) {
@@ -346,7 +355,11 @@ async function run() {
         changed: (all) => { trouble(); if (all) view.frame(); view.draw(); },
     });
     view.onPick = (hit) => {
-        if (tools.flat && hit) { tools.lay(hit); return pick(hit.object); }
+        if (tools.flat) {
+            if (!hit) return;
+            tools.lay(hit);
+            return pick(hit.object);
+        }
         if (!view.path) pick(hit?.object || null);
     };
     view.onMove = (o, x, y) => { if (view.selected !== o) pick(o); scene.move(o, x, y); trouble(); };

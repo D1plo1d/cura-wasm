@@ -12,6 +12,7 @@ pub mod plan;
 pub mod route;
 pub mod slicer;
 pub mod time;
+mod tree;
 pub mod walls;
 
 use areas::{Belt, Heights, Layer};
@@ -118,8 +119,7 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     let cuts: Vec<i32> = (0..n).map(cut).collect();
     let simplify = c.simplify_plain();
     let min_length = c.minimum_polygon_circumference.max(1);
-    let mut outlines: Vec<Vec<Shape>> =
-        meshes.iter().map(|m| slicer::slice(m, &cuts, &simplify, min_length)).collect();
+    let mut outlines: Vec<Vec<Shape>> = meshes.iter().map(|m| slicer::slice(m, &cuts, &simplify, min_length)).collect();
     if let Some(b) = &belt {
         // What reaches through the belt cannot be printed.
         for o in &mut outlines {
@@ -131,10 +131,8 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
             });
         }
     }
-    let centers: Vec<Pt> = meshes
-        .iter()
-        .map(|m| pt((m.min.x as C + m.max.x as C) / 2, (m.min.y as C + m.max.y as C) / 2))
-        .collect();
+    let centers: Vec<Pt> =
+        meshes.iter().map(|m| pt((m.min.x as C + m.max.x as C) / 2, (m.min.y as C + m.max.y as C) / 2)).collect();
     drop(meshes);
     lap(&mut timer, "slice");
     if !progress(0.08, "Walls") {
@@ -145,7 +143,7 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     let total = n * outlines.len();
     let step = |from: f32, to: f32, what: &str, all: usize| {
         let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if k % 8 == 0 {
+        if k.is_multiple_of(8) {
             progress(from + (to - from) * k as f32 / all as f32, what);
         }
     };
@@ -251,7 +249,8 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
 fn tidy(c: &mut Cfg, warnings: &mut Vec<String>) {
     match c.infill_pattern.as_str() {
         "lightning" | "cross" | "cross_3d" => {
-            warnings.push(format!("The {} infill pattern is not ported yet. Gyroid is used instead.", c.infill_pattern));
+            warnings
+                .push(format!("The {} infill pattern is not ported yet. Gyroid is used instead.", c.infill_pattern));
             c.infill_pattern = "gyroid".into();
         }
         "cubicsubdiv" => {
@@ -260,8 +259,8 @@ fn tidy(c: &mut Cfg, warnings: &mut Vec<String>) {
         }
         _ => {}
     }
-    if c.support_enable && c.support_structure == "tree" {
-        warnings.push("Tree support is not ported yet. Normal support is used instead.".into());
+    if c.support_enable && c.support_structure == "tree" && c.belt.is_some() {
+        warnings.push("Tree support does not know belts yet. Normal support is used instead.".into());
     }
     if c.belt.is_some() {
         if c.magic_spiralize {

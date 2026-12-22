@@ -47,6 +47,8 @@ pub struct Slicer {
     base: Json,
     materials: Json,
     printer: Option<Printer>,
+    /// For each setting of the printer whether it changes anything
+    works: Vec<bool>,
     choice: Choice,
     changes: Map<String, Json>,
     models: BTreeMap<u32, Model>,
@@ -76,6 +78,7 @@ impl Slicer {
 
     pub fn set_printer(&mut self, json: &str) -> Result<(), JsError> {
         let p = Printer::new(&self.base, parse(json)?).map_err(|e| JsError::new(&e))?;
+        self.works = p.definition.feeding(cura_engine::cfg::Cfg::READ);
         self.choice = p.default_choice();
         self.printer = Some(p);
         Ok(())
@@ -98,6 +101,21 @@ impl Slicer {
         Ok(())
     }
 
+    /// What to say about changed settings that this port does not know yet
+    fn idle(&self, settings: &Map<String, Json>) -> Option<String> {
+        let d = &self.printer.as_ref()?.definition;
+        let codes: String =
+            ["machine_start_gcode", "machine_end_gcode"].iter().filter_map(|k| settings[*k].as_str()).collect();
+        let idle: Vec<&str> = d
+            .settings
+            .iter()
+            .zip(&self.works)
+            .filter(|(s, works)| !**works && self.changes.contains_key(&s.key) && !codes.contains(&s.key))
+            .map(|(s, _)| s.label.as_str())
+            .collect();
+        (!idle.is_empty()).then(|| format!("Not ported yet, so without effect: {}.", idle.join(", ")))
+    }
+
     fn material(&self) -> Json {
         let list = self.materials.as_array();
         list.and_then(|l| l.iter().find(|m| m["id"] == self.choice.material.as_str())).cloned().unwrap_or(json!({}))
@@ -118,13 +136,17 @@ impl Slicer {
             let settings: Vec<Json> = d
                 .settings
                 .iter()
-                .filter(|s| s.category != "command_line_settings" && s.kind != "category")
-                .map(|s| {
+                .zip(&self.works)
+                .filter(|(s, _)| s.category != "command_line_settings" && s.kind != "category")
+                .map(|(s, works)| {
                     let value = stack.get(&s.key).map(|v| v.to_json()).unwrap_or(Json::Null);
                     let mut o = json!({
                         "key": s.key, "label": s.label, "about": s.description, "kind": s.kind, "unit": s.unit,
                         "category": s.category, "depth": s.depth, "value": value, "enabled": stack.enabled(&s.key),
                     });
+                    if !works {
+                        o["idle"] = json!(true);
+                    }
                     if !s.options.is_empty() {
                         o["options"] = s.options.iter().map(|(k, v)| json!([k, v])).collect();
                     }
@@ -176,7 +198,6 @@ impl Slicer {
     /// Slices `placed`, `[[model, 12 numbers of its transform], ..]`. Returns a summary as JSON.
     pub fn slice(&mut self, placed: &str) -> Result<String, JsError> {
         self.out = None;
-        STOP.store(0, Ordering::Relaxed);
         PROGRESS.store(0, Ordering::Relaxed);
         let placed = parse(placed)?;
         let mut models = vec![];
@@ -190,20 +211,24 @@ impl Slicer {
                 models.push(Placed { model, place });
             }
         }
-        let (settings, _) =
-            self.with_stack(|_, s, _| s.all()).map_err(|e| JsError::new(&e))?;
+        let (mut settings, _) = self.with_stack(|_, s, _| s.all()).map_err(|e| JsError::new(&e))?;
+        for (to, from) in [("filament_type", "type"), ("filament_colour", "color")] {
+            settings.insert(to.into(), self.material()[from].clone());
+        }
         let out = cura_engine::slice(&models, &settings, &|p, _| {
             // Threads report out of order; the bar must not go back.
             PROGRESS.fetch_max(p.to_bits(), Ordering::Relaxed);
             STOP.load(Ordering::Relaxed) == 0
         })
         .map_err(|e| JsError::new(&e))?;
+        let mut warnings = out.warnings.clone();
+        warnings.extend(self.idle(&settings));
         let density = self.material()["density"].as_f64().unwrap_or(1.24);
         let d = settings["material_diameter"].as_f64().unwrap_or(1.75) / 2.0;
         let summary = json!({
             "time": out.time, "layers": out.layers, "filament": out.filament, "times": out.time_by_feature,
             "grams": out.filament * d * d * std::f64::consts::PI / 1000.0 * density,
-            "bytes": out.gcode.len(), "warnings": out.warnings,
+            "bytes": out.gcode.len(), "warnings": warnings,
         });
         self.out = Some(out);
         Ok(summary.to_string())

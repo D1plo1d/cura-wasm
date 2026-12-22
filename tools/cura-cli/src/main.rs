@@ -73,7 +73,9 @@ fn main() {
             let (all, _) = resolve(Path::new(data), printer, &changes);
             let models: Vec<cura_engine::mesh::Model> = models
                 .iter()
-                .map(|m| cura_engine::mesh::Model::load(m, &fs::read(m).expect(m)).unwrap_or_else(|e| panic!("{m}: {e}")))
+                .map(|m| {
+                    cura_engine::mesh::Model::load(m, &fs::read(m).expect(m)).unwrap_or_else(|e| panic!("{m}: {e}"))
+                })
                 .collect();
             let belt = all.get("machine_belt") == Some(&json!(true));
             let placed: Vec<_> = models
@@ -92,7 +94,11 @@ fn main() {
             let o = cura_engine::slice(&placed, &all, &|_, _| true).unwrap_or_else(|e| panic!("{e}"));
             println!(
                 "{:.3} s, {} layers, print {:.0} s, filament {:.3} m, {} kB",
-                t.elapsed().as_secs_f64(), o.layers, o.time, o.filament / 1000.0, o.gcode.len() / 1024
+                t.elapsed().as_secs_f64(),
+                o.layers,
+                o.time,
+                o.filament / 1000.0,
+                o.gcode.len() / 1024
             );
             o.warnings.iter().for_each(|w| println!("{w}"));
             fs::write(out, &o.gcode).unwrap();

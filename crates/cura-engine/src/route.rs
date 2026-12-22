@@ -196,11 +196,8 @@ pub struct Nearest {
 impl Nearest {
     pub fn new(points: &[Pt]) -> Nearest {
         let b = Box2::of(points);
-        let (w, h) = if b.empty() {
-            (1, 1)
-        } else {
-            (b.max.x as C - b.min.x as C + 1, b.max.y as C - b.min.y as C + 1)
-        };
+        let (w, h) =
+            if b.empty() { (1, 1) } else { (b.max.x as C - b.min.x as C + 1, b.max.y as C - b.min.y as C + 1) };
         let cell = (((w * h) as f64 / points.len().max(1) as f64 * 2.0).sqrt() as C).max(w.max(h) / 512).max(100);
         let (w, h) = (w / cell + 1, h / cell + 1);
         let at = |p: Pt| ((p.y as C - b.min.y as C) / cell * w + (p.x as C - b.min.x as C) / cell) as usize;
@@ -281,9 +278,7 @@ pub fn order_lines(lines: &[Poly], mut from: Pt) -> Vec<(usize, bool)> {
 pub fn order_monotonic(lines: &[Poly], mut from: Pt, angle: f64, adjacent: C) -> Vec<(usize, bool)> {
     let (sin, cos) = angle.to_radians().sin_cos();
     // Across the lines, and along them
-    let place = |p: Pt| {
-        ((p.x as f64 * cos - p.y as f64 * sin) as C, (p.x as f64 * sin + p.y as f64 * cos) as C)
-    };
+    let place = |p: Pt| ((p.x as f64 * cos - p.y as f64 * sin) as C, (p.x as f64 * sin + p.y as f64 * cos) as C);
     let mut l: Vec<(C, C, C, usize)> = lines
         .iter()
         .enumerate()

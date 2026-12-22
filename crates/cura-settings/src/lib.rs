@@ -150,6 +150,23 @@ impl Definition {
         Ok(())
     }
 
+    /// Which settings have a say in the ones of `read`: those themselves, and what their formulas look up.
+    pub fn feeding(&self, read: &[&str]) -> Vec<bool> {
+        let mut fed = vec![false; self.settings.len()];
+        let mut next: Vec<usize> = read.iter().filter_map(|k| self.index.get(*k).copied()).collect();
+        while let Some(i) = next.pop() {
+            if std::mem::replace(&mut fed[i], true) {
+                continue;
+            }
+            for f in ["value", "resolve"] {
+                if let Some(Source::Formula(e)) = self.fields[i].get(f) {
+                    e.names(&mut |n| next.extend(self.index.get(n).copied()));
+                }
+            }
+        }
+        fed
+    }
+
     pub fn find(&self, key: &str) -> Option<&Setting> {
         self.index.get(key).map(|&i| &self.settings[i])
     }
@@ -222,7 +239,7 @@ impl<'a> Stack<'a> {
     }
 
     pub fn enabled(&self, key: &str) -> bool {
-        self.field(key, "enabled").map_or(true, |v| v.truthy())
+        self.field(key, "enabled").is_none_or(|v| v.truthy())
     }
 
     pub fn minimum(&self, key: &str) -> Option<f64> {
@@ -304,8 +321,7 @@ impl Printer {
             };
             let list = q["for"].as_array().map_or(&[][..], |v| v);
             // The material's own profile, or else the generic one of its kind.
-            if let Some(p) =
-                list.iter().find(|p| fits(p, &c.material)).or_else(|| list.iter().find(|p| fits(p, &kind)))
+            if let Some(p) = list.iter().find(|p| fits(p, &c.material)).or_else(|| list.iter().find(|p| fits(p, &kind)))
             {
                 out.push(Layer::from_json(&p["values"])?);
             }

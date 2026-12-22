@@ -127,7 +127,11 @@ impl<'a> Writer<'a> {
             relative: c.relative_extrusion,
             volumetric,
             flavor: if f.contains("reprap (reprap)") || f.contains("reprap (volumatric)") {
-                if f.contains("marlin") { Flavor::Marlin } else { Flavor::RepRap }
+                if f.contains("marlin") {
+                    Flavor::Marlin
+                } else {
+                    Flavor::RepRap
+                }
             } else if f.contains("marlin") {
                 Flavor::Marlin
             } else if f.contains("repetier") {
@@ -184,7 +188,7 @@ impl<'a> Writer<'a> {
         self.out.gcode.extend_from_slice(if e.is_some() { b"G1" } else { b"G0" });
         self.feed(speed);
         let mut any = false;
-        for (i, l) in [b'X', b'Y', b'Z'].into_iter().enumerate() {
+        for (i, l) in (*b"XYZ").into_iter().enumerate() {
             let same = (to[i] - self.pos[i]).abs() < 0.0005;
             // X and Y always, as Cura does; the third only when it changes.
             if (i < 2 && !(self.belt.is_none() && same && z != self.z)) || !same || self.first {
@@ -507,7 +511,17 @@ impl<'a> Writer<'a> {
             self.out.filament / 1000.0,
             c.layer_height as f64 / 1000.0,
         );
-        head += &format!(";TARGET_MACHINE.NAME:{name}\n;Generated with cura-wasm {} (a port of CuraEngine 5.14)\n", env!("CARGO_PKG_VERSION"));
+        head += &format!(
+            ";TARGET_MACHINE.NAME:{name}\n;Generated with cura-wasm {} (a port of CuraEngine 5.14)\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        // For print queues, which match a file with a printer that can make it, as other slicers write it
+        head += &format!(";nozzle_diameter = {}\n", c.machine_nozzle_size as f64 / 1000.0);
+        for (key, value) in [("filament_type", &c.filament_type), ("filament_colour", &c.filament_colour)] {
+            if !value.is_empty() {
+                head += &format!(";{key} = {}\n", value.replace(['\n', '\r'], " "));
+            }
+        }
         let mut g = head.into_bytes();
         g.append(&mut self.out.gcode);
         self.out.gcode = g;

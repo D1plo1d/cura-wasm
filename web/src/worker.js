@@ -13,23 +13,16 @@ function sharedMemory() {
 }
 
 const calls = {
-    async load({ threaded }) {
-        const name = threaded ? "cura" : "cura_single";
-        const [glue, module] = await Promise.all([
-            import(`./${name}.js`),
-            WebAssembly.compileStreaming(fetch(new URL(`./${name}_bg.wasm`, import.meta.url)))
-                .catch(async () => WebAssembly.compile(await (await fetch(new URL(`./${name}_bg.wasm`, import.meta.url))).arrayBuffer())),
-        ]);
-        wasm = glue;
+    /** `module` comes compiled from the page. The slicer's glue is in front of this script: see build.sh. */
+    async load({ threaded, module }) {
+        wasm = wasm_bindgen;
         if (!threaded) {
-            await glue.default({ module_or_path: module });
+            await wasm({ module_or_path: module });
             return {};
         }
-        // The module knows how much it needs to begin with.
-        const need = WebAssembly.Module.imports(module).length && 1;
-        const memory = need && sharedMemory();
-        await glue.default({ module_or_path: module, memory });
-        return { module, memory, progress: glue.Slicer.progress_address(), stop: glue.Slicer.stop_address() };
+        const memory = sharedMemory();
+        await wasm({ module_or_path: module, memory });
+        return { memory, progress: wasm.Slicer.progress_address(), stop: wasm.Slicer.stop_address() };
     },
     threads(n) { wasm.start_threads(n); },
     open({ base, materials }) { slicer = new wasm.Slicer(base, materials); },
@@ -53,7 +46,7 @@ const calls = {
 
 const buffers = (v) => {
     const list = [];
-    for (const x of v && typeof v === "object" ? [v, ...Object.values(v)] : []) {
+    for (const x of ArrayBuffer.isView(v) ? [v] : v && typeof v === "object" ? Object.values(v) : []) {
         if (ArrayBuffer.isView(x) && x.buffer instanceof ArrayBuffer) list.push(x.buffer);
     }
     return list;
