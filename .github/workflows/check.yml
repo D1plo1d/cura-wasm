@@ -13,6 +13,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install $RUST --profile minimal --component rustfmt,clippy && rustup default $RUST
@@ -25,6 +26,7 @@ jobs:
 
   app:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install $RUST --profile minimal --component rust-src && rustup default $RUST && rustup target add wasm32-unknown-unknown
@@ -35,7 +37,7 @@ jobs:
       - name: Tools
         run: |
           curl -sSfL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN/wasm-bindgen-$WASM_BINDGEN-x86_64-unknown-linux-musl.tar.gz | tar xz --strip-components 1 -C ~/.cargo/bin
-          cd web && npm install --no-audit --no-fund && npx playwright install --with-deps chromium webkit
+          cd web && npm install --no-audit --no-fund && for i in 1 2 3; do ${WAIT:-timeout 240} npx playwright install --with-deps chromium webkit && break; done
       - name: Cura's printers and materials
         run: |
           git clone --quiet --depth 1 --filter=blob:none --sparse --branch $CURA https://github.com/Ultimaker/Cura.git ../cura-source
@@ -54,13 +56,15 @@ jobs:
   # An M1 is as near to an iPhone as these machines get: the same cores, the same browser engine.
   speed:
     needs: app
+    env: { WAIT: "${{ matrix.wait }}" }
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: ubuntu-24.04, file: linux-X64.AppImage }
-          - { os: macos-15, file: macos-ARM64.dmg }
+          - { os: macos-15, file: macos-ARM64.dmg, wait: env }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -70,7 +74,7 @@ jobs:
       - run: cargo build --release --locked -p cura-cli
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: cd web && npm install --no-audit --no-fund && npx playwright install --with-deps chromium webkit
+      - run: cd web && npm install --no-audit --no-fund && for i in 1 2 3; do ${WAIT:-timeout 240} npx playwright install --with-deps chromium webkit && break; done
       - name: The original CuraEngine
         run: |
           curl -sSfL -o cura-download https://github.com/Ultimaker/Cura/releases/download/$CURA/UltiMaker-Cura-$CURA-${{ matrix.file }}
