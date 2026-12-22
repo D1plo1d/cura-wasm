@@ -46,7 +46,7 @@ const calls = {
 
 const buffers = (v) => {
     const list = [];
-    for (const x of v && typeof v === "object" ? [v, ...Object.values(v)] : []) {
+    for (const x of ArrayBuffer.isView(v) ? [v] : v && typeof v === "object" ? Object.values(v) : []) {
         if (ArrayBuffer.isView(x) && x.buffer instanceof ArrayBuffer) list.push(x.buffer);
     }
     return list;

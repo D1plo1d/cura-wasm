@@ -4,7 +4,7 @@
 export const canThread = () => self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function";
 
 export class Engine {
-    #worker; #calls = new Map(); #next = 1; #threads = []; #progress; #stop;
+    #worker; #calls = new Map(); #next = 1; #threads = []; #progress; #stop; #memory;
     /** Set once the slicer has crashed or was ended; only a new one can go on. */
     dead = false;
     /** How many threads slice, once `start` is done */
@@ -38,6 +38,7 @@ export class Engine {
                 t.postMessage({ module, memory });
                 this.#threads.push(t);
             })));
+            this.#memory = memory;
             this.#progress = new Float32Array(memory.buffer, progress, 1);
             this.#stop = new Uint32Array(memory.buffer, stop, 1);
             await this.call("threads", this.threads);
@@ -68,6 +69,8 @@ export class Engine {
         this.#calls.clear();
     }
 
+    /** The bytes the slicer has taken; undefined with one thread */
+    get memory() { return this.#memory?.buffer.byteLength; }
     /** From 0 to 1 while slicing; undefined where it cannot be known */
     get progress() { return this.#progress?.[0]; }
     /** Asks a running slice to stop. Says whether it will. */
