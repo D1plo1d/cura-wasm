@@ -14,15 +14,20 @@ export class Engine {
     async start(threads = 0) {
         const cores = navigator.hardwareConcurrency || 4;
         this.threads = canThread() ? Math.max(1, Math.min(threads || cores, 32)) : 1;
-        this.#worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+        const name = this.threads > 1 ? "cura" : "cura_single", at = (file) => new URL(file, import.meta.url);
+        // The page loads the module, and the workers' scripts import nothing: behind a service worker, which is what
+        // makes some hosts' pages isolated, Safari keeps workers from loading anything themselves.
+        const load = () => fetch(at(`${name}_bg.wasm`));
+        const module = await WebAssembly.compileStreaming(load()).catch(async () => WebAssembly.compile(await (await load()).arrayBuffer()));
+        this.#worker = new Worker(at(`${name}.worker.js`));
         this.#worker.onmessage = ({ data }) => this.#answer(data);
         this.#worker.onerror = (e) => this.#fail(e.message || "The slicer could not start.");
-        const { module, memory, progress, stop } = await this.call("load", { threaded: this.threads > 1 });
+        const { memory, progress, stop } = await this.call("load", { threaded: this.threads > 1, module });
         if (this.threads > 1) {
             // The workers are made here and not by the slicer's own worker, which Safari cannot do
             // behind a service worker.
             await Promise.all(Array.from({ length: this.threads }, () => new Promise((ok, no) => {
-                const t = new Worker(new URL("./thread.js", import.meta.url), { type: "module" });
+                const t = new Worker(at("cura.thread.js"));
                 t.onmessage = ok;
                 t.onerror = (e) => {
                     const why = e.message || "A thread could not start.";

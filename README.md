@@ -37,7 +37,7 @@ There is also a command line: `cargo run --release -p cura-cli -- slice web/dist
 
 ## Use the slicer in another app
 
-`engine.js` is the whole interface. It starts its own workers and needs `worker.js`, `thread.js`, the four `cura*` files and `data/` beside it.
+`engine.js` is the whole interface. It starts its own workers and needs the five `cura*` files and `data/` beside it.
 
 ```js
 import { Engine } from "./engine.js";

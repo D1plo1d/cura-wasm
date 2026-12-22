@@ -258,6 +258,8 @@ async function slice() {
         const e = await slicer();
         if (stopping) throw new Error("Stopped.");
         const r = await e.call("slice", scene.placed());
+        // Safari shares only straight after a tap, so the file has to be there by then.
+        r.file = new File([await e.call("gcode")], fileName(), { type: "text/plain" });
         finish(r);
     } catch (e) {
         stage("edit");
@@ -301,7 +303,7 @@ const fileName = () => {
 /** On a phone a file is of no use in a downloads folder; its share sheet knows where it can go. */
 const canShare = () => matchMedia("(pointer: coarse)").matches && !!navigator.canShare?.({ files: [new File(["G"], "a.gcode", { type: "text/plain" })] });
 async function save() {
-    const file = new File([await engine.call("gcode")], fileName(), { type: "text/plain" });
+    const { file } = result;
     if (canShare()) {
         try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === "AbortError") return; }
     }

@@ -13,7 +13,7 @@ one() { # name, features, linker flags, std features
     CARGO_TARGET_DIR=target/$1 RUSTFLAGS="--cfg getrandom_backend=\"custom\" -C target-feature=$2 $3" \
         cargo build --release --locked --target wasm32-unknown-unknown -p cura-web \
         -Zbuild-std=std,panic_abort --config 'profile.release.panic="abort"' --config 'profile.release.debug=0'
-    wasm-bindgen --target web --no-typescript --out-dir $OUT --out-name $1 \
+    wasm-bindgen --target no-modules --no-typescript --out-dir $OUT --out-name $1 \
         target/$1/wasm32-unknown-unknown/release/cura_web.wasm
     if [ -n "$OPT" ]; then
         "$OPT" -O3 --enable-threads --enable-simd --enable-bulk-memory --enable-mutable-globals \
@@ -28,5 +28,9 @@ one cura_single "$S" "$L"
 if [ -n "$1" ]; then
     cargo run --release --locked -p cura-cli -- pack "$1" "$2" printers $OUT/data
 fi
-cp -r web/src/* $OUT/ 2>/dev/null || true
+cp -r web/src/* $OUT/
+# Workers with the slicer's glue in them (see engine.js)
+for n in cura cura_single; do cat $OUT/$n.js web/src/worker.js > $OUT/$n.worker.js; done
+cat $OUT/cura.js web/src/thread.js > $OUT/cura.thread.js
+rm -f $OUT/cura.js $OUT/cura_single.js $OUT/worker.js $OUT/thread.js
 ls -la $OUT/*.wasm
