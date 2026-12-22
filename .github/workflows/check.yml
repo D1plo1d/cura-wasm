@@ -37,7 +37,7 @@ jobs:
       - name: Tools
         run: |
           curl -sSfL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN/wasm-bindgen-$WASM_BINDGEN-x86_64-unknown-linux-musl.tar.gz | tar xz --strip-components 1 -C ~/.cargo/bin
-          web/test/install.sh
+          cd web && npm install --no-audit --no-fund
       - name: Cura's printers and materials
         run: |
           git clone --quiet --depth 1 --filter=blob:none --sparse --branch $CURA https://github.com/Ultimaker/Cura.git ../cura-source
@@ -45,26 +45,59 @@ jobs:
           git clone --quiet --depth 1 --branch $CURA https://github.com/Ultimaker/fdm_materials.git ../fdm_materials
       - run: WASM_OPT=$PWD/web/node_modules/.bin/wasm-opt ./build.sh ../cura-source/resources ../fdm_materials
       - run: cargo run --release --locked -p cura-cli -- check web/dist/data
-      - run: SHOTS=shots BROWSER=chromium CHROME=none node web/test/app.mjs
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: web/dist }
+      - uses: actions/upload-artifact@v4
+        with: { name: cura-cli, path: target/release/cura-cli }
+
+  use:
+    needs: app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble" } # The version in web/package.json, browsers included
+    env: { HOME: /root, CHROME: none }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: web/dist }
+      - run: cd web && npm install --no-audit --no-fund
+      - run: SHOTS=shots BROWSER=chromium node web/test/app.mjs
       - if: success() || failure()
         run: SHOTS=shots-webkit BROWSER=webkit node web/test/app.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: "shots*" }
-      - uses: actions/upload-artifact@v4
-        with: { name: app, path: web/dist }
 
-  # An M1 is as near to an iPhone as these machines get: the same cores, the same browser engine.
   speed:
     needs: app
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, file: linux-X64.AppImage }
-          - { os: macos-15, file: macos-ARM64.dmg }
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble" } # The version in web/package.json, browsers included
+    env: { HOME: /root, CHROME: none, OUT: speed.md }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: cura-cli, path: cli }
+      - run: cd web && npm install --no-audit --no-fund
+      - name: The original CuraEngine
+        run: |
+          curl -sSfL -o cura.AppImage https://github.com/Ultimaker/Cura/releases/download/$CURA/UltiMaker-Cura-$CURA-linux-X64.AppImage
+          chmod +x cura.AppImage cli/cura-cli && ./cura.AppImage --appimage-extract > /dev/null
+          A=$PWD/squashfs-root
+          printf '#!/bin/bash\nexec /lib64/ld-linux-x86-64.so.2 --library-path %s:%s/runtime/compat:%s/usr/lib/x86_64-linux-gnu %s/CuraEngine "$@"\n' $A $A $A $A > engine
+          chmod +x engine
+      - run: node web/test/versus.mjs ./engine cli/cura-cli
+      - uses: actions/upload-artifact@v4
+        with: { name: speed-linux, path: speed.md }
+
+  # An M1 is as near to an iPhone as these machines get: the same kind of cores, the same browser engine.
+  speed-mac:
+    needs: app
+    runs-on: macos-15
     timeout-minutes: 40
+    env: { CHROME: none, OUT: speed.md }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -74,27 +107,20 @@ jobs:
       - run: cargo build --release --locked -p cura-cli
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: web/test/install.sh
+      - run: cd web && npm install --no-audit --no-fund && npx playwright install chromium webkit
       - name: The original CuraEngine
         run: |
-          curl -sSfL -o cura-download https://github.com/Ultimaker/Cura/releases/download/$CURA/UltiMaker-Cura-$CURA-${{ matrix.file }}
-          if [ "$RUNNER_OS" = Linux ]; then
-            chmod +x cura-download && ./cura-download --appimage-extract > /dev/null
-            A=$PWD/squashfs-root
-            printf '#!/bin/bash\nexec /lib64/ld-linux-x86-64.so.2 --library-path %s:%s/runtime/compat:%s/usr/lib/x86_64-linux-gnu %s/CuraEngine "$@"\n' $A $A $A $A > engine
-          else
-            yes | PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint /tmp/cura cura-download | tail -2
-            E=$(find /tmp/cura -name CuraEngine -type f | head -1); echo "$E"; test -n "$E"
-            printf '#!/bin/bash\nexec "%s" "$@"\n' "$E" > engine
-          fi
-          chmod +x engine && ./engine help 2>&1 | head -5
-      - run: CHROME=none OUT=speed.md node web/test/versus.mjs ./engine target/release/cura-cli
+          curl -sSfL -o cura.dmg https://github.com/Ultimaker/Cura/releases/download/$CURA/UltiMaker-Cura-$CURA-macos-ARM64.dmg
+          yes | PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint /tmp/cura cura.dmg | tail -2
+          printf '#!/bin/bash\nexec "%s" "$@"\n' "$(find /tmp/cura -name CuraEngine -type f | head -1)" > engine
+          chmod +x engine
+      - run: node web/test/versus.mjs ./engine target/release/cura-cli
       - uses: actions/upload-artifact@v4
-        with: { name: "speed-${{ matrix.os }}", path: speed.md }
+        with: { name: speed-mac, path: speed.md }
 
   # Publishes the app once GitHub Pages is switched on for this repository, with "GitHub Actions" as its source.
   pages:
-    needs: [test, app]
+    needs: [test, use]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions: { contents: read, pages: write, id-token: write }
