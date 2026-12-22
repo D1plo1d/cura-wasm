@@ -1,0 +1,14 @@
+[package]
+name = "cura-cli"
+description = "Packs Cura's printers for the web app, and slices from a terminal"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+cura-settings = { path = "../../crates/cura-settings" }
+cura-engine = { path = "../../crates/cura-engine" }
+serde_json = { version = "1", features = ["preserve_order"] }
+roxmltree = "0.21"
+rayon = "1"

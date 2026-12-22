@@ -1,0 +1,7 @@
+[package]
+name = "cura-web"
+description = "The slicer for the browser"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true

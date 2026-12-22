@@ -1,0 +1,17 @@
+[package]
+name = "cura-engine"
+description = "A port of CuraEngine to Rust"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+boostvoronoi = "0.12.1"
+cura-settings = { path = "../cura-settings" }
+i_overlay = "9.4.0"
+miniz_oxide = "0.8"
+rayon = "1"
+roxmltree = "0.21"
+serde_json = { version = "1", features = ["preserve_order"] }
+smallvec = "1"

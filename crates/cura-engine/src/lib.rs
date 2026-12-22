@@ -1,0 +1,267 @@
+//! CuraEngine in Rust: models and settings in, G-code out.
+
+pub mod arachne;
+pub mod areas;
+pub mod beading;
+pub mod cfg;
+pub mod gcode;
+pub mod geo;
+pub mod infill;
+pub mod mesh;
+pub mod plan;
+pub mod route;
+pub mod slicer;
+pub mod time;
+pub mod walls;
+
+use areas::{Belt, Heights, Layer};
+use cfg::Cfg;
+use gcode::{Output, Writer};
+use geo::*;
+use mesh::{apply, compose, Mesh, Model, Transform};
+use rayon::prelude::*;
+use serde_json::{Map, Value as Json};
+
+/// A model and where it stands: millimetres from the middle of the bed. On a belt printer the
+/// second axis runs along the belt, from the front to where the layers grow.
+pub struct Placed<'a> {
+    pub model: &'a Model,
+    pub place: Transform,
+}
+
+/// Tells how far along the work is, from 0 to 1. Returning false stops it.
+pub type Progress<'a> = &'a (dyn Fn(f32, &str) -> bool + Sync);
+
+struct Timer(std::time::Instant);
+
+fn now() -> Option<Timer> {
+    // The browser's clock cannot be asked this way.
+    (!cfg!(target_arch = "wasm32") && std::env::var_os("CURA_TIMES").is_some())
+        .then(|| Timer(std::time::Instant::now()))
+}
+
+fn lap(t: &mut Option<Timer>, what: &str) {
+    if let Some(t) = t {
+        eprintln!("{what:>10} {:7.1} ms", t.0.elapsed().as_secs_f64() * 1000.0);
+        t.0 = std::time::Instant::now();
+    }
+}
+
+pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress) -> Result<Output, String> {
+    let mut timer = now();
+    let mut c = Cfg::new(settings);
+    let mut warnings = vec![];
+    if c.layer_height < 10 || c.layer_height_0 < 10 {
+        return Err("The layer height is too small.".into());
+    }
+    if c.wall_line_width_0 < 50 || c.infill_line_width < 50 {
+        return Err("The line width is too small.".into());
+    }
+    tidy(&mut c, &mut warnings);
+    let stop = || Err("Stopped.".to_string());
+
+    // Where the models are, turned for a belt if there is one
+    let angle = c.belt.map(f64::to_radians);
+    let turn = angle.map(Belt::turn);
+    let meshes: Vec<Mesh> = models
+        .par_iter()
+        .map(|m| {
+            let mut t = m.place;
+            let s = [c.material_shrinkage_percentage_xy, c.material_shrinkage_percentage_z];
+            if s.iter().all(|s| *s > 0.5) && s.iter().any(|s| *s != 1.0) {
+                t = compose(&t, &[s[0], 0.0, 0.0, 0.0, s[0], 0.0, 0.0, 0.0, s[1], 0.0, 0.0, 0.0]);
+            }
+            if let Some(r) = &turn {
+                t = compose(&t, r);
+            }
+            let corners = m.model.corners.iter().map(|p| apply(&t, p.map(|c| c as f64)));
+            // A mirrored model has its triangles inside out.
+            let d = |a: usize, b: usize| t[a] * t[b];
+            let det = t[0] * (d(4, 8) - d(5, 7)) - t[1] * (d(3, 8) - d(5, 6)) + t[2] * (d(3, 7) - d(4, 6));
+            if det < 0.0 {
+                let all: Vec<[f64; 3]> = corners.collect();
+                Mesh::new(all.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]))
+            } else {
+                Mesh::new(corners)
+            }
+        })
+        .filter(|m| !m.f.is_empty())
+        .collect();
+    if meshes.is_empty() {
+        return Err("There is nothing to slice.".into());
+    }
+    let low = meshes.iter().map(|m| m.min.z).min().unwrap();
+    let high = meshes.iter().map(|m| m.max.z).max().unwrap();
+    // On a bed, height zero is the bed. On a belt the first layer is wherever the model begins.
+    let base = if angle.is_some() { low as C } else { 0 };
+    let belt = angle.map(|angle| Belt { angle, start: base });
+    lap(&mut timer, "load");
+    if !progress(0.02, "Slicing") {
+        return stop();
+    }
+
+    let first = if belt.is_some() { c.layer_height } else { c.layer_height_0 };
+    let heights = Heights { first, step: c.layer_height };
+    let top = high as C - base;
+    let n = if top <= 0 { 0 } else { ((top - first).max(0) / c.layer_height + 1) as usize };
+    if n == 0 {
+        return Err("The model lies below the bed.".into());
+    }
+    if n > 100_000 {
+        return Err("There are too many layers.".into());
+    }
+    let cut = |i: usize| -> i32 {
+        let (t, h) = (heights.top(i), heights.thickness(i));
+        let z = if c.slicing_tolerance == "middle" || c.slicing_tolerance.is_empty() { t - h / 2 } else { t };
+        (z + base) as i32
+    };
+    let cuts: Vec<i32> = (0..n).map(cut).collect();
+    let simplify = c.simplify_plain();
+    let min_length = c.minimum_polygon_circumference.max(1);
+    let mut outlines: Vec<Vec<Shape>> =
+        meshes.iter().map(|m| slicer::slice(m, &cuts, &simplify, min_length)).collect();
+    if let Some(b) = &belt {
+        // What reaches through the belt cannot be printed.
+        for o in &mut outlines {
+            o.par_iter_mut().enumerate().for_each(|(i, s)| {
+                let f = b.floor(heights.top(i) - heights.thickness(i) / 2, areas::REACH);
+                if s.bounds().hit(&f.bounds()) {
+                    *s = s.difference(&f);
+                }
+            });
+        }
+    }
+    let centers: Vec<Pt> = meshes
+        .iter()
+        .map(|m| pt((m.min.x as C + m.max.x as C) / 2, (m.min.y as C + m.max.y as C) / 2))
+        .collect();
+    drop(meshes);
+    lap(&mut timer, "slice");
+    if !progress(0.08, "Walls") {
+        return stop();
+    }
+
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let total = n * outlines.len();
+    let step = |from: f32, to: f32, what: &str, all: usize| {
+        let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if k % 8 == 0 {
+            progress(from + (to - from) * k as f32 / all as f32, what);
+        }
+    };
+    let mut layers: Vec<Vec<Layer>> = outlines
+        .iter()
+        .map(|o| {
+            o.par_iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let l = areas::walls_of(s, i, &c);
+                    step(0.08, 0.45, "Walls", total);
+                    l
+                })
+                .collect()
+        })
+        .collect();
+    drop(outlines);
+    lap(&mut timer, "walls");
+    if !progress(0.45, "Skin and infill") {
+        return stop();
+    }
+    for l in &mut layers {
+        areas::skins(l, &heights, &c);
+    }
+    lap(&mut timer, "skin");
+    if !progress(0.6, "Support") {
+        return stop();
+    }
+    let all: Vec<Shape> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let mut s = layers[0][i].outlines();
+            for m in &layers[1..] {
+                s.push_all(&m[i].outlines());
+            }
+            if layers.len() > 1 {
+                s = s.merged();
+            }
+            s
+        })
+        .collect();
+    let support = areas::support(&all, &heights, &c, belt);
+    lap(&mut timer, "support");
+    if !progress(0.65, "Paths") {
+        return stop();
+    }
+
+    let on_raft = c.adhesion_type == "raft" && belt.is_none();
+    let lift = if on_raft { plan::raft_height(&c) + c.raft_airgap - c.layer_0_z_overlap } else { 0 };
+    let job = plan::Job {
+        cfg: &c,
+        layers: &layers,
+        outlines: &all,
+        support: &support,
+        centers: &centers,
+        heights,
+        belt,
+        lift,
+        on_raft,
+    };
+    done.store(0, std::sync::atomic::Ordering::Relaxed);
+    let mut plans: Vec<plan::Planned> = if on_raft { plan::raft(&job) } else { vec![] };
+    plans.par_extend((0..n).into_par_iter().map(|i| {
+        let l = plan::layer(&job, i);
+        step(0.65, 0.95, "Paths", n);
+        l
+    }));
+    plans.retain(|p| !p.plan.paths.is_empty());
+    let starts: Vec<Option<(Pt, bool)>> =
+        plans.iter().skip(1).map(|p| p.plan.first().map(|f| (f, p.plan.first_inside()))).collect();
+    plans.par_iter_mut().zip(starts).for_each(|(p, next)| {
+        if let Some((to, inside)) = next {
+            plan::join(&job, p, to, inside);
+        }
+    });
+    lap(&mut timer, "paths");
+    if !progress(0.95, "G-code") {
+        return stop();
+    }
+    let mut w = Writer::new(&c, belt);
+    w.begin(&gcode::template(&c.machine_start_gcode, settings), plans.len());
+    for p in &plans {
+        w.layer(&p.plan);
+    }
+    let mut out = w.finish(&gcode::template(&c.machine_end_gcode, settings), &c.machine_name);
+    out.warnings = warnings;
+    lap(&mut timer, "gcode");
+    progress(1.0, "Done");
+    Ok(out)
+}
+
+/// Puts right what this engine or a belt cannot do, and says so.
+fn tidy(c: &mut Cfg, warnings: &mut Vec<String>) {
+    match c.infill_pattern.as_str() {
+        "lightning" | "cross" | "cross_3d" => {
+            warnings.push(format!("The {} infill pattern is not ported yet. Gyroid is used instead.", c.infill_pattern));
+            c.infill_pattern = "gyroid".into();
+        }
+        "cubicsubdiv" => {
+            warnings.push("Cubic subdivision infill is not ported yet. Cubic is used instead.".into());
+            c.infill_pattern = "cubic".into();
+        }
+        _ => {}
+    }
+    if c.support_enable && c.support_structure == "tree" {
+        warnings.push("Tree support is not ported yet. Normal support is used instead.".into());
+    }
+    if c.belt.is_some() {
+        if c.magic_spiralize {
+            warnings.push("A vase cannot be printed in one spiral on a belt.".into());
+            c.magic_spiralize = false;
+        }
+        // Lifting the nozzle off a tilted layer would move the belt back and forth.
+        c.retraction_hop_enabled = false;
+        if matches!(c.adhesion_type.as_str(), "raft" | "skirt") {
+            c.adhesion_type = "none".into();
+        }
+    }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "cura-settings"
+description = "Cura's setting definitions, formulas and profile stack, in Rust"
+license = "LGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }

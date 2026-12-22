@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/cura-settings", "crates/cura-engine", "crates/cura-web", "tools/cura-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/D1plo1d/cura-wasm"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+debug = 1
+
+[profile.dev]
+opt-level = 1
