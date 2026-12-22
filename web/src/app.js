@@ -23,6 +23,16 @@ const data = {
     printers: get("data/printers.json").then((r) => r.json()),
 };
 
+/** A printer's definition. They are files of their own, or several to a file where the list says so. */
+async function printerFile(id) {
+    const { file } = (await data.printers).find((p) => p.id === id) || {};
+    if (file) return JSON.stringify((await (await get(`data/${file}`)).json())[id]);
+    return (await get(`data/printers/${encodeURIComponent(id)}.json`)).text();
+}
+// Shown as a Claude artifact, the page saves files through the page around it.
+let saver = null;
+window.claude?.use?.("downloads").then((d) => { saver = d; }, () => {});
+
 let view, scene, tools, core, settings, engine, about, result = null;
 const sources = new Map();   // Model id -> { name, data }, to start over after a crash
 const stage = (s) => { body.dataset.stage = s; room(); };
@@ -69,7 +79,7 @@ async function slicer() {
 // ---- Printer, filament, quality and settings -------------------------------------------------
 
 async function loadPrinter() {
-    const json = await (await get(`data/printers/${encodeURIComponent(store.printer)}.json`)).text();
+    const json = await printerFile(store.printer);
     await engine.call("printer", json);
     await engine.call("choose", store.choice);
     await engine.call("changes", store.changes);
@@ -252,7 +262,12 @@ async function slice() {
     $("go-label").textContent = "Stop";
     let lock;
     try { lock = await navigator.wakeLock?.request("screen"); } catch { /* It may dim. */ }
-    const bar = setInterval(() => $("go").style.setProperty("--done", engine.progress ?? 0), 60);
+    const since = performance.now();
+    const bar = setInterval(() => {
+        // One core cannot say how far it is, so it says that it is still at it.
+        if (engine.progress === undefined) $("go-label").textContent = `Slicing for ${Math.floor((performance.now() - since) / 1000)} s. Tap to stop`;
+        $("go").style.setProperty("--done", engine.progress ?? 1);
+    }, 60);
     try {
         await queue;
         const e = await slicer();
@@ -301,9 +316,16 @@ const fileName = () => {
     return `${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ""}.gcode`.replace(/[\\/:*?"<>|]+/g, "-");
 };
 /** On a phone a file is of no use in a downloads folder; its share sheet knows where it can go. */
-const canShare = () => matchMedia("(pointer: coarse)").matches && !!navigator.canShare?.({ files: [new File(["G"], "a.gcode", { type: "text/plain" })] });
+const canShare = () => !saver && matchMedia("(pointer: coarse)").matches && !!navigator.canShare?.({ files: [new File(["G"], "a.gcode", { type: "text/plain" })] });
 async function save() {
     const { file } = result;
+    if (saver) {
+        try {
+            await saver.save({ filename: `${file.name}.txt`, data: file });
+            toast("Saved. Take .txt off its name before printing");
+        } catch (e) { if (e.code !== "declined") trouble(`The file could not be saved here. ${e.message || e.code}`); }
+        return;
+    }
     if (canShare()) {
         try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === "AbortError") return; }
     }
@@ -396,7 +418,7 @@ async function run() {
         $("speed-go").disabled = true;
         inTurn(async () => {
             const e = await slicer();
-            try { await speedTest(e, get); } finally {
+            try { await speedTest(e, printerFile); } finally {
                 $("speed-go").disabled = false;
                 await slicer();
                 await loadPrinter();

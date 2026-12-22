@@ -38,6 +38,8 @@ node web/serve.mjs                                     # http://localhost:8080
 
 `web/dist` is a static site. Threads need the headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Where a host cannot send them, as on GitHub Pages, a service worker adds them. Without either, the app slices on one core.
 
+`node web/artifact.mjs` turns that into `web/artifact`, for a Claude artifact. Those are not isolated, so it slices on one core there.
+
 Tests: `cargo test --workspace --release` and, after a build, `node web/test/app.mjs`. `web/test/versus.mjs` compares with a CuraEngine that you give it.
 
 There is also a command line: `cargo run --release -p cura-cli -- slice web/dist/data creality_ender3 out.gcode model.stl -s infill_sparse_density=30`.

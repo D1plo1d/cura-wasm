@@ -33,3 +33,11 @@ export const number = (text) => {
     const t = String(text).trim().replace(",", ".");
     return t === "" ? NaN : Number(t);
 };
+
+const night = matchMedia("(prefers-color-scheme: dark)"), root = document.documentElement;
+/** Dark or light, as the device has it or as a page around this one asks */
+export const isDark = () => (root.dataset.theme ? root.dataset.theme === "dark" : night.matches);
+export function onTheme(f) {
+    night.addEventListener("change", f);
+    new MutationObserver(f).observe(root, { attributeFilter: ["data-theme"] });
+}

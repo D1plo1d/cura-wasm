@@ -8,10 +8,10 @@ import { samplePart, toStl } from "./sample.js";
 export const NATIVE = { seconds: 2.06, threads: 4 };
 const TIMES = 5;
 
-export async function speedTest(engine, get) {
+export async function speedTest(engine, printerFile) {
     const text = $("speed-text"), box = $("speed-result");
     box.replaceChildren();
-    await engine.call("printer", await (await get("data/printers/creality_ender3.json")).text());
+    await engine.call("printer", await printerFile("creality_ender3"));
     await engine.call("choose", { material: "generic_pla", quality: "standard" });
     await engine.call("changes", {});
     const { id } = await engine.call("add", { name: "sample.stl", data: toStl(samplePart()) });
