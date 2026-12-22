@@ -37,7 +37,7 @@ jobs:
       - name: Tools
         run: |
           curl -sSfL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN/wasm-bindgen-$WASM_BINDGEN-x86_64-unknown-linux-musl.tar.gz | tar xz --strip-components 1 -C ~/.cargo/bin
-          cd web && npm install --no-audit --no-fund && for i in 1 2 3; do ${WAIT:-timeout 240} npx playwright install --with-deps chromium webkit && break; done
+          web/test/install.sh
       - name: Cura's printers and materials
         run: |
           git clone --quiet --depth 1 --filter=blob:none --sparse --branch $CURA https://github.com/Ultimaker/Cura.git ../cura-source
@@ -57,13 +57,12 @@ jobs:
   # An M1 is as near to an iPhone as these machines get: the same cores, the same browser engine.
   speed:
     needs: app
-    env: { WAIT: "${{ matrix.wait }}" }
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: ubuntu-24.04, file: linux-X64.AppImage }
-          - { os: macos-15, file: macos-ARM64.dmg, wait: env }
+          - { os: macos-15, file: macos-ARM64.dmg }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -75,7 +74,7 @@ jobs:
       - run: cargo build --release --locked -p cura-cli
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: cd web && npm install --no-audit --no-fund && for i in 1 2 3; do ${WAIT:-timeout 240} npx playwright install --with-deps chromium webkit && break; done
+      - run: web/test/install.sh
       - name: The original CuraEngine
         run: |
           curl -sSfL -o cura-download https://github.com/Ultimaker/Cura/releases/download/$CURA/UltiMaker-Cura-$CURA-${{ matrix.file }}
@@ -84,8 +83,8 @@ jobs:
             A=$PWD/squashfs-root
             printf '#!/bin/bash\nexec /lib64/ld-linux-x86-64.so.2 --library-path %s:%s/runtime/compat:%s/usr/lib/x86_64-linux-gnu %s/CuraEngine "$@"\n' $A $A $A $A > engine
           else
-            hdiutil attach -quiet -nobrowse -mountpoint /tmp/cura cura-download
-            E=$(find /tmp/cura -name CuraEngine -type f | head -1)
+            yes | PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint /tmp/cura cura-download | tail -2
+            E=$(find /tmp/cura -name CuraEngine -type f | head -1); echo "$E"; test -n "$E"
             printf '#!/bin/bash\nexec "%s" "$@"\n' "$E" > engine
           fi
           chmod +x engine && ./engine help 2>&1 | head -5
