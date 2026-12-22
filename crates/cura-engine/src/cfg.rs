@@ -17,6 +17,12 @@ macro_rules! settings {
             pub belt: Option<f64>,
         }
         impl Cfg {
+            /// The settings that change what comes out
+            pub const READ: &[&str] = &[
+                $(stringify!($um),)* $(stringify!($num),)* $(stringify!($pct),)* $(stringify!($int),)*
+                $(stringify!($flag),)* $(stringify!($word),)* $(stringify!($list),)*
+                "machine_belt", "machine_belt_angle",
+            ];
             pub fn new(m: &Map<String, Json>) -> Cfg {
                 Cfg {
                     $($um: (number(m, stringify!($um)) * 1000.0).round() as C,)*
@@ -73,10 +79,10 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
-        machine_width machine_depth machine_height machine_nozzle_size machine_nozzle_tip_outer_diameter
+        machine_width machine_depth machine_nozzle_size machine_nozzle_tip_outer_diameter
         layer_height layer_height_0 layer_0_z_overlap wall_line_width_0 wall_line_width_x skin_line_width
         infill_line_width skirt_brim_line_width support_line_width support_roof_line_width support_bottom_line_width
-        roofing_line_width flooring_line_width ironing_line_spacing ironing_inset
+        roofing_line_width ironing_line_spacing ironing_inset
         xy_offset xy_offset_layer_0 hole_xy_offset wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
         min_feature_size min_bead_width wall_transition_length min_even_wall_line_width min_odd_wall_line_width
         min_wall_line_width wall_transition_filter_distance wall_transition_filter_deviation
@@ -85,15 +91,14 @@ settings! {
         top_skin_preshrink bottom_skin_preshrink top_skin_expand_distance bottom_skin_expand_distance
         min_skin_width_for_expansion skin_overlap_mm small_skin_width roofing_expansion
         infill_line_distance infill_overlap_mm infill_offset_x infill_offset_y gradual_infill_step_height
-        minimum_infill_line_length infill_sparse_thickness
+        minimum_infill_line_length
         retraction_min_travel retraction_hop retraction_combing_max_distance retraction_combing_avoid_distance
         travel_avoid_distance layer_start_x layer_start_y
         bridge_wall_min_length
         support_offset support_xy_distance support_xy_distance_overhang support_top_distance support_bottom_distance
-        support_bottom_stair_step_height support_bottom_stair_step_width support_join_distance
+        support_bottom_stair_step_height support_join_distance
         support_roof_height support_bottom_height support_line_distance support_initial_layer_line_distance
         support_roof_line_distance support_bottom_line_distance support_roof_offset support_bottom_offset
-        support_brim_width
         skirt_gap brim_gap skirt_brim_minimal_length
         raft_margin raft_airgap raft_base_thickness raft_base_line_width raft_base_line_spacing
         raft_interface_thickness raft_interface_line_width raft_interface_line_spacing
@@ -101,22 +106,22 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        support_brim_minimum_hole_area
         wall_transition_angle min_infill_area minimum_support_area minimum_roof_area minimum_bottom_area
-        meshfix_maximum_extrusion_area_deviation support_angle support_bottom_stair_step_min_slope
+        meshfix_maximum_extrusion_area_deviation support_angle
         material_diameter material_print_temperature material_print_temperature_layer_0
-        material_bed_temperature material_bed_temperature_layer_0 material_initial_print_temperature
-        material_final_print_temperature
+        material_bed_temperature material_bed_temperature_layer_0
         speed_infill speed_wall_0 speed_wall_x speed_topbottom speed_support_infill speed_support_roof
         speed_support_bottom speed_travel speed_print_layer_0 speed_travel_layer_0 skirt_brim_speed speed_z_hop
-        speed_ironing speed_roofing speed_flooring bridge_wall_speed bridge_skin_speed bridge_skin_speed_2
+        speed_ironing speed_roofing bridge_wall_speed bridge_skin_speed bridge_skin_speed_2
         bridge_skin_speed_3 raft_base_speed raft_interface_speed raft_surface_speed
         acceleration_infill acceleration_wall_0 acceleration_wall_x acceleration_topbottom acceleration_support_infill
-        acceleration_support_interface acceleration_travel acceleration_print_layer_0 acceleration_travel_layer_0
-        acceleration_skirt_brim acceleration_ironing acceleration_roofing acceleration_flooring
-        acceleration_support_roof acceleration_support_bottom acceleration_layer_0
-        jerk_infill jerk_wall_0 jerk_wall_x jerk_topbottom jerk_support_infill jerk_support_interface jerk_travel
-        jerk_print_layer_0 jerk_travel_layer_0 jerk_skirt_brim jerk_ironing jerk_roofing jerk_flooring
-        jerk_support_roof jerk_support_bottom jerk_layer_0
+        acceleration_travel acceleration_print_layer_0 acceleration_travel_layer_0
+        acceleration_skirt_brim acceleration_ironing acceleration_roofing
+        acceleration_support_roof acceleration_support_bottom
+        jerk_infill jerk_wall_0 jerk_wall_x jerk_topbottom jerk_support_infill jerk_travel
+        jerk_print_layer_0 jerk_travel_layer_0 jerk_skirt_brim jerk_ironing jerk_roofing
+        jerk_support_roof jerk_support_bottom
         retraction_amount retraction_retract_speed retraction_prime_speed retraction_extra_prime_amount
         retraction_extrusion_window
         cool_min_layer_time cool_min_layer_time_fan_speed_max cool_min_speed
@@ -128,31 +133,31 @@ settings! {
     pct {
         initial_layer_line_width_factor material_flow_layer_0 wall_0_material_flow wall_x_material_flow
         wall_0_material_flow_layer_0 wall_x_material_flow_layer_0 skin_material_flow_layer_0
-        skin_material_flow roofing_material_flow flooring_material_flow infill_material_flow
+        skin_material_flow roofing_material_flow infill_material_flow
         skirt_brim_material_flow support_material_flow support_roof_material_flow support_bottom_material_flow
-        ironing_flow bridge_wall_material_flow bridge_wall_coast bridge_skin_material_flow bridge_skin_material_flow_2
+        ironing_flow bridge_wall_material_flow bridge_skin_material_flow bridge_skin_material_flow_2
         bridge_skin_material_flow_3 bridge_skin_density bridge_skin_density_2 bridge_skin_density_3
         bridge_fan_speed bridge_fan_speed_2 bridge_fan_speed_3 raft_base_flow raft_interface_flow raft_surface_flow
-        cool_fan_speed_0 cool_fan_speed_min cool_fan_speed_max support_infill_rate support_supported_skin_fan_speed
-        material_shrinkage_percentage_xy material_shrinkage_percentage_z small_feature_speed_factor speed_equalize_flow_width_factor
+        cool_fan_speed_0 cool_fan_speed_min cool_fan_speed_max support_supported_skin_fan_speed
+        material_shrinkage_percentage_xy material_shrinkage_percentage_z speed_equalize_flow_width_factor
     }
     int {
-        wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count flooring_layer_count
-        skin_outline_count infill_wall_line_count gradual_infill_steps infill_multiplier
+        wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count
+        skin_outline_count infill_wall_line_count gradual_infill_steps
         wall_distribution_count speed_slowdown_layers retraction_count_max cool_fan_full_layer
         skirt_line_count brim_line_count raft_interface_layers raft_surface_layers skirt_height
-        support_wall_count support_roof_wall_count support_bottom_wall_count
+        support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
         machine_center_is_zero machine_heated_bed relative_extrusion machine_firmware_retract
         material_bed_temp_prepend material_print_temp_prepend material_bed_temp_wait material_print_temp_wait
-        meshfix_union_all meshfix_union_all_remove_holes meshfix_extensive_stitching meshfix_keep_open_polygons
+        meshfix_union_all meshfix_union_all_remove_holes
         alternate_extra_perimeter fill_outline_gaps optimize_wall_printing_order z_seam_relative z_seam_on_vertex
         infill_before_walls zig_zaggify_infill skin_no_small_gaps_heuristic small_skin_on_surface
-        skin_monotonic roofing_monotonic flooring_monotonic ironing_enabled ironing_only_highest_layer ironing_monotonic
+        skin_monotonic roofing_monotonic ironing_enabled ironing_only_highest_layer
         acceleration_enabled acceleration_travel_enabled jerk_enabled jerk_travel_enabled
-        retraction_enable retract_at_layer_change retraction_hop_enabled retraction_hop_only_when_collides
-        travel_retract_before_outer_wall travel_avoid_other_parts travel_avoid_supports
+        retraction_enable retract_at_layer_change retraction_hop_enabled
+        travel_avoid_other_parts travel_avoid_supports
         cool_fan_enabled cool_lift_head bridge_settings_enabled bridge_enable_more_layers
         support_enable support_roof_enable support_bottom_enable support_connect_zigzags zig_zaggify_support
         support_brim_enable support_fan_enable
@@ -160,14 +165,15 @@ settings! {
         skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
-        machine_name machine_gcode_flavor machine_start_gcode machine_end_gcode machine_shape
+        machine_name machine_gcode_flavor machine_start_gcode machine_end_gcode
         slicing_tolerance adhesion_type z_seam_type z_seam_corner inset_direction initial_layer_inset_direction
-        infill_pattern top_bottom_pattern top_bottom_pattern_0 roofing_pattern flooring_pattern ironing_pattern
+        infill_pattern top_bottom_pattern top_bottom_pattern_0 roofing_pattern ironing_pattern
         retraction_combing support_type support_structure support_pattern support_roof_pattern support_bottom_pattern
         support_xy_overrides_z brim_location
     }
     list {
-        infill_angles skin_angles roofing_angles flooring_angles support_infill_angles support_roof_angles
+        wall_overhang_speed_factors
+        infill_angles skin_angles roofing_angles support_infill_angles support_roof_angles
         support_bottom_angles
     }
 }

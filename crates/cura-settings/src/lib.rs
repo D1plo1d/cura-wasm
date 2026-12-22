@@ -150,6 +150,23 @@ impl Definition {
         Ok(())
     }
 
+    /// Which settings have a say in the ones of `read`: those themselves, and what their formulas look up.
+    pub fn feeding(&self, read: &[&str]) -> Vec<bool> {
+        let mut fed = vec![false; self.settings.len()];
+        let mut next: Vec<usize> = read.iter().filter_map(|k| self.index.get(*k).copied()).collect();
+        while let Some(i) = next.pop() {
+            if std::mem::replace(&mut fed[i], true) {
+                continue;
+            }
+            for f in ["value", "resolve"] {
+                if let Some(Source::Formula(e)) = self.fields[i].get(f) {
+                    e.names(&mut |n| next.extend(self.index.get(n).copied()));
+                }
+            }
+        }
+        fed
+    }
+
     pub fn find(&self, key: &str) -> Option<&Setting> {
         self.index.get(key).map(|&i| &self.settings[i])
     }

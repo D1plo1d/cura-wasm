@@ -2,7 +2,7 @@
 //! CuraEngine's `FffPolygonGenerator`, `WallsComputation`, `SkinInfillAreaComputation` and
 //! `AreaSupport`.
 
-use crate::arachne::Line;
+use crate::arachne::{Junction, Line};
 use crate::cfg::Cfg;
 use crate::geo::*;
 use crate::walls;
@@ -133,6 +133,53 @@ impl Heights {
     }
 }
 
+/// Makes the outer walls rough: points at uneven distances, each moved in or out by chance.
+fn fuzz(walls: &mut [Vec<Line>], outline: &Shape, layer: usize, cfg: &Cfg) {
+    let (thick, apart) = (cfg.magic_fuzzy_skin_thickness, cfg.magic_fuzzy_skin_point_dist);
+    if thick <= 0 || apart < 20 {
+        return;
+    }
+    // The same print every time, but another for each layer and part
+    let mut seed = outline.bounds().min.x as u64 ^ (layer as u64) << 32 ^ 0x9E37_79B9_7F4A_7C15;
+    let mut chance = |n: C| {
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let s = (seed ^ (seed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let s = (s ^ (s >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((s >> 33) % n.max(1) as u64) as C
+    };
+    let least = apart * 3 / 4;
+    let core = cfg.magic_fuzzy_skin_outside_only.then(|| {
+        let outside = outline.0.iter().filter(|p| area(p) > 0.0).cloned().collect();
+        Shape(outside).offset(-cfg.wall_line_width_0)
+    });
+    for l in walls.iter_mut().flatten().filter(|l| l.inset == 0 && l.j.len() > 1) {
+        if core.as_ref().is_some_and(|c| l.j.iter().any(|j| c.inside(j.p))) {
+            continue;
+        }
+        let mut out: Vec<Junction> = vec![];
+        let mut to = least / 4 + chance(least / 4);
+        for w in l.j.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let ab = sub(b.p, a.p);
+            let len = ab.len();
+            while to < len {
+                let side = V { x: -ab.y, y: ab.x }.normal(chance(thick * 2) - thick);
+                let w = a.w as C + (b.w - a.w) as C * to / len;
+                out.push(Junction { p: add(add(a.p, ab.normal(to)), side), w: w as i32, inset: a.inset });
+                to += least + chance(apart / 2);
+            }
+            to -= len;
+        }
+        if out.len() < 3 {
+            continue;
+        }
+        if l.closed {
+            out.push(out[0]);
+        }
+        l.j = out;
+    }
+}
+
 /// Outlines to parts with walls, for one layer of one model.
 pub fn walls_of(outline: &Shape, i: usize, cfg: &Cfg) -> Layer {
     let xy = if i == 0 && cfg.belt.is_none() { cfg.xy_offset_layer_0 } else { cfg.xy_offset };
@@ -170,6 +217,9 @@ pub fn walls_of(outline: &Shape, i: usize, cfg: &Cfg) -> Layer {
                 let w = walls::generate(&outline, count, cfg.wall_0_inset, cfg.wall_x_inset, &s);
                 p.walls = w.lines;
                 p.inner = w.inner;
+                if cfg.magic_fuzzy_skin_enabled && !(i == 0 && cfg.adhesion_type == "brim") {
+                    fuzz(&mut p.walls, &outline, i, cfg);
+                }
                 if p.walls.is_empty() && !s.thin_walls {
                     return None;
                 }

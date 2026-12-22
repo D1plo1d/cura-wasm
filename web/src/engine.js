@@ -41,6 +41,8 @@ export class Engine {
     }
 
     call(name, args, transfer = []) {
+        // Before the message goes out: someone may ask to stop before the slicer has begun.
+        if (name === "slice" && this.#stop) this.#stop[0] = 0;
         return new Promise((ok, no) => {
             if (this.dead) return no(new Error("The slicer has stopped."));
             const id = this.#next++;

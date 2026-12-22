@@ -96,7 +96,7 @@ input[role=switch]::after {
 input[role=switch]:checked { background: var(--go); }
 input[role=switch]:checked::after { transform: translateX(19px); }
 .choices { display: flex; background: var(--well); border-radius: 10px; padding: 3px; }
-.choices button { min-height: 34px; padding: 0 9px; border-radius: 7px; font-weight: 500; color: var(--soft); }
+.choices button { min-height: 34px; padding: 0 min(9px, 1.9vw); border-radius: 7px; font-weight: 500; color: var(--soft); }
 .choices button[aria-checked=true] { background: var(--sheet); color: var(--ink); }
 #changed { color: var(--go); }
 #actions { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 12px; flex: none; }

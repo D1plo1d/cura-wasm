@@ -146,6 +146,8 @@ struct Planner<'a> {
     was_inside: bool,
     comb: Option<Comb>,
     bridge_mask: Shape,
+    /// Where walls hang over, by how much, and how fast to print them there: the steepest first
+    overhangs: Vec<(Shape, f32)>,
     /// Below this the lines lie on the belt.
     belt_line: Option<i32>,
 }
@@ -195,6 +197,8 @@ pub fn styles(c: &Cfg, i: usize, height: C) -> [Style; STYLES] {
         jerk: if first { c.jerk_print_layer_0 } else { jerk },
         ..base
     };
+    // Walls and skins have a first layer's flow of their own.
+    let own = |flow: f64, layer_0: f64| if first { flow * layer_0 / c.material_flow_layer_0.max(0.01) } else { flow };
     let mut s = [base; STYLES];
     s[S::Travel as usize].speed = blend(c.speed_travel_layer_0, c.speed_travel, i, slow).max(1.0);
     if first {
@@ -204,10 +208,30 @@ pub fn styles(c: &Cfg, i: usize, height: C) -> [Style; STYLES] {
     let mut set = |k: S, v: Style| s[k as usize] = v;
     use Feature::*;
     let (w0, wx) = (c.wall_line_width_0, c.wall_line_width_x);
-    set(S::Wall0, make(OuterWall, w0, c.wall_0_material_flow, c.speed_wall_0, c.acceleration_wall_0, c.jerk_wall_0));
-    set(S::WallX, make(InnerWall, wx, c.wall_x_material_flow, c.speed_wall_x, c.acceleration_wall_x, c.jerk_wall_x));
+    set(
+        S::Wall0,
+        make(
+            OuterWall,
+            w0,
+            own(c.wall_0_material_flow, c.wall_0_material_flow_layer_0),
+            c.speed_wall_0,
+            c.acceleration_wall_0,
+            c.jerk_wall_0,
+        ),
+    );
+    set(
+        S::WallX,
+        make(
+            InnerWall,
+            wx,
+            own(c.wall_x_material_flow, c.wall_x_material_flow_layer_0),
+            c.speed_wall_x,
+            c.acceleration_wall_x,
+            c.jerk_wall_x,
+        ),
+    );
     let (st, at, jt) = (c.speed_topbottom, c.acceleration_topbottom, c.jerk_topbottom);
-    set(S::Skin, make(Skin, c.skin_line_width, c.skin_material_flow, st, at, jt));
+    set(S::Skin, make(Skin, c.skin_line_width, own(c.skin_material_flow, c.skin_material_flow_layer_0), st, at, jt));
     set(
         S::Roofing,
         make(
@@ -334,6 +358,7 @@ impl<'a> Planner<'a> {
             was_inside: false,
             comb: None,
             bridge_mask: Shape::new(),
+            overhangs: vec![],
             belt_line,
         }
     }
@@ -886,38 +911,43 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// Prints on to `p`, in the bridge style where there is nothing below.
+    /// Prints on to `p`: in the bridge style where there is nothing below, and at the speed for overhangs where too
+    /// little is.
     fn bridged(&mut self, p: Pt, style: S, bridge: S, width: f32, fan: f32) {
-        if self.bridge_mask.is_empty() || bridge == style {
+        let walls = matches!(style, S::Wall0 | S::WallX);
+        let bridges = !self.bridge_mask.is_empty() && bridge != style;
+        let hangs = walls && !self.overhangs.is_empty();
+        if !bridges && !hangs {
             self.line(p, style, 1.0, width, 1.0, fan);
             return;
         }
         let a = self.at();
         let ab = sub(p, a);
         let mut cuts: SmallVec<[f64; 8]> = SmallVec::from_slice(&[0.0, 1.0]);
-        for q in self.bridge_mask.iter() {
-            for k in 0..q.len() {
-                let (u, v) = (q[k], q[(k + 1) % q.len()]);
-                let uv = sub(v, u);
-                let d = ab.cross(uv);
-                if d != 0 {
-                    let t = sub(u, a).cross(uv) as f64 / d as f64;
-                    let s = sub(u, a).cross(ab) as f64 / d as f64;
-                    if t > 0.0 && t < 1.0 && (0.0..=1.0).contains(&s) {
-                        cuts.push(t);
-                    }
-                }
-            }
+        if bridges {
+            crossings(a, ab, &self.bridge_mask, &mut cuts);
+        }
+        if hangs {
+            self.overhangs.iter().for_each(|(o, _)| crossings(a, ab, o, &mut cuts));
         }
         cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
         let on = |t: f64| add(a, V { x: (ab.x as f64 * t) as C, y: (ab.y as f64 * t) as C });
+        let least = self.j.cfg.bridge_wall_min_length.min(2000) as f64;
+        let mut speed = 1.0;
         for w in cuts.windows(2) {
             let end = if w[1] == 1.0 { p } else { on(w[1]) };
-            let hanging = (w[1] - w[0]) * ab.len() as f64 >= self.j.cfg.bridge_wall_min_length.min(2000) as f64
-                && self.bridge_mask.inside(on((w[0] + w[1]) / 2.0));
-            let style = if hanging { bridge } else { style };
-            let fan = if hanging { self.p.styles[bridge as usize].fan } else { fan };
-            self.line(end, style, 1.0, width, 1.0, fan);
+            let (long, mid) = ((w[1] - w[0]) * ab.len() as f64, on((w[0] + w[1]) / 2.0));
+            let hanging = bridges && long >= least && self.bridge_mask.inside(mid);
+            if hanging {
+                self.line(end, bridge, 1.0, width, 1.0, self.p.styles[bridge as usize].fan);
+                continue;
+            }
+            // Too short to change the speed for
+            if hangs && long >= 50.0 {
+                speed = self.overhangs.iter().find(|(o, _)| o.inside(mid)).map_or(1.0, |o| o.1);
+            }
+            self.line(end, style, 1.0, width, speed, fan);
         }
     }
 
@@ -976,6 +1006,21 @@ impl<'a> Planner<'a> {
                 self.bridge_mask = air.offset(w / 2 + more).difference(&below);
             }
         }
+        self.overhangs.clear();
+        if self.i > 0 && c.wall_overhang_angle < 90.0 && !c.wall_overhang_speed_factors.is_empty() {
+            let w = self.p.styles[S::Wall0 as usize].width;
+            let below = self.below(&part.bounds).offset(-w / 2).opened(w / 2);
+            let factors = &c.wall_overhang_speed_factors;
+            let step = (90.0 - c.wall_overhang_angle) / factors.len() as f64;
+            for (k, f) in factors.iter().enumerate().rev() {
+                let angle = (c.wall_overhang_angle + step * k as f64).to_radians();
+                let reach = (self.p.height as f64 * angle.tan()).min(1e6) as C + 10;
+                let air = part.outline.offset(w).difference(&below.offset(reach));
+                if !air.is_empty() {
+                    self.overhangs.push((air, (f / 100.0).clamp(0.01, 10.0) as f32));
+                }
+            }
+        }
         if c.infill_before_walls {
             self.infill(m, part);
         }
@@ -988,6 +1033,7 @@ impl<'a> Planner<'a> {
             self.skin(m, &s.roofing, true);
             self.skin(m, &s.fill, false);
         }
+        self.overhangs.clear();
         self.inside = false;
     }
 
@@ -1369,6 +1415,17 @@ impl<'a> Planner<'a> {
         self.inside = false;
         let first = self.i == 0 && self.belt_line.is_none();
         let ws = c.walls(first);
+        let mut infill = std::borrow::Cow::Borrowed(&s.infill);
+        if first && !self.j.on_raft && c.support_brim_enable && c.support_brim_line_count > 0 {
+            // A few lines along the edge, inside it, that hold the supports to the bed
+            let w = self.p.styles[S::Skirt as usize].width;
+            for k in 0..c.support_brim_line_count {
+                let mut ring = s.infill.offset(-w / 2 - w * k);
+                ring.0.retain(|p| !(-c.support_brim_minimum_hole_area * 1e6..0.0).contains(&area(p)));
+                self.loops(&ring.0, S::Skirt, -1.0);
+            }
+            infill = std::borrow::Cow::Owned(s.infill.offset(-w * c.support_brim_line_count));
+        }
         let pick = |a: &[f64], i: usize, or: &[f64]| {
             if a.is_empty() {
                 or[i % or.len()]
@@ -1383,7 +1440,7 @@ impl<'a> Planner<'a> {
         };
         let jobs = [
             (
-                &s.infill,
+                &*infill,
                 S::Support,
                 c.support_pattern.as_str(),
                 distance,
@@ -1860,4 +1917,22 @@ pub fn raft_height(c: &Cfg) -> C {
     c.raft_base_thickness
         + c.raft_interface_thickness * c.raft_interface_layers
         + c.raft_surface_thickness * c.raft_surface_layers
+}
+
+/// How far along the line from `a` it crosses the outlines of `s`, from 0 to 1
+fn crossings(a: Pt, ab: V, s: &Shape, cuts: &mut SmallVec<[f64; 8]>) {
+    for q in s.iter() {
+        for k in 0..q.len() {
+            let (u, v) = (q[k], q[(k + 1) % q.len()]);
+            let uv = sub(v, u);
+            let d = ab.cross(uv);
+            if d != 0 {
+                let t = sub(u, a).cross(uv) as f64 / d as f64;
+                let s = sub(u, a).cross(ab) as f64 / d as f64;
+                if t > 0.0 && t < 1.0 && (0.0..=1.0).contains(&s) {
+                    cuts.push(t);
+                }
+            }
+        }
+    }
 }

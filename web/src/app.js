@@ -228,10 +228,12 @@ function removeObject(o) {
 
 // ---- Slicing ---------------------------------------------------------------------------------
 
+let stopping = false;
 async function slice() {
     if (body.dataset.stage === "working") {
         // Without shared memory the slicer cannot be told, only ended. It starts again when needed.
-        if (!engine.stop()) engine.end();
+        stopping = true;
+        if (engine && !engine.stop()) engine.end();
         return;
     }
     if (body.dataset.stage === "done") return save();
@@ -243,7 +245,7 @@ async function slice() {
         return trouble(out.length === scene.objects.length && out.length === 1 ? `${out[0].name} does not fit. Move it, or make it smaller under Size.`
             : `${out.length} of ${scene.objects.length} models do not fit. Move them, or remove some.`);
     }
-    await queue;
+    stopping = false;
     pick(null);
     stage("working");
     $("go-label").textContent = "Stop";
@@ -251,7 +253,9 @@ async function slice() {
     try { lock = await navigator.wakeLock?.request("screen"); } catch { /* It may dim. */ }
     const bar = setInterval(() => $("go").style.setProperty("--done", engine.progress ?? 0), 60);
     try {
+        await queue;
         const e = await slicer();
+        if (stopping) throw new Error("Stopped.");
         const r = await e.call("slice", scene.placed());
         finish(r);
     } catch (e) {

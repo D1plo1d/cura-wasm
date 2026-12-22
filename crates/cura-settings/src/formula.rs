@@ -23,6 +23,39 @@ pub enum Expr {
     Lambda(Vec<String>, Box<Expr>),
 }
 
+impl Expr {
+    /// Calls `f` with every name that the formula may look up, settings among them.
+    pub fn names(&self, f: &mut dyn FnMut(&str)) {
+        let many = |v: &[Expr], f: &mut dyn FnMut(&str)| v.iter().for_each(|e| e.names(f));
+        match self {
+            Expr::Lit(Value::Str(s)) => f(s), // As in extruderValue(n, 'setting')
+            Expr::Lit(_) => {}
+            Expr::Name(n) => f(n),
+            Expr::List(v) | Expr::And(v) | Expr::Or(v) | Expr::Call(_, v) => many(v, f),
+            Expr::Neg(a) | Expr::Not(a) | Expr::Lambda(_, a) => a.names(f),
+            Expr::Bin(_, a, b) | Expr::Index(a, b) => [a, b].iter().for_each(|e| e.names(f)),
+            Expr::Compare(a, v) => {
+                a.names(f);
+                v.iter().for_each(|(_, e)| e.names(f));
+            }
+            Expr::If(a, b, c) => [a, b, c].iter().for_each(|e| e.names(f)),
+            Expr::Method(a, _, v) => {
+                a.names(f);
+                many(v, f);
+            }
+            Expr::Slice(a, b, c) => {
+                a.names(f);
+                [b, c].into_iter().flatten().for_each(|e| e.names(f));
+            }
+            Expr::For(a, _, b, c) => {
+                a.names(f);
+                b.names(f);
+                c.iter().for_each(|e| e.names(f));
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmp {
     Eq,
