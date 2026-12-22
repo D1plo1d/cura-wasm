@@ -1,7 +1,7 @@
 // The layer slider. It draws each layer as long as it takes to print, in the colours of what is
 // printed there, so that the slow and the hollow parts of a print can be seen at once.
 
-import { $, plain } from "./dom.js";
+import { $, onTheme, plain } from "./dom.js";
 import { LINES } from "./view.js";
 
 const ORDER = [1, 2, 3, 6, 7, 10, 5, 8];
@@ -24,7 +24,7 @@ export class Core {
         };
         this.canvas.onwheel = (e) => { e.preventDefault(); this.set(this.layer - Math.sign(e.deltaY)); };
         new ResizeObserver(() => this.draw()).observe(this.canvas);
-        matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.draw());
+        onTheme(() => this.draw());
     }
 
     /** Works out from the path what each layer spends its time on. */

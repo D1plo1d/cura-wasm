@@ -204,15 +204,56 @@ impl<'a> Stack<'a> {
         if let Some(v) = &self.known.borrow()[i] {
             return Ok(v.clone());
         }
-        if self.depth.get() > 200 {
-            return Err(format!("{key} depends on itself"));
+        if self.depth.get() == 0 {
+            self.prepare(vec![i]);
+        }
+        self.work_out(i)
+    }
+
+    fn work_out(&self, i: usize) -> Result<Value, String> {
+        if let Some(v) = &self.known.borrow()[i] {
+            return Ok(v.clone());
+        }
+        let s = &self.definition.settings[i];
+        if self.depth.get() > 30 {
+            return Err(format!("{} depends on itself", s.key));
         }
         self.depth.set(self.depth.get() + 1);
-        let v = self.compute(i, key);
+        let v = self.compute(i, &s.key);
         self.depth.set(self.depth.get() - 1);
-        let v = v?.coerce(&self.definition.settings[i].kind);
+        let v = v?.coerce(&s.kind);
         self.known.borrow_mut()[i] = Some(v.clone());
         Ok(v)
+    }
+
+    /// Works out `todo` and whatever their formulas look up, the innermost first. Formulas lead from one to the next
+    /// up to forty times, and simply following them takes more stack than an iPhone gives a worker.
+    fn prepare(&self, mut todo: Vec<usize>) {
+        let d = self.definition;
+        let mut seen = vec![false; d.settings.len()];
+        while let Some(&i) = todo.last() {
+            if self.known.borrow()[i].is_some() {
+                todo.pop();
+            } else if std::mem::replace(&mut seen[i], true) {
+                todo.pop();
+                // What fails here fails again when it is asked for, and says why then.
+                let _ = self.work_out(i);
+            } else if let Some(s) = self.layers.iter().find_map(|l| l.0.get(&d.settings[i].key)) {
+                self.sources(s, &seen, &mut todo);
+            } else {
+                let f = &d.fields[i];
+                for s in ["resolve", "value"].iter().filter_map(|k| f.get(k)) {
+                    self.sources(s, &seen, &mut todo);
+                }
+            }
+        }
+    }
+
+    /// Adds the settings that a formula looks up, and that nobody has looked at yet.
+    fn sources(&self, s: &Source, seen: &[bool], todo: &mut Vec<usize>) {
+        if let Source::Formula(e) = s {
+            e.names(&mut |n| todo.extend(self.definition.index.get(n).filter(|&&k| !seen[k])));
+        }
     }
 
     fn compute(&self, i: usize, key: &str) -> Result<Value, String> {
@@ -235,7 +276,11 @@ impl<'a> Stack<'a> {
 
     fn field(&self, key: &str, field: &str) -> Option<Value> {
         let i = *self.definition.index.get(key)?;
-        self.resolve(self.definition.fields[i].get(field)?).ok()
+        let s = self.definition.fields[i].get(field)?;
+        let mut todo = vec![];
+        self.sources(s, &vec![false; self.definition.settings.len()], &mut todo);
+        self.prepare(todo);
+        self.resolve(s).ok()
     }
 
     pub fn enabled(&self, key: &str) -> bool {

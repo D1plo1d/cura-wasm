@@ -1,6 +1,8 @@
 // The 3D view: bed or belt, models, and the finished toolpath. Plain WebGL 2, drawn only when
 // something changed, so that a phone stays cool.
 
+import { isDark, onTheme } from "./dom.js";
+
 const { sin, cos, min, max, hypot, PI } = Math;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -129,8 +131,7 @@ export class View {
         this.canvas = canvas;
         const gl = this.gl = canvas.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: true });
         if (!gl) throw new Error("This browser cannot show 3D.");
-        this.dark = matchMedia("(prefers-color-scheme: dark)");
-        this.dark.addEventListener("change", () => this.draw());
+        onTheme(() => this.draw());
         this.#programs();
         canvas.addEventListener("webglcontextlost", (e) => e.preventDefault());
         canvas.addEventListener("webglcontextrestored", () => location.reload());
@@ -401,7 +402,7 @@ export class View {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.DEPTH_TEST);
-        const { m, eye } = this.#matrices(), dark = this.dark.matches, b = this.bed;
+        const { m, eye } = this.#matrices(), dark = isDark(), b = this.bed;
         const up = b.belt ? [0, sin(b.belt), cos(b.belt)] : [0, 0, 1];
 
         // Bed
