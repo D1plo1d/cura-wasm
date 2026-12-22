@@ -1,0 +1,66 @@
+// The page's side of the slicer: starts the workers and passes calls on to them.
+
+/** Threads need memory that is shared between workers, which browsers only allow on isolated pages. */
+export const canThread = () => self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function";
+
+export class Engine {
+    #worker; #calls = new Map(); #next = 1; #threads = []; #progress; #stop;
+    /** How many threads slice, once `start` is done */
+    threads = 1;
+
+    /** `threads`: how many to use, or 0 for as many as the device has cores */
+    async start(threads = 0) {
+        const cores = navigator.hardwareConcurrency || 4;
+        this.threads = canThread() ? Math.max(1, Math.min(threads || cores, 32)) : 1;
+        this.#worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+        this.#worker.onmessage = ({ data }) => this.#answer(data);
+        this.#worker.onerror = (e) => this.#fail(e.message || "The slicer could not start.");
+        const { module, memory, progress, stop } = await this.call("load", { threaded: this.threads > 1 });
+        if (this.threads > 1) {
+            // The workers are made here and not by the slicer's own worker, which Safari cannot do
+            // behind a service worker.
+            await Promise.all(Array.from({ length: this.threads }, () => new Promise((ok, no) => {
+                const t = new Worker(new URL("./thread.js", import.meta.url), { type: "module" });
+                t.onmessage = ok;
+                t.onerror = (e) => no(new Error(e.message || "A thread could not start."));
+                t.postMessage({ module, memory });
+                this.#threads.push(t);
+            })));
+            this.#progress = new Float32Array(memory.buffer, progress, 1);
+            this.#stop = new Uint32Array(memory.buffer, stop, 1);
+            await this.call("threads", this.threads);
+        }
+        return this;
+    }
+
+    call(name, args, transfer = []) {
+        return new Promise((ok, no) => {
+            const id = this.#next++;
+            this.#calls.set(id, { ok, no });
+            this.#worker.postMessage({ id, name, args }, transfer);
+        });
+    }
+    #answer({ id, value, error }) {
+        const c = this.#calls.get(id);
+        this.#calls.delete(id);
+        if (error !== undefined) c?.no(new Error(error)); else c?.ok(value);
+    }
+    #fail(message) {
+        for (const c of this.#calls.values()) c.no(new Error(message));
+        this.#calls.clear();
+    }
+
+    /** From 0 to 1 while slicing; undefined where it cannot be known */
+    get progress() { return this.#progress?.[0]; }
+    /** Asks a running slice to stop. Says whether it will. */
+    stop() {
+        if (!this.#stop) return false;
+        this.#stop[0] = 1;
+        return true;
+    }
+    end() {
+        this.#fail("Stopped.");
+        this.#worker?.terminate();
+        this.#threads.forEach((t) => t.terminate());
+    }
+}

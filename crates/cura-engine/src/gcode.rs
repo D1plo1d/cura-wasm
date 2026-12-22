@@ -165,11 +165,7 @@ impl<'a> Writer<'a> {
     }
     fn trace(&mut self, p: Pt, z: C, feature: u32, width: f64, speed: f64) {
         let (x, y, h) = match &self.belt {
-            // Back to how the model lies on the belt
-            Some(b) => {
-                let (x, up, along) = b.machine(p, z);
-                (x, along - up * b.angle.cos(), up * b.angle.sin())
-            }
+            Some(b) => b.model(p, z),
             None => (p.x as f64 / 1000.0, p.y as f64 / 1000.0, z as f64 / 1000.0),
         };
         let bits = feature | ((width / 10.0).round() as u32).min(4095) << 8 | (speed.round() as u32).min(4095) << 20;

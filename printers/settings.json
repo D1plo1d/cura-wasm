@@ -1,0 +1,40 @@
+{
+    "machine_settings": {
+        "machine_belt": {
+            "label": "Conveyor Belt",
+            "description": "The printer prints on a moving belt with tilted layers, instead of on a bed. The layers run along the gantry (Y), and the belt (Z) has no end.",
+            "type": "bool",
+            "default_value": false,
+            "settable_per_extruder": false
+        },
+        "machine_belt_angle": {
+            "label": "Gantry Angle",
+            "description": "The angle between the belt and the gantry, which is also the angle of the layers.",
+            "unit": "\u00b0",
+            "type": "float",
+            "default_value": 45,
+            "minimum_value": 15,
+            "maximum_value": 75,
+            "enabled": "machine_belt",
+            "settable_per_extruder": false
+        },
+        "machine_belt_flip_x": {
+            "label": "Reverse Belt Printer's X",
+            "description": "Turn this on if prints come out mirrored, which happens when the printer's X axis runs the other way than on most belt printers.",
+            "type": "bool",
+            "default_value": false,
+            "enabled": "machine_belt",
+            "settable_per_extruder": false
+        },
+        "machine_belt_advance_after": {
+            "label": "Belt Advance After Print",
+            "description": "How far the belt moves on when the print is done, to bring it to the front or let it drop off.",
+            "unit": "mm",
+            "type": "float",
+            "default_value": 0,
+            "minimum_value": 0,
+            "enabled": "machine_belt",
+            "settable_per_extruder": false
+        }
+    }
+}

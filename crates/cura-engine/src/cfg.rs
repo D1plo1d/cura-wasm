@@ -157,7 +157,7 @@ settings! {
         support_enable support_roof_enable support_bottom_enable support_connect_zigzags zig_zaggify_support
         support_brim_enable support_fan_enable
         brim_outside_only magic_spiralize magic_fuzzy_skin_enabled magic_fuzzy_skin_outside_only
-        skin_support remove_empty_first_layers
+        skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
         machine_name machine_gcode_flavor machine_start_gcode machine_end_gcode machine_shape

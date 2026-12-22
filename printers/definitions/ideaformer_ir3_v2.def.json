@@ -1,0 +1,18 @@
+{
+    "version": 2,
+    "name": "IdeaFormer IR3 V2",
+    "inherits": "belt_base",
+    "metadata": { "visible": true, "manufacturer": "IdeaFormer", "preferred_quality_type": "draft" },
+    "overrides": {
+        "machine_name": { "default_value": "IdeaFormer IR3 V2" },
+        "machine_width": { "default_value": 250 },
+        "machine_depth": { "default_value": 250 },
+        "machine_max_acceleration_x": { "value": 20000 },
+        "machine_max_acceleration_y": { "value": 20000 },
+        "machine_acceleration": { "value": 5000 },
+        "speed_print": { "value": 150 },
+        "speed_travel": { "value": 300 },
+        "retraction_amount": { "value": 0.8 },
+        "retraction_speed": { "value": 40 }
+    }
+}

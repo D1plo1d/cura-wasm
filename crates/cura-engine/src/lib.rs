@@ -94,7 +94,7 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     let high = meshes.iter().map(|m| m.max.z).max().unwrap();
     // On a bed, height zero is the bed. On a belt the first layer is wherever the model begins.
     let base = if angle.is_some() { low as C } else { 0 };
-    let belt = angle.map(|angle| Belt { angle, start: base });
+    let belt = angle.map(|angle| Belt { angle, start: base, flip_x: c.machine_belt_flip_x });
     lap(&mut timer, "load");
     if !progress(0.02, "Slicing") {
         return stop();
@@ -273,5 +273,31 @@ fn tidy(c: &mut Cfg, warnings: &mut Vec<String>) {
         if matches!(c.adhesion_type.as_str(), "raft" | "skirt") {
             c.adhesion_type = "none".into();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model comes back from the tilted frame as it was, not mirrored.
+    #[test]
+    fn belt_frame() {
+        let angle = 35f64.to_radians();
+        let t = Belt::turn(angle);
+        let b = Belt { angle, start: 12_345, flip_x: false };
+        for p in [[10.0, 0.0, 0.0], [0.0, 50.0, 0.0], [-7.0, 20.0, 13.0]] {
+            let q = apply(&t, p);
+            let (at, z) = (pt((q[0] * 1000.0) as C, (q[1] * 1000.0) as C), (q[2] * 1000.0) as C - b.start);
+            let (x, y, h) = b.model(at, z);
+            for (a, b) in [x, y, h].iter().zip(p) {
+                assert!((a - b).abs() < 0.01, "{p:?} came back as {x} {y} {h}");
+            }
+            // On the belt itself the gantry is all the way down.
+            let up = b.machine(at, z).1;
+            assert!((up - p[2] / angle.sin()).abs() < 0.01, "{p:?}: {up}");
+        }
+        let d = t[0] * (t[4] * t[8] - t[5] * t[7]);
+        assert!((d - 1.0).abs() < 1e-9);
     }
 }

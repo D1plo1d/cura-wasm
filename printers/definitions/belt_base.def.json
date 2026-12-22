@@ -1,0 +1,42 @@
+{
+    "version": 2,
+    "name": "Belt Printer",
+    "inherits": "fdmprinter",
+    "metadata": {
+        "visible": true,
+        "author": "cura-wasm",
+        "manufacturer": "Conveyor belt",
+        "file_formats": "text/x-gcode",
+        "machine_extruder_trains": { "0": "belt_extruder_0" },
+        "belt": { "angle": 45 },
+        "has_materials": true,
+        "preferred_material": "generic_pla",
+        "preferred_quality_type": "draft"
+    },
+    "overrides": {
+        "machine_belt": { "default_value": true },
+        "machine_name": { "default_value": "Belt Printer" },
+        "machine_width": { "default_value": 200 },
+        "machine_depth": { "default_value": 170 },
+        "machine_height": { "default_value": 1000 },
+        "machine_heated_bed": { "default_value": true },
+        "machine_gcode_flavor": { "default_value": "RepRap (Marlin/Sprinter)" },
+        "machine_start_gcode": { "default_value": "G21 ;millimetres\nG90 ;absolute positions\nG28 X Y ;home, the belt itself has no home\nG92 Z0\nG92 E0\nG1 X5 Y1 F3000 ;just above the belt\nG1 Z6 E8 F300 ;prime while the belt moves\nG1 X60 E16 F900\nG92 E0" },
+        "machine_end_gcode": { "default_value": "G91\nG1 E-3 F1800 ;let go of the filament\nG1 Y20 F3000 ;away from the print\nG90\nM104 S0\nM140 S0\nM84 X Y E" },
+        "adhesion_type": { "value": "'brim'" },
+        "brim_width": { "value": 5 },
+        "brim_gap": { "value": 0 },
+        "layer_height_0": { "value": "layer_height" },
+        "material_flow_layer_0": { "value": 110 },
+        "speed_print": { "value": 50 },
+        "speed_layer_0": { "value": 15 },
+        "speed_travel": { "value": 120 },
+        "retraction_hop_enabled": { "value": false },
+        "retraction_combing": { "value": "'noskin'" },
+        "z_seam_type": { "value": "'back'" },
+        "infill_pattern": { "value": "'grid'" },
+        "support_type": { "value": "'everywhere'" },
+        "cool_min_layer_time": { "value": 5 },
+        "optimize_wall_printing_order": { "value": true }
+    }
+}

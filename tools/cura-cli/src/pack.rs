@@ -206,6 +206,13 @@ pub fn pack(resources: &Path, material_dir: &Path, own: Option<&Path>, out: &Pat
             }
         }
     }
+    // Settings that Cura itself does not have
+    if let Some(more) = own.and_then(|o| fs::read_to_string(o.join("settings.json")).ok()) {
+        let more: Json = serde_json::from_str(&more).expect("settings.json");
+        for (category, s) in more.as_object().unwrap() {
+            merge(base["settings"][category]["children"].as_object_mut().unwrap(), s);
+        }
+    }
     strip(&mut base["settings"]);
     let mut profiles = vec![];
     for root in std::iter::once(resources).chain(own) {

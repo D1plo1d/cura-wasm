@@ -76,12 +76,12 @@ pub struct Belt {
     pub angle: f64,
     /// How far above the first layer the belt's own origin lies
     pub start: C,
+    pub flip_x: bool,
 }
 
 impl Belt {
     /// Turns a model that lies on the belt, whose second axis runs along it, so that its layers
-    /// lie flat. In the machine the layers grow along the belt, which looks mirrored from above
-    /// the layers; turning the first axis around makes up for that.
+    /// lie flat. Tilting alone would leave it mirrored, so the first axis is turned around.
     pub fn turn(angle: f64) -> crate::mesh::Transform {
         let (s, c) = angle.sin_cos();
         [-1.0, 0.0, 0.0, 0.0, -c, s, 0.0, s, c, 0.0, 0.0, 0.0]
@@ -98,10 +98,17 @@ impl Belt {
     pub fn strip(&self, thickness: C) -> C {
         (thickness as f64 / self.angle.tan()).ceil() as C
     }
-    /// From a spot on a layer to where the machine has to go: across, up the gantry, along the belt
+    /// From a spot on a layer to where the machine has to go: across, up the gantry, along the
+    /// belt. On these printers the first axis runs against the model's.
     pub fn machine(&self, p: Pt, z: C) -> (f64, f64, f64) {
         let along = (z + self.start) as f64 / self.angle.sin();
-        (-(p.x as f64) / 1000.0, (p.y as C - self.line(z)) as f64 / 1000.0, along / 1000.0)
+        let x = p.x as f64 / 1000.0;
+        (if self.flip_x { -x } else { x }, (p.y as C - self.line(z)) as f64 / 1000.0, along / 1000.0)
+    }
+    /// From a spot on a layer back to how the model lies on the belt
+    pub fn model(&self, p: Pt, z: C) -> (f64, f64, f64) {
+        let (_, up, along) = self.machine(p, z);
+        (-(p.x as f64) / 1000.0, along - up * self.angle.cos(), up * self.angle.sin())
     }
 }
 

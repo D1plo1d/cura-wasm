@@ -5,3 +5,18 @@ license = "AGPL-3.0-or-later"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cura-engine = { path = "../cura-engine" }
+cura-settings = { path = "../cura-settings" }
+js-sys = "0.3"
+rayon = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+wasm-bindgen = "0.2.130"
+
+# Only pulled in for random numbers that nothing here depends on.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", default-features = false }

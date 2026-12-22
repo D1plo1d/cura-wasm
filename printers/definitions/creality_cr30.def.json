@@ -1,0 +1,16 @@
+{
+    "version": 2,
+    "name": "Creality CR-30 (3DPrintMill)",
+    "inherits": "belt_base",
+    "metadata": { "visible": true, "manufacturer": "Creality3D", "preferred_quality_type": "draft" },
+    "overrides": {
+        "machine_name": { "default_value": "Creality CR-30" },
+        "machine_width": { "default_value": 200 },
+        "machine_depth": { "default_value": 170 },
+        "machine_max_acceleration_x": { "value": 1500 },
+        "machine_max_acceleration_y": { "value": 1500 },
+        "machine_acceleration": { "value": 1000 },
+        "retraction_amount": { "value": 5 },
+        "retraction_speed": { "value": 40 }
+    }
+}
