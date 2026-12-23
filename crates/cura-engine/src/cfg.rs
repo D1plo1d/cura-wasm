@@ -19,6 +19,9 @@ macro_rules! settings {
             pub wall_split_middle: f64,
             pub wall_add_middle: f64,
             pub wall_small_area: f64,
+            /// Whether the topmost and the lowest skin are printed in another way than the rest
+            pub roofing_differs: bool,
+            pub flooring_differs: bool,
         }
         impl Cfg {
             /// The settings that change what comes out
@@ -48,11 +51,34 @@ macro_rules! settings {
                         let (o, w) = (number(m, "min_odd_wall_line_width"), number(m, "wall_line_width_x"));
                         threshold(|p| p * o / w)
                     },
+                    roofing_differs: differs(m, "roofing"),
+                    flooring_differs: differs(m, "flooring"),
                     wall_small_area: (number(m, "wall_line_width_0") / 2.0).powi(2),
                 }
             }
         }
     };
+}
+
+/// `roofFloorSettingsEqual`, the other way round
+fn differs(m: &Map<String, Json>, kind: &str) -> bool {
+    let other = |a: &str, b: &str| (number(m, a) - number(m, b)).abs() >= f64::EPSILON;
+    let mut any = other(&format!("{kind}_line_width"), "line_width");
+    any |= other(&format!("{kind}_material_flow"), "skin_material_flow");
+    for of in ["speed", "acceleration", "jerk"] {
+        any |= other(&format!("{of}_{kind}"), &format!("{of}_topbottom"));
+    }
+    for of in ["wall_0_material_flow", "wall_x_material_flow", "speed_wall_0", "speed_wall_x"] {
+        any |= other(&format!("{of}_{kind}"), of);
+    }
+    for of in ["acceleration_wall_0", "acceleration_wall_x", "jerk_wall_0", "jerk_wall_x"] {
+        any |= other(&format!("{of}_{kind}"), of);
+    }
+    any |= kind == "roofing" && number(m, "material_delta_temperature_roofing") != 0.0;
+    any |= word(m, &format!("{kind}_pattern")) != word(m, "top_bottom_pattern");
+    any |= truth(m, &format!("{kind}_monotonic")) != truth(m, "skin_monotonic");
+    let (a, b) = (list(m, &format!("{kind}_angles")), list(m, "skin_angles"));
+    any || a.len() != b.len() || a.iter().zip(&b).any(|(a, b)| (a - b).abs() >= f64::EPSILON)
 }
 
 fn number(m: &Map<String, Json>, k: &str) -> f64 {
@@ -106,7 +132,7 @@ settings! {
         meshfix_maximum_resolution meshfix_maximum_deviation meshfix_maximum_travel_resolution
         minimum_polygon_circumference z_seam_x z_seam_y
         top_skin_preshrink bottom_skin_preshrink top_skin_expand_distance bottom_skin_expand_distance
-        min_skin_width_for_expansion skin_overlap_mm small_skin_width roofing_expansion
+        min_skin_width_for_expansion skin_overlap_mm small_skin_width roofing_expansion top_bottom_skin_merge_distance infill_sparse_thickness
         infill_line_distance infill_overlap_mm infill_offset_x infill_offset_y gradual_infill_step_height
         minimum_infill_line_length
         retraction_min_travel retraction_hop retraction_combing_max_distance retraction_combing_avoid_distance
@@ -123,6 +149,7 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        infill_support_angle
         support_tower_roof_angle
         support_tree_angle support_tree_angle_slow support_tree_branch_diameter_angle support_tree_top_rate
         support_brim_minimum_hole_area
@@ -161,13 +188,14 @@ settings! {
         material_shrinkage_percentage_xy material_shrinkage_percentage_z speed_equalize_flow_width_factor
     }
     int {
-        wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count
+        wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count flooring_layer_count
         skin_outline_count infill_wall_line_count gradual_infill_steps
         wall_distribution_count speed_slowdown_layers retraction_count_max cool_fan_full_layer
         skirt_line_count brim_line_count raft_interface_layers raft_surface_layers skirt_height
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        infill_support_enabled
         support_use_towers
         support_tree_limit_branch_reach
         machine_center_is_zero machine_heated_bed relative_extrusion machine_firmware_retract
@@ -186,6 +214,7 @@ settings! {
         skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
+        machine_shape
         filament_type filament_colour
         machine_name machine_gcode_flavor machine_start_gcode machine_end_gcode
         slicing_tolerance adhesion_type z_seam_type z_seam_corner inset_direction initial_layer_inset_direction

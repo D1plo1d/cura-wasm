@@ -1078,7 +1078,7 @@ impl<'a> Planner<'a> {
         if !part.infill_walls.is_empty() {
             self.walls(&part.infill_walls, (S::Infill, S::Infill), (S::Infill, S::Infill), self.j.centers[m], 0, -1.0);
         }
-        if c.infill_line_distance <= 0 || part.densities.iter().all(Shape::is_empty) {
+        if c.infill_line_distance <= 0 || part.densities.iter().all(|d| d[0].is_empty()) {
             return;
         }
         let angle = match c.infill_angles.as_slice() {
@@ -1095,7 +1095,7 @@ impl<'a> Planner<'a> {
         let n = part.densities.len();
         let mut fill = Fill::default();
         let mut dense: Vec<Poly> = vec![];
-        for (k, area) in part.densities.iter().enumerate().rev() {
+        for (k, area) in part.densities.iter().map(|d| &d[0]).enumerate().rev() {
             if area.is_empty() {
                 continue;
             }
