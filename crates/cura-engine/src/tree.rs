@@ -115,7 +115,15 @@ impl Elem {
     }
     /// The one below `up`
     fn under(up: &Elem, id: u32) -> Elem {
-        Elem { below_tip: up.below_tip + 1, at: NOWHERE, plain: false, targets: vec![], above: vec![id], below: None, ..up.clone() }
+        Elem {
+            below_tip: up.below_tip + 1,
+            at: NOWHERE,
+            plain: false,
+            targets: vec![],
+            above: vec![id],
+            below: None,
+            ..up.clone()
+        }
     }
     /// `RecreateInfluenceLimitArea`
     pub fn limit(&mut self) {
@@ -167,7 +175,16 @@ pub fn safe_union(a: &Shape, b: &Shape) -> Shape {
 
 /// `safeOffsetInc`: grows an area in steps that are too small to jump over a wall
 #[allow(clippy::too_many_arguments)]
-pub fn grow(s: &Shape, far: C, off: &Shape, safe: C, last: C, least: usize, least_step: C, simplify: Option<&Simplify>) -> Shape {
+pub fn grow(
+    s: &Shape,
+    far: C,
+    off: &Shape,
+    safe: C,
+    last: C,
+    least: usize,
+    least_step: C,
+    simplify: Option<&Simplify>,
+) -> Shape {
     let mut cut = last == 0;
     let mut s = safe_union(s, &Shape::new());
     if far == 0 || safe < 0 || last < 0 {
@@ -253,7 +270,8 @@ impl Tree<'_> {
         }
         let low = layer - 1;
         let all = m.all.clone();
-        let left = |radius: C, kind: Avoid, to_model: bool| all.difference(&v.avoid(radius, low, kind, to_model, s.near));
+        let left =
+            |radius: C, kind: Avoid, to_model: bool| all.difference(&v.avoid(radius, low, kind, to_model, s.near));
         let safe = |x: Shape| safe_union(&x, &Shape::new());
         if (merge || e.to_bed) && z.to_bed {
             m.bed = safe(left(radius, s.kind, false));
@@ -291,7 +309,10 @@ impl Tree<'_> {
                     now = v.next(now + 1, s.near);
                 }
                 let mut k = e.thick;
-                while k + 1 < e.below_tip && z.radius(k + 1, e.foot) <= now && z.radius(k + 1, e.foot) <= z.radius_of(&e) {
+                while k + 1 < e.below_tip
+                    && z.radius(k + 1, e.foot) <= now
+                    && z.radius(k + 1, e.foot) <= z.radius_of(&e)
+                {
                     k += 1;
                 }
                 e.thick = k;
@@ -333,9 +354,8 @@ impl Tree<'_> {
         // The areas from before the last changes decide, as in the original.
         let good = check.area() > 1.0;
         if e.limited && !e.near && good && (e.flat || e.below_tip <= z.least_to_model) {
-            let more = (((z.branch - z.tip) as u64 / z.tip_layers as u64) as C).max(
-                (z.branch as f64 * z.growth + z.branch as f64 * (z.foot_growth - z.growth).max(0.0)) as C,
-            );
+            let more = (((z.branch - z.tip) as u64 / z.tip_layers as u64) as C)
+                .max((z.branch as f64 * z.growth + z.branch as f64 * (z.foot_growth - z.growth).max(0.0)) as C);
             m.bed = safe_union(&m.bed, &Shape::new());
             m.model = safe_union(&m.model, &Shape::new());
             loop {
@@ -370,7 +390,8 @@ impl Tree<'_> {
     fn increase(&self, id: u32, layer: C, merge: bool) -> Option<Moved> {
         let (z, v) = (self.z, self.v);
         let up = &self.all[id as usize];
-        let mut m = Moved { e: Elem::under(up, id), all: Shape::new(), bed: Shape::new(), model: Shape::new(), alone: false };
+        let mut m =
+            Moved { e: Elem::under(up, id), all: Shape::new(), bed: Shape::new(), model: Shape::new(), alone: false };
         let e = m.e.clone();
         let clear = z.clear(up);
         let walls = v.walls(clear, layer, up.near);
@@ -562,7 +583,8 @@ impl Tree<'_> {
         let near = big.e.near && small.e.near;
         let low = layer - 1;
         let off = v.collision(clear, low, near);
-        let wide = |s: &Shape| grow(s, more, &off, 2 * (z.apart + clear - EPS), 0, 0, z.distance / 2, Some(&z.simplify));
+        let wide =
+            |s: &Shape| grow(s, more, &off, 2 * (z.apart + clear - EPS), 0, 0, z.distance / 2, Some(&z.simplify));
         let main = |m: &Moved| if to_bed { m.bed.clone() } else { m.model.clone() };
         let both = wide(&main(small)).intersection(&main(big));
         if both.area() <= 1.0 || both.offset(-FUDGE / 2).area() <= 1.0 {
@@ -582,7 +604,8 @@ impl Tree<'_> {
             all = safe_union(&all, &model);
         }
         let e = self.joined(&a.e, &b.e, low, at, grown);
-        let reach = both.union(&model).offset_with(z.radius_of(&e), Join::Round).difference(&v.collision(0, low, false));
+        let reach =
+            both.union(&model).offset_with(z.radius_of(&e), Join::Round).difference(&v.collision(0, low, false));
         let (bed, model) = if to_bed { (both, model) } else { (Shape::new(), both) };
         Some((reach.bounds(), Moved { e, all, bed, model, alone: false }))
     }
@@ -644,7 +667,7 @@ impl Tree<'_> {
             return all;
         }
         let most = 2f64.powf((ceil_div(n as C, 2) as f64).ln().floor()) as usize;
-        let count = most.min(CORES).max(1);
+        let count = most.clamp(1, CORES);
         let (over, each) = (n % count, n / count);
         let mut groups: Vec<Vec<Moved>> = vec![vec![]];
         for m in all {
@@ -876,8 +899,12 @@ impl Tree<'_> {
                 let middle = add(e.at, d.mul(1, 2));
                 let (x, y) = (d.x as f64 / (scale * z.branch as f64), d.y as f64 / (scale * z.branch as f64));
                 let k = 0.5 / (0.01 + (x * x + y * y).sqrt());
-                let [a, b, c, d] =
-                    [scale * (1.0 + x * x * k), scale * (0.0 + x * y * k), scale * (0.0 + x * y * k), scale * (1.0 + y * y * k)];
+                let [a, b, c, d] = [
+                    scale * (1.0 + x * x * k),
+                    scale * (0.0 + x * y * k),
+                    scale * (0.0 + x * y * k),
+                    scale * (1.0 + y * y * k),
+                ];
                 let turn = |v: &V| {
                     let (x, y) = (v.x as f64, v.y as f64);
                     add(middle, V { x: (a * x + b * y) as C, y: (c * x + d * y) as C })
@@ -1241,7 +1268,15 @@ impl Plan<'_> {
     }
 
     /// `drawAreas`
-    fn draw(&self, mut t: Tree, on: Vec<Vec<u32>>, extra: Vec<Shape>, fakes: Vec<Vec<Fake>>, pattern: &Pattern, out: &mut [SupportLayer]) {
+    fn draw(
+        &self,
+        mut t: Tree,
+        on: Vec<Vec<u32>>,
+        extra: Vec<Shape>,
+        fakes: Vec<Vec<Fake>>,
+        pattern: &Pattern,
+        out: &mut [SupportLayer],
+    ) {
         let c = self.c;
         let (z, v) = (t.z, t.v);
         let n = on.len();
@@ -1267,13 +1302,14 @@ impl Plan<'_> {
             }
         }
         t.straighten(&on, c.support_tree_smooth_layers as usize);
-        let areas: Vec<Shape> =
-            line.par_iter().map(|&(i, id)| t.draw(i as C, id, below.get(&id).copied())).collect();
+        let areas: Vec<Shape> = line.par_iter().map(|&(i, id)| t.draw(i as C, id, below.get(&id).copied())).collect();
         let mut drawn: Vec<BTreeMap<u32, Shape>> = vec![BTreeMap::new(); n];
         for (&(i, id), s) in line.iter().zip(areas) {
             drawn[i].insert(id, s);
         }
-        let each = |d: &[BTreeMap<u32, Shape>], stage| dump_shapes(stage, d.iter().enumerate().flat_map(|(i, m)| m.values().map(move |s| (i, s))));
+        let each = |d: &[BTreeMap<u32, Shape>], stage| {
+            dump_shapes(stage, d.iter().enumerate().flat_map(|(i, m)| m.values().map(move |s| (i, s))))
+        };
         each(&drawn, "draw");
         t.smooth(&mut drawn);
         each(&drawn, "smooth");
@@ -1382,7 +1418,8 @@ impl Plan<'_> {
                     "interface_area_overwrite_support_area" => *s = s.difference(&l.roof),
                     "support_area_overwrite_interface_area" => l.roof = l.roof.difference(s),
                     "interface_lines_overwrite_support_area" => {
-                        let all = pattern.lines(&l.roof, true, i as C, c.support_roof_line_distance, cross, true, false);
+                        let all =
+                            pattern.lines(&l.roof, true, i as C, c.support_roof_line_distance, cross, true, false);
                         *s = s.difference(&offset_lines(&all, c.support_roof_line_width / 2, MITER));
                     }
                     "support_lines_overwrite_interface_area" => {
@@ -1412,7 +1449,15 @@ impl Plan<'_> {
                 for outline in s.parts(true) {
                     let bounds = outline.bounds();
                     let line_width = z.line_width;
-                    l.parts.push(SupportPart { outline, bounds, line_width, inset, fractional, distance, ..Default::default() });
+                    l.parts.push(SupportPart {
+                        outline,
+                        bounds,
+                        line_width,
+                        inset,
+                        fractional,
+                        distance,
+                        ..Default::default()
+                    });
                 }
             };
             for part in support[i].parts(false) {

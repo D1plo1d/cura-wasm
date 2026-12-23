@@ -6,8 +6,8 @@ use crate::comb::{self, Comb};
 use crate::config::{Config, Configs};
 use crate::geo::*;
 use crate::order::{self, InsetOrder, Order, Path, Seam};
-use crate::support::{Ends, Loose};
 use crate::rand::Rand;
+use crate::support::{Ends, Loose};
 use smallvec::SmallVec;
 use std::sync::Mutex;
 
@@ -748,8 +748,7 @@ impl<'a> LayerPlan<'a> {
             let l = &w.line;
             let outer = l.inset == 0;
             let k = !outer as usize;
-            let turned =
-                c.material_alternate_walls && ((l.inset % 2 != 0) != (self.number % 2 != 0));
+            let turned = c.material_alternate_walls && ((l.inset % 2 != 0) != (self.number % 2 != 0));
             let backwards = w.backwards != turned;
             let start = if turned { l.j.len() - (w.start + 1) } else { w.start };
             self.set_inside(true);
@@ -829,7 +828,7 @@ impl<'a> LayerPlan<'a> {
                 self.line(b, bridge, &How { attributes: BRIDGE, ..h });
                 *volume = 0.0;
                 run.at = b;
-                run.speed = (bridge.speed / normal.speed).min(1.0).max(0.5);
+                run.speed = (bridge.speed / normal.speed).clamp(0.5, 1.0);
             }
             self.beside_bridge(s.to, &mut run, normal, bridge, volume, areas, &h);
         } else if on_skin(&self.flooring, cs.flooring[0]) {
@@ -889,12 +888,7 @@ impl<'a> LayerPlan<'a> {
     }
 
     /// `addWallWithScarfSeam`. Gives the corner before the last and where the wall ended.
-    fn split_wall(
-        &mut self,
-        w: &SplitWall,
-        config: &Config,
-        mut f: impl FnMut(&mut Self, &Segment),
-    ) -> (usize, Pt) {
+    fn split_wall(&mut self, w: &SplitWall, config: &Config, mut f: impl FnMut(&mut Self, &Segment)) -> (usize, Pt) {
         let c = self.c;
         if w.points.is_empty() {
             return (w.start, pt(0, 0));
@@ -902,9 +896,8 @@ impl<'a> LayerPlan<'a> {
         let p = w.points;
         let closing = if w.closed { dist(p[0].0, p[p.len() - 1].0) } else { 0 };
         let length = p.windows(2).map(|w| dist(w[1].0, w[0].0)).sum::<C>() + closing;
-        let small = c.small_feature_max_length > 0
-            && (self.number == 0 || w.small)
-            && length < c.small_feature_max_length;
+        let small =
+            c.small_feature_max_length > 0 && (self.number == 0 || w.small) && length < c.small_feature_max_length;
         let slow = if self.number == 0 { c.small_feature_speed_factor_0 } else { c.small_feature_speed_factor };
         let scarfed = w.own && w.closed && self.number > 0;
         let scarf = length.min(if scarfed { c.scarf_joint_seam_length } else { 0 });
@@ -1303,7 +1296,15 @@ impl<'a> LayerPlan<'a> {
     }
 
     /// `spiralizeWallSlice`: around once while going up a layer. `seam` and `below.1` are where the walls begin.
-    pub fn spiral(&mut self, config: &Config, wall: &[Pt], seam: usize, below: (&[Pt], Option<usize>), first: bool, last: bool) {
+    pub fn spiral(
+        &mut self,
+        config: &Config,
+        wall: &[Pt],
+        seam: usize,
+        below: (&[Pt], Option<usize>),
+        first: bool,
+        last: bool,
+    ) {
         let c = self.c;
         let smooth = c.smooth_spiralized_contours;
         let n = wall.len();
@@ -1579,8 +1580,7 @@ fn split_segment(a: P3, b: P3, areas: &[Override]) -> SmallVec<[(P3, Option<usiz
     let mut now = top(under);
     let mut out: SmallVec<[(P3, Option<usize>); 2]> = SmallVec::new();
     loop {
-        let Some(next) = cuts.iter().filter_map(|c| c.first().copied()).reduce(|a, b| if b < a { b } else { a })
-        else {
+        let Some(next) = cuts.iter().filter_map(|c| c.first().copied()).reduce(|a, b| if b < a { b } else { a }) else {
             out.push((b, now));
             break;
         };

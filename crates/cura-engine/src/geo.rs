@@ -803,14 +803,22 @@ fn remove_colinear(p: &mut Poly, max: f64) {
 pub fn stitch_lines(lines: &[Poly], max: C, snap: C) -> (Vec<Poly>, Vec<Poly>) {
     let ends = |l: &Poly| (l[0], l[l.len() - 1]);
     let (mut open, mut closed) = (vec![], vec![]);
-    stitch(lines, max, snap, ends, |p| *p, |_| (false, true), |i, l, c| {
-        _ = i;
-        if c {
-            closed.push(l)
-        } else {
-            open.push(l)
-        }
-    });
+    stitch(
+        lines,
+        max,
+        snap,
+        ends,
+        |p| *p,
+        |_| (false, true),
+        |i, l, c| {
+            _ = i;
+            if c {
+                closed.push(l)
+            } else {
+                open.push(l)
+            }
+        },
+    );
     (open, closed)
 }
 
@@ -1169,11 +1177,11 @@ pub fn line_cells(a: Pt, b: Pt, size: C, mut f: impl FnMut((i32, i32)) -> bool) 
     let (first, last) = (cell(a, size), cell(b, size));
     let dy = b.y as C - a.y as C;
     let sign = |z: C| if z >= 0 { 1 } else { -1 };
-    let dir = sign(dy) as i32;
+    let dir = sign(dy);
     let mut from = first.0;
     let mut y = first.1;
     while y * dir <= last.1 * dir {
-        let next = (y + if sign(y as C) as i32 == dir || y == 0 { dir } else { 0 }) as C * size;
+        let next = (y + if sign(y as C) == dir || y == 0 { dir } else { 0 }) as C * size;
         let mut to = last.0;
         if dy != 0 {
             let area = (b.x as C - a.x as C) * (next - a.y as C);

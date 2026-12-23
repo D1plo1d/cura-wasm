@@ -14,7 +14,7 @@ impl Rand {
         let mut last = [0; 32];
         (2..34).for_each(|i| last[i % 32] = r[i]);
         let mut r = Rand(last, 34);
-        (34..344).for_each(|_| drop(r.next()));
+        (34..344).for_each(|_| _ = r.next());
         r
     }
     pub fn next(&mut self) -> usize {

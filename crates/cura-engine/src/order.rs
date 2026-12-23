@@ -6,8 +6,8 @@ use crate::bag::Bag;
 use crate::comb::{self, Edges, Way};
 use crate::geo::*;
 use crate::rand::Rand;
-use std::sync::Mutex;
 use std::borrow::Cow;
+use std::sync::Mutex;
 
 /// `EZSeamType`
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -263,7 +263,10 @@ impl<'a> Order<'a> {
             }
         }
         let mut all: Vec<Option<Path>> = w.paths.into_iter().map(Some).collect();
-        w.out.into_iter().filter_map(|i| all[i.0 as usize].take().map(|p| Path { start: i.1, backwards: i.2, ..p })).collect()
+        w.out
+            .into_iter()
+            .filter_map(|i| all[i.0 as usize].take().map(|p| Path { start: i.1, backwards: i.2, ..p }))
+            .collect()
     }
 
     /// `findBestPath`
@@ -526,7 +529,13 @@ impl<'b> Walk<'b> {
 
 /// `PathOrderMonotonic`: lines next to each other one after the other, so that all of them overlap the same way.
 /// `direction` in radians.
-pub fn monotonic<'a>(mut paths: Vec<Path<'a>>, direction: f64, adjacent: C, from: Pt, interlaced: bool) -> Vec<Path<'a>> {
+pub fn monotonic<'a>(
+    mut paths: Vec<Path<'a>>,
+    direction: f64,
+    adjacent: C,
+    from: Pt,
+    interlaced: bool,
+) -> Vec<Path<'a>> {
     let v = (-direction.cos(), direction.sin());
     let ends = |p: &Path| (p.points[0], p.points[p.points.len() - 1]);
     let along = |p: Pt| p.x as f64 * v.0 + p.y as f64 * v.1;
@@ -786,11 +795,8 @@ impl InsetOrder<'_> {
     pub fn sort(&self, paths: &[Vec<Line>]) -> Vec<Wall> {
         let reverse = !self.outer_first;
         let all = |l: &Vec<Line>| l.iter().filter(|l| !l.j.is_empty()).cloned().collect::<Vec<_>>();
-        let mut lines: Vec<Line> = if reverse {
-            paths.iter().rev().flat_map(all).collect()
-        } else {
-            paths.iter().flat_map(all).collect()
-        };
+        let mut lines: Vec<Line> =
+            if reverse { paths.iter().rev().flat_map(all).collect() } else { paths.iter().flat_map(all).collect() };
         if lines.is_empty() {
             return vec![];
         }

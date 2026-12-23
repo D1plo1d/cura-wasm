@@ -252,7 +252,10 @@ impl Configs {
             let slow = [c.speed_print_layer_0, c.acceleration_print_layer_0, c.jerk_print_layer_0];
             let [w0, wx] = &mut s.walls;
             let slowed = [&mut s.support, &mut s.support_roof, &mut s.support_bottom, w0, wx, &mut s.skin];
-            slowed.into_iter().chain([&mut s.ironing, &mut s.infill, &mut s.roofing]).for_each(|k| k.smooth(slow, layer, n));
+            slowed
+                .into_iter()
+                .chain([&mut s.ironing, &mut s.infill, &mut s.roofing])
+                .for_each(|k| k.smooth(slow, layer, n));
             s.travel.smooth([c.speed_travel_layer_0, c.acceleration_travel_layer_0, c.jerk_travel_layer_0], layer, n);
         }
         let left_over = -(c.support_top_distance % c.layer_height);

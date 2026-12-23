@@ -1,7 +1,5 @@
 //! What is printed on each layer and in which order: CuraEngine's `FffGcodeWriter`, step for step.
 
-use crate::connect::connect;
-use crate::rand::Rand;
 use crate::adhesion::{shield_layers, Adhesion};
 use crate::arachne::{Inwards, Line};
 use crate::areas::{self, Belt, Heights, Layer, Part, REACH};
@@ -9,15 +7,15 @@ use crate::bridge::{self, infill_angles, skin_angles};
 use crate::cfg::Cfg;
 use crate::comb::Comb;
 use crate::config::Config;
+use crate::connect::connect;
 use crate::cross::Cross;
 use crate::dump;
 use crate::geo::*;
 use crate::infill::{degrees, Cubes, Filled, Infill, Turn};
-use crate::layer_plan::{
-    BeforeOuter, Fill, LayerPlan, Lines, Override, Rings, WallConfigs, WallJob, BRIDGE, OVERHANG,
-};
+use crate::layer_plan::{BeforeOuter, Fill, LayerPlan, Lines, Override, Rings, WallConfigs, WallJob, BRIDGE, OVERHANG};
 use crate::lightning::{Plan, Trees};
 use crate::order::{Corner, Order, Path, Seam, SeamKind};
+use crate::rand::Rand;
 use crate::support::{Loose, SupportLayer, SupportPart};
 use rayon::prelude::*;
 use std::f64::consts::{PI, TAU};
@@ -205,7 +203,8 @@ impl Made {
                 m.cross_support = Some(Cross::new(&all, c.support_line_distance, c.support_line_width));
             }
             if c.support_pattern == "lightning" {
-                let first = |p: &SupportPart| p.densities.first().and_then(|d| d.first()).map_or(vec![], |s| s.0.clone());
+                let first =
+                    |p: &SupportPart| p.densities.first().and_then(|d| d.first()).map_or(vec![], |s| s.0.clone());
                 let area = |l: &SupportLayer| Shape(l.parts.iter().flat_map(first).collect());
                 m.tree_support = Plan::support(c).trees(&support.iter().map(area).collect::<Vec<_>>());
             }
@@ -229,11 +228,7 @@ impl Made {
                 let wall = &p.spiral.0[0];
                 let k = match last {
                     None => {
-                        let at = if c.z_seam_type == "back" {
-                            seam_hint(c, middles[m])
-                        } else {
-                            pt(0, 0)
-                        };
+                        let at = if c.z_seam_type == "back" { seam_hint(c, middles[m]) } else { pt(0, 0) };
                         crate::comb::closest(&Shape(vec![wall.clone()]), at, &|_| 0).map_or(0, |n| n.i)
                     }
                     Some((below, seam)) => {
@@ -383,7 +378,11 @@ impl<'a> Scene<'a> {
             if number <= 0 && !self.around.support_brim.is_empty() {
                 let config = l.configs.skirt;
                 let lines: Vec<&Loose> = self.around.support_brim.iter().collect();
-                l.loose(&lines, &config, &Lines { optimize_travel: true, near: Some(l.at()), ..Lines::new(Fill::PolyLines) });
+                l.loose(
+                    &lines,
+                    &config,
+                    &Lines { optimize_travel: true, near: Some(l.at()), ..Lines::new(Fill::PolyLines) },
+                );
             }
             self.shield(&mut l, i);
         }
@@ -451,7 +450,11 @@ impl<'a> Scene<'a> {
         }
         let config = l.configs.skirt;
         let lines: Vec<&Loose> = lines.into_iter().map(|l| l.1).collect();
-        l.loose(&lines, &config, &Lines { optimize_travel: true, near: Some(start), before, ..Lines::new(Fill::PolyLines) });
+        l.loose(
+            &lines,
+            &config,
+            &Lines { optimize_travel: true, near: Some(start), before, ..Lines::new(Fill::PolyLines) },
+        );
     }
 
     /// `processDraftShield`
@@ -496,7 +499,8 @@ impl<'a> Scene<'a> {
         l.loose(&s.base.iter().collect::<Vec<_>>(), &normal, &Lines::new(Fill::PolyLines));
         let distance = if number == 0 { c.support_initial_layer_line_distance } else { c.support_line_distance };
         let angles = &c.support_infill_angles;
-        let angle = if angles.is_empty() { 0.0 } else { degrees(angles[number.rem_euclid(angles.len() as C) as usize]) };
+        let angle =
+            if angles.is_empty() { 0.0 } else { degrees(angles[number.rem_euclid(angles.len() as C) as usize]) };
         let denser = if number <= 0 { c.support_infill_density_multiplier_initial_layer } else { 1 };
         // Read as whole millimetres, but used as microns, as in the original
         let walls = c.support_wall_thickness / 1000;
@@ -572,7 +576,7 @@ impl<'a> Scene<'a> {
                         trees: self.made.tree_support.get(number.max(0) as usize),
                         skip_zags: if c.support_skip_some_zags { c.support_zag_skip_count as usize } else { 0 },
                         support: true,
-            ..Default::default()
+                        ..Default::default()
                     };
                     f.add(one.generate(&area.simplify(&c.simplify()), &ws, &Shape::new(), 0));
                 }
@@ -823,7 +827,8 @@ impl<'a> Scene<'a> {
         }
         l.set_inside(true);
         if k == 0 {
-            let below = i.checked_sub(1).and_then(|b| seams[b].map(|(m, k)| (&self.layers[m][b].parts[0].spiral.0[0], k)));
+            let below =
+                i.checked_sub(1).and_then(|b| seams[b].map(|(m, k)| (&self.layers[m][b].parts[0].spiral.0[0], k)));
             let (last, last_seam) = below.map_or((&part.spiral.0[0], None), |b| (b.0, Some(b.1)));
             let top = i + 1 >= seams.len() || seams[i + 1].is_none();
             for w in part.spiral.iter() {
@@ -835,8 +840,11 @@ impl<'a> Scene<'a> {
             let order = Order::new(l.at(), Seam::SHORTEST)
                 .optimize(part.spiral.iter().enumerate().map(|(i, p)| Path::new(&p[..], i, true)).collect());
             for p in order {
-                let mut j: Vec<_> =
-                    p.points.iter().map(|&p| crate::arachne::Junction { p, w: config.width as i32, inset: 0 }).collect();
+                let mut j: Vec<_> = p
+                    .points
+                    .iter()
+                    .map(|&p| crate::arachne::Junction { p, w: config.width as i32, inset: 0 })
+                    .collect();
                 j.push(j[0]);
                 let line = Line { j, closed: true, odd: false, inset: 0 };
                 let wall = crate::order::Wall { line, start: p.start, closed: true, backwards: false };
@@ -1168,7 +1176,8 @@ impl<'a> Scene<'a> {
             let needs: Vec<bool> = (0..layers.len())
                 .into_par_iter()
                 .map(|i| {
-                    let w = if self.belt.is_some() { c.infill_line_width } else { c.first_width(c.infill_line_width, i) };
+                    let w =
+                        if self.belt.is_some() { c.infill_line_width } else { c.first_width(c.infill_line_width, i) };
                     let has = |p: &&Part| p.densities.first().is_some_and(|d| !d.is_empty());
                     i > 0 && layers[i].parts.iter().filter(has).any(|p| !self.under_skin(m, i, p, w)[0].is_empty())
                 })
@@ -1256,7 +1265,7 @@ impl<'a> Scene<'a> {
         if let Some(end) = near_end {
             // What ends closest to the seam comes last.
             let mut best: Option<(C, usize, usize)> = None;
-            let mut closer = |s: &[Poly], best: &mut Option<(C, usize, usize)>| {
+            let closer = |s: &[Poly], best: &mut Option<(C, usize, usize)>| {
                 let mut found = false;
                 for (a, l) in s.iter().enumerate() {
                     for (b, &p) in l.iter().enumerate() {
@@ -1327,7 +1336,8 @@ impl<'a> Scene<'a> {
         let wide = if c.skin_support_density > 0.0 { (config.width as f64 / c.skin_support_density) as C } else { 0 };
         let fan = if c.cool_fan_enabled { c.skin_support_fan_speed } else { -1.0 };
         let count = parts.len();
-        let ways = if parts.iter().any(|p| matches!(p, What::Lines | What::Rings)) { self.ways_in(&f.inner) } else { None };
+        let ways =
+            if parts.iter().any(|p| matches!(p, What::Lines | What::Rings)) { self.ways_in(&f.inner) } else { None };
         for (n, p) in parts.into_iter().enumerate() {
             let (near, reverse) = match near_end {
                 Some(e) if n + 1 == count => (Some(e), true),
@@ -1379,8 +1389,7 @@ impl<'a> Scene<'a> {
         let c = self.c;
         let paths = part.skins.iter().enumerate();
         let paths = paths.map(|(i, s)| Path::new(&s.outline.0[0][..], i, true)).collect();
-        let order: Vec<usize> =
-            Order::new(l.at(), Seam::SHORTEST).optimize(paths).into_iter().map(|p| p.id).collect();
+        let order: Vec<usize> = Order::new(l.at(), Seam::SHORTEST).optimize(paths).into_iter().map(|p| p.id).collect();
         let mut any = false;
         for s in order.into_iter().map(|k| &part.skins[k]) {
             let (roofing, flooring, skin) = (l.configs.roofing, l.configs.flooring, l.configs.skin);
@@ -1565,7 +1574,8 @@ impl<'a> Scene<'a> {
         dump::section(6);
         let kind = c.ironing_pattern.as_str();
         let config = l.configs.ironing;
-        let angles = skin_angles(if c.roofing_layer_count.min(c.top_layers) > 0 { &c.roofing_angles } else { &c.skin_angles });
+        let angles =
+            skin_angles(if c.roofing_layer_count.min(c.top_layers) > 0 { &c.roofing_angles } else { &c.skin_angles });
         let angle = degrees(angles[i % angles.len()] + 90.0);
         let mut inset = -c.ironing_inset;
         let w = config.width as f64;
@@ -1637,7 +1647,12 @@ impl<'a> Scene<'a> {
                 2
             };
             let (height, spacing, walls, overlap) = [
-                (c.raft_base_thickness, c.raft_base_line_spacing, c.raft_base_wall_count, c.raft_base_infill_overlap_mm),
+                (
+                    c.raft_base_thickness,
+                    c.raft_base_line_spacing,
+                    c.raft_base_wall_count,
+                    c.raft_base_infill_overlap_mm,
+                ),
                 (
                     c.raft_interface_thickness,
                     c.raft_interface_line_spacing,

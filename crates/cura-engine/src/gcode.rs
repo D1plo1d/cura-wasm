@@ -265,10 +265,12 @@ pub fn heat(c: &Cfg, all: &mut [Planned]) {
             print = print * (1.0 - f) + f * c.cool_min_temperature;
             start = start.min(print);
         }
-        let warm = start == 0.0 || c.machine_extruders_share_heater || (i > 0 && {
-            let t = &all[i - 1].timing;
-            t.extrude + t.unretracted > 0.0
-        });
+        let warm = start == 0.0
+            || c.machine_extruders_share_heater
+            || (i > 0 && {
+                let t = &all[i - 1].timing;
+                t.extrude + t.unretracted > 0.0
+            });
         (all[i].start_heat, all[i].heat) = if warm { (print, None) } else { (start, Some(print)) };
         if first || !c.machine_nozzle_temp_enabled {
             continue;
@@ -1113,7 +1115,9 @@ impl<'a> Writer<'a> {
             self.fan_of(c.build_volume_fan_nr, c.build_volume_fan_speed * 100.0);
         }
         self.z = l.z;
-        if c.clean_between_layers && self.unwiped * if self.volumetric() { 1.0 } else { self.area } > c.max_extrusion_before_wipe {
+        if c.clean_between_layers
+            && self.unwiped * if self.volumetric() { 1.0 } else { self.area } > c.max_extrusion_before_wipe
+        {
             self.wipe();
         } else if l.number != 0 && c.retract_at_layer_change && !c.magic_spiralize {
             self.retract(false, None);
@@ -1198,11 +1202,7 @@ impl<'a> Writer<'a> {
                 self.text(&format!(";MESH:{name}"));
             }
             let first_z = l.z + t.z + t.points[0].z as C;
-            if !t.spiral
-                && t.travel_to_z
-                && !(t.retract && t.hop)
-                && first_z != self.height
-                && (i > 0 || l.number > 0)
+            if !t.spiral && t.travel_to_z && !(t.retract && t.hop) && first_z != self.height && (i > 0 || l.number > 0)
             {
                 self.travel(self.at.p, first_z, speed, None);
             }
@@ -1261,7 +1261,7 @@ impl<'a> Writer<'a> {
             let mut long = 0.0;
             at = self.at.p;
             let mut ending = false;
-            while i < trips.len() && (ending || trips[i].spiral || i + 1 <= trips.len()) {
+            while i < trips.len() {
                 if !trips[i].spiral {
                     ending = true;
                 }
@@ -1269,11 +1269,7 @@ impl<'a> Writer<'a> {
                 for &q in &s.points {
                     long += mm(at, q.p);
                     at = q.p;
-                    let up = if ending {
-                        l.thickness / 2
-                    } else {
-                        (l.thickness as f64 * long / total).round() as C
-                    };
+                    let up = if ending { l.thickness / 2 } else { (l.thickness as f64 * long / total).round() as C };
                     self.line(l, q, fast(s), t.z + up, s.volume(), s.config.feature, wide(s), offset);
                 }
                 i += 1;
@@ -1695,7 +1691,8 @@ impl<'a> Writer<'a> {
             .iter()
             .flat_map(|(n, v)| [("X", v[0]), ("Y", v[1]), ("Z", v[2])].map(|(a, v)| (*n, a, short(v as f64 / 1000.0))))
             .collect();
-        let name: String = name.chars().map(|c| if c.is_ascii() { c.into() } else { "?".repeat(c.len_utf8()) }).collect();
+        let name: String =
+            name.chars().map(|c| if c.is_ascii() { c.into() } else { "?".repeat(c.len_utf8()) }).collect();
         if matches!(self.flavor, Flavor::Griffin | Flavor::Cheetah) {
             head += ";START_OF_HEADER\n;HEADER_VERSION:0.1\n";
             head += &format!(";FLAVOR:{}\n;GENERATOR.NAME:Cura_SteamEngine\n", self.flavor.name());

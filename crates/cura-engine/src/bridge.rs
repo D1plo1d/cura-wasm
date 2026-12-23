@@ -93,14 +93,14 @@ impl Seg {
             return None;
         }
         let sign = |v: C| if v < 0 { -1i8 } else { 1 };
-        let (mut s0, mut s1) = (sign(o0 - x0), sign(o1 - x1));
+        let (mut s0, s1) = (sign(o0 - x0), sign(o1 - x1));
         let (top, bottom) = (max == self.high(), min == self.low());
         let mut part = Seg { a: pt(o0, min), b: pt(o1, max) };
         if s0 != s1 {
             if let Some((t, _)) = segments_cross(self.a, self.b, o.a, o.b) {
                 let cross = lerp_pt(self.a, self.b, t as f64);
                 if cross.y as C >= max - EPS {
-                    s1 = s0;
+                    // Both ends count as the lower one
                 } else if cross.y as C <= min + EPS {
                     s0 = s1;
                 } else if s1 == to {
@@ -289,7 +289,7 @@ pub fn over_sparse(
     for p in hanging.iter() {
         let sides = Turned::of(&Shape(vec![p.clone()]), &t).segs;
         let mut q: Poly = vec![];
-        let mut push = |q: &mut Poly, p: Pt| {
+        let push = |q: &mut Poly, p: Pt| {
             if q.last().is_none_or(|l| !(same(l.x as C, p.x as C) && same(l.y as C, p.y as C))) {
                 q.push(p);
             }

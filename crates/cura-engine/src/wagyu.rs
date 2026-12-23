@@ -2104,11 +2104,7 @@ impl Wagyu {
                 return Sieve::Drop;
             }
             let at = self.p[l.b as usize].p;
-            if r2 == origin
-                && (parent == r2 || parent == self.r[r2 as usize].parent)
-                && prev != at
-                && first != at
-            {
+            if r2 == origin && (parent == r2 || parent == self.r[r2 as usize].parent) && prev != at && first != at {
                 hit = Some(l);
                 return Sieve::Stop;
             }

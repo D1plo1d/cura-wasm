@@ -103,7 +103,8 @@ impl<'a> Near<'a> {
                 for &k in self.cells.get(&(x, y)).map_or(&[][..], |v| v) {
                     let s = self.all[k as usize];
                     let d = [s.b[0] - s.a[0], s.b[1] - s.a[1]];
-                    let t = (((p[0] - s.a[0]) * d[0] + (p[1] - s.a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0.0, 1.0);
+                    let t = (((p[0] - s.a[0]) * d[0] + (p[1] - s.a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]))
+                        .clamp(0.0, 1.0);
                     let far = (s.a[0] + d[0] * t - p[0]).hypot(s.a[1] + d[1] * t - p[1]);
                     let odd = (s.flow - like.flow).abs();
                     if far < best.0 - 1e-4 || (far < best.0 + 1e-4 && odd < best.2) {
@@ -175,13 +176,29 @@ pub fn compare(a: &str, b: &str, tolerance: f64, layers: bool) -> f64 {
         }
     }
     println!("layers {} {}", fa.layers.len(), fb.layers.len());
-    println!("{:18}{:>9}{:>9}{:>9}{:>8}{:>8}   {}", "", "mm", "missing%", "extra%", "width%", "speed%", "of the first file, % within 0.5  1.5  3  10  50 um");
+    println!(
+        "{:18}{:>9}{:>9}{:>9}{:>8}{:>8}   of the first file, % within 0.5  1.5  3  10  50 um",
+        "", "mm", "missing%", "extra%", "width%", "speed%"
+    );
     let mut total = [0.0; 2];
     for (k, [p, q]) in &sums {
         let pc = |v: f64, all: f64| if all > 0.0 { v / all * 100.0 } else { 0.0 };
         let mut sum = 0.0;
-        let far: String = p.far[..5].iter().map(|v| { sum += v; format!("{:6.1}", pc(sum, p.all)) }).collect();
-        println!("{k:18}{:9.0}{:9.2}{:9.2}{:8.2}{:8.2}   {far}", p.all, pc(p.off, p.all), pc(q.off, q.all), pc(p.wide, p.all), pc(p.speed, p.all));
+        let far: String = p.far[..5]
+            .iter()
+            .map(|v| {
+                sum += v;
+                format!("{:6.1}", pc(sum, p.all))
+            })
+            .collect();
+        println!(
+            "{k:18}{:9.0}{:9.2}{:9.2}{:8.2}{:8.2}   {far}",
+            p.all,
+            pc(p.off, p.all),
+            pc(q.off, q.all),
+            pc(p.wide, p.all),
+            pc(p.speed, p.all)
+        );
         total[0] += p.off + q.off;
         total[1] += p.all + q.all;
     }
@@ -203,7 +220,14 @@ pub fn compare(a: &str, b: &str, tolerance: f64, layers: bool) -> f64 {
     println!("travel {:.0} {:.0} mm; retractions {} {}", fa.travel, fb.travel, fa.retractions, fb.retractions);
     if layers {
         worst.sort_by(|a, b| b.0.total_cmp(&a.0));
-        println!("worst: {}", worst[..worst.len().min(12)].iter().map(|w| format!("{} {} {:.1} mm", w.1, w.2, w.0)).collect::<Vec<_>>().join(", "));
+        println!(
+            "worst: {}",
+            worst[..worst.len().min(12)]
+                .iter()
+                .map(|w| format!("{} {} {:.1} mm", w.1, w.2, w.0))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     let share = total[0] / total[1].max(1e-9) * 100.0;
     println!("not within {tolerance} mm: {share:.3}%");

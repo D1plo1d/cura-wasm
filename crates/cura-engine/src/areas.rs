@@ -1,11 +1,11 @@
 //! What goes where on each layer: walls, skin and sparse fill.
 //! CuraEngine's `FffPolygonGenerator`, `WallsComputation` and `SkinInfillAreaComputation`.
 
-use crate::rand::Rand;
 use crate::arachne::{Junction, Line};
 use crate::cfg::Cfg;
 use crate::clipper::Fill;
 use crate::geo::*;
+use crate::rand::Rand;
 use crate::walls;
 use rayon::prelude::*;
 

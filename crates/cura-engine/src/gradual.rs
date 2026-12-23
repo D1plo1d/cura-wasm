@@ -166,8 +166,7 @@ pub fn limit(trips: &mut Vec<Trip>, most: f64, step: f64, reset: f64) {
         })
         .collect();
     let first = pieces.iter().map(|p| p.volume * p.speed).find(|f| *f != 0.0).unwrap_or(0.0);
-    let mut s =
-        State { trips, flow: first, change: most * 1e9 * step, step, left: 0.0, reset, known: false };
+    let mut s = State { trips, flow: first, change: most * 1e9 * step, step, left: 0.0, reset, known: false };
     let mut there = vec![];
     for p in pieces {
         s.piece(p, true, |p| there.push(p));

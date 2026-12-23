@@ -207,7 +207,11 @@ impl Infill<'_> {
             out.walls.extend(walls::generate(&small, count as usize, 0, 0, &own.uniform(w)).lines);
         }
         let along = ["gyroid", "honeycomb", "octagon", "cross", "cross_3d"];
-        if self.kind == "zigzag" || self.connects() || (self.zigzag && along.contains(&self.kind)) || (self.times > 0 && self.times % 2 == 0) {
+        if self.kind == "zigzag"
+            || self.connects()
+            || (self.zigzag && along.contains(&self.kind))
+            || (self.times > 0 && self.times % 2 == 0)
+        {
             inner = inner.offset(-w / 2).simplify(&plain);
         }
         let mut made = Filled::default();
@@ -329,7 +333,8 @@ impl Infill<'_> {
         }
         // Simplifying forgets that ends met, except for those it does not touch.
         f.shut.resize(f.polygons.0.len(), false);
-        let rings = f.polygons.iter().zip(&f.shut).filter_map(|(p, &s)| plain.run(p, true).map(|q| (q, s && p.len() == 3)));
+        let rings =
+            f.polygons.iter().zip(&f.shut).filter_map(|(p, &s)| plain.run(p, true).map(|q| (q, s && p.len() == 3)));
         let (rings, shut) = rings.unzip();
         (f.polygons, f.shut) = (Shape(rings), shut);
         let loose = ["cross", "cross_3d", "cubicsubdiv", "gyroid", "honeycomb", "octagon", "zigzag"];
@@ -367,7 +372,8 @@ impl Infill<'_> {
         let mut cuts: Vec<Vec<C>> = vec![vec![]; count.max(0) as usize];
         // What crosses each line, for `connectLines`
         let mut crossed: Vec<Vec<(Pt, u32, u32)>> = vec![vec![]; if connect { count as usize + 1 } else { 0 }];
-        let mut links = Links { t, whole: self.connected_zigzags, endpieces: self.endpieces, skip: self.skip_zags, out };
+        let mut links =
+            Links { t, whole: self.connected_zigzags, endpieces: self.endpieces, skip: self.skip_zags, out };
         if connect {
             hits.on.resize(turned.len(), vec![]);
         }
@@ -385,8 +391,7 @@ impl Infill<'_> {
                     let at = |p: Pt| scan_index(p.x as C - shift, d);
                     let mut cross = |i: C| {
                         let x = i * d + shift;
-                        let y =
-                            p1.y as C + (p0.y as C - p1.y as C) * (x - p1.x as C) / (p0.x as C - p1.x as C);
+                        let y = p1.y as C + (p0.y as C - p1.y as C) * (x - p1.x as C) / (p0.x as C - p1.x as C);
                         cuts[(i - lowest) as usize].push(y);
                         if zigzag {
                             z.cross(pt(x, y), i, d / 4, &mut links);
@@ -494,8 +499,7 @@ impl Infill<'_> {
     /// `generateCrossInfill`
     fn cross(&self, area: &Shape, out: &mut Filled) {
         let Some(c) = self.cross else { return };
-        let mut p =
-            if self.kind == "cross_3d" { c.at_height(self.z, self.width / 2, self.pocket) } else { c.flat() };
+        let mut p = if self.kind == "cross_3d" { c.at_height(self.z, self.width / 2, self.pocket) } else { c.flat() };
         if p.is_empty() {
             return;
         }
@@ -881,7 +885,7 @@ fn gyroid(b: &Box2, distance: C, z: C) -> Vec<Poly> {
             let y = rad(y);
             let (a, b) = (cos_z, (y + phase).sin());
             let h = (a * a + b * b).sqrt();
-            let mut add = |to: &mut Vec<C>, c: f64| {
+            let add = |to: &mut Vec<C>, c: f64| {
                 let x = (if h != 0.0 { (c / h).asin() + (b / h).asin() } else { 0.0 }) - PI / 2.0;
                 to.push((x / PI * pitch as f64) as C);
             };
@@ -908,7 +912,7 @@ fn gyroid(b: &Box2, distance: C, z: C) -> Vec<Poly> {
             let x = rad(x);
             let (a, b) = (sin_z, (x + phase).cos());
             let h = (a * a + b * b).sqrt();
-            let mut add = |to: &mut Vec<C>, c: f64| {
+            let add = |to: &mut Vec<C>, c: f64| {
                 let y = (if h != 0.0 { (c / h).asin() + (b / h).asin() } else { 0.0 }) + PI / 2.0;
                 to.push((y / PI * pitch as f64) as C);
             };
@@ -1003,7 +1007,15 @@ struct Cube {
 
 impl Cubes {
     /// `areas`: what is to be filled on each layer. `reach`: how far the machine goes.
-    pub fn new(areas: &[Shape], layer_height: C, distance: C, radius_add: C, angle: f64, origin: Pt, reach: C) -> Cubes {
+    pub fn new(
+        areas: &[Shape],
+        layer_height: C,
+        distance: C,
+        radius_add: C,
+        angle: f64,
+        origin: Pt,
+        reach: C,
+    ) -> Cubes {
         let mut sizes = vec![];
         let mut side = distance * 2;
         while distance > 0 && side < reach * 2 {

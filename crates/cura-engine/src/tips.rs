@@ -2,13 +2,13 @@
 
 use crate::cfg::Cfg;
 use crate::comb::move_to;
+use crate::cross::Cross;
 use crate::geo::*;
 use crate::infill::{degrees, Infill};
 use crate::support::{ceil_div, round_div, SupportLayer};
 use crate::tree::{base_circle, grow, open, Elem, Fake, NOWHERE};
 use crate::volumes::*;
 use crate::walls::{radians, WallSettings};
-use crate::cross::Cross;
 use rayon::prelude::*;
 use std::collections::HashSet;
 
@@ -34,7 +34,16 @@ pub struct Pattern<'a> {
 impl Pattern<'_> {
     /// `held`: whether it holds up other supports. `around`: with the lines along the edge
     #[allow(clippy::too_many_arguments)]
-    pub fn lines(&self, s: &Shape, roof: bool, layer: C, far: C, cross: Option<&Cross>, around: bool, held: bool) -> Vec<Poly> {
+    pub fn lines(
+        &self,
+        s: &Shape,
+        roof: bool,
+        layer: C,
+        far: C,
+        cross: Option<&Cross>,
+        around: bool,
+        held: bool,
+    ) -> Vec<Poly> {
         let c = self.c;
         let kind = match () {
             _ if held => "grid",
@@ -137,7 +146,14 @@ fn coarse(p: Pt, by: C) -> (C, C) {
 }
 
 impl<'a> Tips<'a> {
-    pub fn new(c: &'a Cfg, z: &'a Sizes, v: &'a Volumes<'a>, pattern: &'a Pattern<'a>, n: usize, cross: impl Fn(C) -> Option<Cross>) -> Tips<'a> {
+    pub fn new(
+        c: &'a Cfg,
+        z: &'a Sizes,
+        v: &'a Volumes<'a>,
+        pattern: &'a Pattern<'a>,
+        n: usize,
+        cross: impl Fn(C) -> Option<Cross>,
+    ) -> Tips<'a> {
         let fake = !c.support_roof_enable;
         let times = match c.support_pattern.as_str() {
             "triangles" => 3,
@@ -152,7 +168,8 @@ impl<'a> Tips<'a> {
         let round = (z.tip * z.tip) as f64 * std::f64::consts::PI;
         let force_roof = round > least_roof * 1e6 && roof_layers > 0 && !fake;
         let angle = radians(c.support_angle);
-        let speed = if angle < std::f64::consts::TAU / 4.0 { (angle.tan() * z.layer_height as f64) as C } else { C::MAX };
+        let speed =
+            if angle < std::f64::consts::TAU / 4.0 { (angle.tan() * z.layer_height as f64) as C } else { C::MAX };
         let lag = if speed < 2 { C::MAX } else { ceil_div(z.apart, speed / 2).max(2 * z.gap_layers) as C };
         let mut merge = 1;
         if (z.branch as f64 * z.growth) < (2 * z.slow) as f64 {
@@ -286,7 +303,8 @@ impl<'a> Tips<'a> {
                 let mut ended = !(least > 1 || dist2(part[0], part[end]) > now * now);
                 let mut index = 0;
                 let mut step = now;
-                while let Some((p, pos)) = next_at(at, step, &part, index).filter(|n| (n.1 as C) < part.len() as C - 1) {
+                while let Some((p, pos)) = next_at(at, step, &part, index).filter(|n| (n.1 as C) < part.len() as C - 1)
+                {
                     if !ended && pos >= end {
                         index = end;
                         at = part[end];
@@ -365,7 +383,8 @@ impl<'a> Tips<'a> {
                 }
                 let off = |i: C| me.off(i).offset_with(-r, Join::Round);
                 let over = full[i + me.gap].union(&dropped[i]);
-                let mut s = grow(&over, me.roof_outset, &off(i as C), z.line_width, 0, 1, z.distance / 2, Some(&z.simplify));
+                let mut s =
+                    grow(&over, me.roof_outset, &off(i as C), z.line_width, 0, 1, z.distance / 2, Some(&z.simplify));
                 for d in 0..me.roof_layers {
                     if (i as C - d as C) < 1 {
                         break;
@@ -427,7 +446,16 @@ impl<'a> Tips<'a> {
 
     /// `addPointAsInfluenceArea`
     #[allow(clippy::too_many_arguments)]
-    fn point(&self, f: &mut Finds, (p, goal): (Pt, Goal), layer: C, still: usize, roof: bool, plain: bool, targets: Vec<Pt>) {
+    fn point(
+        &self,
+        f: &mut Finds,
+        (p, goal): (Pt, Goal),
+        layer: C,
+        still: usize,
+        roof: bool,
+        plain: bool,
+        targets: Vec<Pt>,
+    ) {
         let to_bed = matches!(goal, Goal::Bed | Goal::BedSafe);
         if !self.z.on_model && !to_bed {
             return;
@@ -453,7 +481,16 @@ impl<'a> Tips<'a> {
 
     /// `addLinesAsInfluenceAreas`
     #[allow(clippy::too_many_arguments)]
-    fn points(&self, f: &mut Finds, mut rows: Vec<Row>, roof_layers: usize, layer: C, roof: bool, still: usize, connect: bool) {
+    fn points(
+        &self,
+        f: &mut Finds,
+        mut rows: Vec<Row>,
+        roof_layers: usize,
+        layer: C,
+        roof: bool,
+        still: usize,
+        connect: bool,
+    ) {
         let mut d = 0;
         if self.c.support_roof_wall_count == 0 {
             let big = (self.z.tip / 50).max(1);
@@ -575,7 +612,7 @@ impl<'a> Tips<'a> {
         good.remove_small(self.least, false);
         todo.extend(good.parts(true).into_iter().map(|p| (p, false)));
         for (s, roof) in todo {
-            let least = (s.length() / self.connect).min(EPS).max(1) as usize;
+            let least = (s.length() / self.connect).clamp(1, EPS) as usize;
             let mut only_lines = true;
             let far = match () {
                 _ if !roof => z.tip * 2,
@@ -638,34 +675,37 @@ impl<'a> Tips<'a> {
         let me = &self;
         let c = self.c;
         let thin = z.gap % z.layer_height != 0;
-        layers.par_iter_mut().zip(extra.par_iter_mut()).zip(fakes.par_iter_mut()).enumerate().for_each(|(i, ((l, x), k))| {
-            if me.fake {
-                let far = me.roof_distance;
-                k.push(Fake { area: me.roof[i].clone(), distance: far, fractional: false });
+        layers.par_iter_mut().zip(extra.par_iter_mut()).zip(fakes.par_iter_mut()).enumerate().for_each(
+            |(i, ((l, x), k))| {
+                if me.fake {
+                    let far = me.roof_distance;
+                    k.push(Fake { area: me.roof[i].clone(), distance: far, fractional: false });
+                    if thin && i > 0 {
+                        let area = me.fractional[i - 1].intersection(&me.roof[i - 1]);
+                        k.push(Fake { area, distance: far, fractional: true });
+                    }
+                    return;
+                }
+                let all = me.roof[i].union(&me.roof_tips[i]);
+                if c.support_wall_thickness >= EPS && c.support_roof_wall_count == 0 {
+                    for part in all.parts(false) {
+                        let lines =
+                            me.pattern.lines(&part, true, i as C, me.roof_distance, me.cross.as_ref(), false, false);
+                        if lines.is_empty() { &mut *x } else { &mut l.roof }.push_all(&part);
+                    }
+                    *x = x.merged();
+                    l.roof = l.roof.merged();
+                    return;
+                }
                 if thin && i > 0 {
-                    let area = me.fractional[i - 1].intersection(&me.roof[i - 1]);
-                    k.push(Fake { area, distance: far, fractional: true });
+                    let below = me.roof[i - 1].union(&me.roof_tips[i - 1]);
+                    let part = me.fractional[i - 1].intersection(&below);
+                    l.fractional_roof = l.fractional_roof.union(&part);
+                    l.roof.push_all(&part);
                 }
-                return;
-            }
-            let all = me.roof[i].union(&me.roof_tips[i]);
-            if c.support_wall_thickness >= EPS && c.support_roof_wall_count == 0 {
-                for part in all.parts(false) {
-                    let lines = me.pattern.lines(&part, true, i as C, me.roof_distance, me.cross.as_ref(), false, false);
-                    if lines.is_empty() { &mut *x } else { &mut l.roof }.push_all(&part);
-                }
-                *x = x.merged();
-                l.roof = l.roof.merged();
-                return;
-            }
-            if thin && i > 0 {
-                let below = me.roof[i - 1].union(&me.roof_tips[i - 1]);
-                let part = me.fractional[i - 1].intersection(&below);
-                l.fractional_roof = l.fractional_roof.union(&part);
-                l.roof.push_all(&part);
-            }
-            l.roof = l.roof.union(&all);
-        });
+                l.roof = l.roof.union(&all);
+            },
+        );
         // `removeUselessAddedPoints`
         let roof = |i: usize| if self.fake { self.roof[i].clone() } else { layers[i].roof.union(&extra[i]) };
         tips.par_iter_mut().enumerate().filter(|t| t.0 + 1 < n && !t.1.is_empty()).for_each(|(i, t)| {
@@ -786,4 +826,3 @@ fn next_at(from: Pt, far: C, p: &[Pt], start: usize) -> Option<(Pt, usize)> {
     }
     None
 }
-

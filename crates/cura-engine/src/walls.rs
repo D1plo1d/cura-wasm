@@ -191,14 +191,22 @@ fn join_pieces(lines: Vec<Line>, max: C) -> Vec<Line> {
     let (mut open, mut closed) = (vec![], vec![]);
     let ends = |l: &Line| (l.j[0].p, l.j[l.j.len() - 1].p);
     let about = |i: usize| (lines[i].odd, lines[i].odd);
-    stitch(&lines, max, 10, ends, |j| j.p, about, |i, j, close| {
-        let l = Line { inset: lines[i].inset, odd: lines[i].odd, closed: close, j };
-        if close {
-            closed.push(l);
-        } else {
-            open.push(l);
-        }
-    });
+    stitch(
+        &lines,
+        max,
+        10,
+        ends,
+        |j| j.p,
+        about,
+        |i, j, close| {
+            let l = Line { inset: lines[i].inset, odd: lines[i].odd, closed: close, j };
+            if close {
+                closed.push(l);
+            } else {
+                open.push(l);
+            }
+        },
+    );
     open.append(&mut closed);
     open
 }

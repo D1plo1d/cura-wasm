@@ -61,9 +61,6 @@ impl SupportLayer {
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty() && self.roof.is_empty() && self.bottom.is_empty()
     }
-    pub fn infill(&self) -> Shape {
-        Shape(self.parts.iter().flat_map(|p| p.outline.0.iter().cloned()).collect())
-    }
     /// All of it, with its foot if `base` is set
     pub fn outlines(&self, base: bool) -> Shape {
         let mut s = Shape::new();
@@ -308,7 +305,7 @@ impl Job<'_> {
                     }
                 }
                 let wall = ((least as f64).sqrt() / dz).abs().atan();
-                let ratio = (wall / angle).min(1.0).max(0.0);
+                let ratio = (wall / angle).clamp(0.0, 1.0);
                 s.0 += 1;
                 s.1 += lerp(far, natural, ratio);
             }
@@ -438,7 +435,7 @@ impl Job<'_> {
             a.remove_small(c.minimum_support_area, false);
         });
         if c.support_type == "buildplate" {
-            self.from_bed(&mut areas, &cone);
+            self.above_bed(&mut areas, &cone);
         }
         if gap > 1 {
             let last = n.min(n - (gap - 1));
@@ -453,24 +450,24 @@ impl Job<'_> {
         areas
     }
 
-    fn from_bed(&self, areas: &mut [Shape], cone: &Cone) {
-        let mut from_bed = if self.belt.is_some() { Shape::new() } else { areas[0].clone() };
+    fn above_bed(&self, areas: &mut [Shape], cone: &Cone) {
+        let mut above_bed = if self.belt.is_some() { Shape::new() } else { areas[0].clone() };
         for (i, a) in areas.iter_mut().enumerate() {
             if let Some(f) = self.floor(i) {
                 let w = self.cfg.support_line_width;
                 let touching = a.intersection(&f.offset(w));
                 if !touching.is_empty() {
-                    from_bed = from_bed.union(&touching.offset(w));
+                    above_bed = above_bed.union(&touching.offset(w));
                 }
                 // A tilted column slides along the belt with the layers.
-                from_bed = from_bed.offset(self.belt.unwrap().strip(self.cfg.layer_height) + 10).intersection(a);
+                above_bed = above_bed.offset(self.belt.unwrap().strip(self.cfg.layer_height) + 10).intersection(a);
             } else if i > 0 {
                 if cone.on {
-                    from_bed = from_bed.offset_with(cone.offset.abs() + 10, Join::Miter(10.0));
+                    above_bed = above_bed.offset_with(cone.offset.abs() + 10, Join::Miter(10.0));
                 }
-                from_bed = a.intersection(&from_bed);
+                above_bed = a.intersection(&above_bed);
             }
-            *a = from_bed.clone();
+            *a = above_bed.clone();
         }
     }
 
@@ -682,14 +679,7 @@ fn struts(here: &mut Shape, c: &Cfg) {
 }
 
 /// `handleTowers`: adds the towers of a layer, each a little wider than on the layer above until it has its full width.
-fn grow_towers(
-    c: &Cfg,
-    keep_off: &Shape,
-    here: &mut Shape,
-    roofs: &mut Vec<Shape>,
-    tips: &mut [Vec<Shape>],
-    i: usize,
-) {
+fn grow_towers(c: &Cfg, keep_off: &Shape, here: &mut Shape, roofs: &mut Vec<Shape>, tips: &mut [Vec<Shape>], i: usize) {
     let n = tips.len();
     let top = i + 1;
     if top + 1 >= n {
@@ -781,7 +771,8 @@ pub fn rings(s: &Shape, width: C, line: C) -> (Vec<Shape>, C) {
 pub fn base(layers: &mut [SupportLayer], all: &[Shape], c: &Cfg) {
     let lh = c.layer_height;
     let inside = c.support_brim_enable && c.support_base_inside_width > 0 && c.support_inside_base_height >= lh;
-    let outside = c.support_outer_brim_enable && c.support_base_outside_width > 0 && c.support_outside_base_height >= lh;
+    let outside =
+        c.support_outer_brim_enable && c.support_base_outside_width > 0 && c.support_outside_base_height >= lh;
     let most_in = if inside { c.support_inside_base_height / lh } else { 0 };
     let most_out = if outside { c.support_outside_base_height / lh } else { 0 };
     let last = (most_in.max(most_out) as usize).min(layers.len());

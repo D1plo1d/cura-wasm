@@ -382,8 +382,9 @@ fn exclude(l: &mut SupportLayer, off: &Shape) {
 fn support_brim(all: &[Shape], supports: &mut [SupportLayer], c: &Cfg, out: &mut Adhesion) {
     let w = (c.skirt_brim_line_width as f64 * c.initial_layer_line_width_factor) as C;
     let count = if c.support_brim_enable { c.support_brim_line_count.max(0) } else { 0 };
-    let foot =
-        c.support_outer_brim_enable && c.support_base_outside_width > 0 && c.support_outside_base_height >= c.layer_height;
+    let foot = c.support_outer_brim_enable
+        && c.support_base_outside_width > 0
+        && c.support_outside_base_height >= c.layer_height;
     let outer = if c.adhesion_type != "brim" && foot && w > 0 { c.support_base_outside_width / w } else { 0 };
     if (count == 0 && outer == 0) || supports.iter().all(SupportLayer::is_empty) {
         return;
@@ -443,4 +444,3 @@ fn raft(all: &[Shape], supports: &[SupportLayer], c: &Cfg, shield: &Shape) -> [S
         }
     })
 }
-

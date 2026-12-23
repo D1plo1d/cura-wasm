@@ -721,11 +721,7 @@ impl Clipper {
             }
             self.fix_hole(i as Id);
             self.rec[i].node = t.nodes.len() as Id;
-            t.nodes.push(Node {
-                contour: self.contour(p!(self, r.pts).prev, n),
-                children: vec![],
-                open: r.open,
-            });
+            t.nodes.push(Node { contour: self.contour(p!(self, r.pts).prev, n), children: vec![], open: r.open });
         }
         for r in &self.rec {
             if r.node == NIL {
@@ -1063,11 +1059,7 @@ impl Clipper {
             if e!(self, l).next_ael != r {
                 let rb = e!(self, r);
                 let o = e!(self, rb.prev_ael);
-                if rb.out >= 0
-                    && o.out >= 0
-                    && slopes4(o.curr, o.top, rb.curr, rb.top)
-                    && rb.delta != 0
-                    && o.delta != 0
+                if rb.out >= 0 && o.out >= 0 && slopes4(o.curr, o.top, rb.curr, rb.top) && rb.delta != 0 && o.delta != 0
                 {
                     let op2 = self.add_pt(rb.prev_ael, rb.bot);
                     self.joins.push(Joint { a: op1, b: op2, off: rb.top });
@@ -1313,8 +1305,7 @@ impl Clipper {
         e!(self, a).cnt2 = x.cnt2;
         e!(self, b).cnt = y.cnt;
         e!(self, b).cnt2 = y.cnt2;
-        let fills =
-            |k: Kind| if k == Kind::Subject { (self.subject, self.clip) } else { (self.clip, self.subject) };
+        let fills = |k: Kind| if k == Kind::Subject { (self.subject, self.clip) } else { (self.clip, self.subject) };
         let count = |f: Fill, n: i32| match f {
             Fill::Positive => n,
             Fill::Negative => -n,
@@ -1350,7 +1341,8 @@ impl Clipper {
                     Op::Intersection => wa2 > 0 && wb2 > 0,
                     Op::Union => wa2 <= 0 && wb2 <= 0,
                     Op::Difference => {
-                        (x.kind == Kind::Clip && wa2 > 0 && wb2 > 0) || (x.kind == Kind::Subject && wa2 <= 0 && wb2 <= 0)
+                        (x.kind == Kind::Clip && wa2 > 0 && wb2 > 0)
+                            || (x.kind == Kind::Subject && wa2 <= 0 && wb2 <= 0)
                     }
                     Op::Xor => true,
                 };
@@ -1444,10 +1436,8 @@ impl Clipper {
         let mut i = start;
         loop {
             let d = &mut p!(self, i);
-            let n = d.next;
-            d.next = d.prev;
-            d.prev = n;
-            i = n;
+            std::mem::swap(&mut d.next, &mut d.prev);
+            i = d.prev;
             if i == start {
                 return;
             }
@@ -2753,10 +2743,7 @@ impl Corners<'_> {
                     let r = 1.0 + (b.0 * a.0 + b.1 * a.1);
                     if r >= self.limit {
                         let q = self.delta / r;
-                        self.out.push(pt(
-                            round(at.x as f64 + (a.0 + b.0) * q),
-                            round(at.y as f64 + (a.1 + b.1) * q),
-                        ));
+                        self.out.push(pt(round(at.x as f64 + (a.0 + b.0) * q), round(at.y as f64 + (a.1 + b.1) * q)));
                     } else {
                         self.square(j, *k);
                     }

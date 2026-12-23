@@ -216,9 +216,8 @@ fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) 
             return NONE;
         }
         let i = segment_of[face as usize];
-        if i == NONE || !shorter(sub(seg.b, segs[i as usize].a), 10) {
-            NONE
-        } else if i as usize != start && used[i as usize] {
+        let taken = |i: usize| i != start && used[i];
+        if i == NONE || !shorter(sub(seg.b, segs[i as usize].a), 10) || taken(i as usize) {
             NONE
         } else {
             i
@@ -546,6 +545,7 @@ mod tests {
         let s = Settings {
             first: 300,
             step: 200,
+            at: None,
             tolerance: Tolerance::Middle,
             simplify: Simplify { resolution: 250, deviation: 25, area_deviation: 0 },
             min_length: 1000,
@@ -559,7 +559,8 @@ mod tests {
         };
         assert_eq!(layer_count(10_000, 300, 200, Tolerance::Middle), 50);
         let l = slice(&m, 51, 0, &s).0;
-        assert!(l[..50].iter().all(|s| s.area() == 1e8) && l[50].is_empty());
+        // The last cut only touches the top
+        assert!(l[..49].iter().all(|s| s.area() == 1e8) && l[49].is_empty());
         // One side missing
         let m = Mesh::new(t[..30].iter().copied());
         assert_eq!(slice(&m, 20, 0, &s).0[19].area(), 1e8);
