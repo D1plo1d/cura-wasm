@@ -405,7 +405,11 @@ impl<'a> Scene<'a> {
         if skirt.is_empty() || number != 0 && (number >= c.skirt_height || c.adhesion_type != "skirt") {
             return;
         }
-        let start = l.at();
+        let start = match pt(c.extruder_prime_pos_x, c.extruder_prime_pos_y) {
+            _ if !c.prime_blob_enable => l.at(),
+            p if c.extruder_prime_pos_abs => p,
+            p => add(l.at(), sub(p, Pt::default())),
+        };
         let rounds = if number == 0 { &skirt[..] } else { &skirt[..1] };
         let mut lines: Vec<(usize, &Loose)> = vec![];
         for (k, round) in rounds.iter().enumerate() {

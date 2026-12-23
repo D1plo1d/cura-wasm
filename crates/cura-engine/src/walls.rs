@@ -37,8 +37,11 @@ pub struct WallSettings {
 
 /// `AngleRadians`, which loses the last few bits when it wraps an angle into a circle.
 pub fn radians(degrees: f64) -> f64 {
+    wrap(degrees * std::f64::consts::PI / 180.0)
+}
+pub fn wrap(angle: f64) -> f64 {
     use std::f64::consts::TAU;
-    ((degrees * std::f64::consts::PI / 180.0) % TAU + TAU) % TAU
+    (angle % TAU + TAU) % TAU
 }
 
 /// Never less than a hundredth, nor more than 99 of them

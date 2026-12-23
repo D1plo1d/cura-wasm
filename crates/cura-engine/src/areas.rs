@@ -453,6 +453,18 @@ pub fn border(cfg: &Cfg) -> Shape {
             *p = pt(cfg.machine_width / 2 + p.x as C, cfg.machine_depth / 2 - p.y as C);
         }
     }
+    let offset = V { x: cfg.machine_nozzle_offset_x, y: cfg.machine_nozzle_offset_y };
+    let blob = pt(cfg.extruder_prime_pos_x, cfg.extruder_prime_pos_y);
+    if cfg.prime_blob_enable && cfg.extruder_prime_pos_abs && blob != Pt::default() {
+        let middle = add(blob, -offset);
+        let wrap = crate::walls::wrap;
+        let step = wrap(std::f64::consts::TAU / 64.0);
+        let round = |i| {
+            let a = wrap(i as f64 * step);
+            pt(middle.x as C + near(6500.0 * a.cos()), middle.y as C + near(6500.0 * a.sin()))
+        };
+        off = off.union(&Shape(vec![(0..64).map(round).collect()]));
+    }
     off.translate(V { x: cfg.machine_nozzle_offset_x, y: cfg.machine_nozzle_offset_y });
     bed(cfg).difference(&off.process_fill(Fill::NonZero))
 }

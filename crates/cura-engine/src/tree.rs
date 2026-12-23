@@ -24,10 +24,9 @@ const CORES: usize = 8;
 pub fn base_circle() -> &'static [V] {
     static CIRCLE: OnceLock<Vec<V>> = OnceLock::new();
     CIRCLE.get_or_init(|| {
-        use std::f64::consts::TAU;
         (0..12)
             .map(|i| {
-                let a = (i as f64 / 12.0 * TAU % TAU + TAU) % TAU;
+                let a = crate::walls::wrap(i as f64 / 12.0 * std::f64::consts::TAU);
                 V { x: (a.cos() * 50.0) as C, y: (a.sin() * 50.0) as C }
             })
             .collect()

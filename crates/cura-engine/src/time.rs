@@ -58,9 +58,9 @@ impl Clock {
                 or(c.machine_max_acceleration_z, 100.0),
                 or(c.machine_max_acceleration_e, 10000.0),
             ],
-            jerk_xy: or(c.machine_max_jerk_xy, 20.0),
-            jerk_z: or(c.machine_max_jerk_z, 0.4),
-            jerk_e: or(c.machine_max_jerk_e, 5.0),
+            jerk_xy: c.machine_max_jerk_xy,
+            jerk_z: c.machine_max_jerk_z,
+            jerk_e: c.machine_max_jerk_e,
             min_speed: c.machine_minimum_feedrate,
             accel: or(c.machine_acceleration, 3000.0),
             at: [0.0; 4],
@@ -73,6 +73,10 @@ impl Clock {
     }
     pub fn set_accel(&mut self, a: f64) {
         self.accel = a;
+    }
+    /// `addTime`
+    pub fn wait(&mut self, seconds: f64) {
+        self.extra += seconds;
     }
     pub fn set_jerk(&mut self, j: f64) {
         self.jerk_xy = j;

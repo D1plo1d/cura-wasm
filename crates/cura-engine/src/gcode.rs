@@ -1086,7 +1086,8 @@ impl<'a> Writer<'a> {
                 }
             }
             if c.jerk_enabled {
-                if c.jerk_travel_enabled || !travels {
+                // Without a jerk of their own for travels, lines get that of the next one, as in the original.
+                if c.jerk_travel_enabled {
                     self.jerk(t.config.jerk);
                 } else if let Some(j) = next().or(p.next_how) {
                     self.jerk(j.1);
@@ -1472,22 +1473,36 @@ impl<'a> Writer<'a> {
             self.code(&code.start);
         }
         self.text("M82 ;absolute extrusion mode");
+        if c.machine_extruders_share_nozzle {
+            self.pulled = c.machine_extruders_shared_nozzle_initial_retraction;
+        }
         if c.machine_heated_build_volume {
             self.heat_volume(c.build_volume_temperature);
         }
-        self.code(&code.extruder_prestart);
+        self.absolute_code(&code.extruder_prestart);
+        self.clock.wait(c.machine_extruder_start_code_duration);
         self.reset_e();
-        self.code(&code.extruder_start);
+        self.absolute_code(&code.extruder_start);
         self.set_height(self.height + 1);
         if self.flavor == Flavor::Bfb {
             let steps = crate::mesh::micron(c.retraction_amount) * 2560 / 1000;
             self.text(&format!(";enable auto-retraction\nM227 S{steps} P{steps}"));
         } else if matches!(self.flavor, Flavor::Griffin | Flavor::Cheetah) {
             self.warm_up();
-            self.text("G280 S1");
-            self.put("G0 Z");
-            microns(&mut self.out.gcode, self.height);
-            self.text("");
+            // `writePrimeTrain`
+            if !c.prime_blob_enable {
+                self.text("G280 S1");
+                self.put("G0 Z");
+                microns(&mut self.out.gcode, self.height);
+                self.text("");
+            } else if !c.machine_extruders_share_nozzle {
+                let mut p = pt(c.extruder_prime_pos_x, c.extruder_prime_pos_y);
+                if !c.extruder_prime_pos_abs {
+                    p = add(p, sub(self.at.p, Pt { x: 0, y: 0 }));
+                }
+                self.travel(p, c.extruder_prime_pos_z, c.speed_travel, None);
+                self.text("G280");
+            }
             self.retract(false, None);
         }
         if self.relative {
@@ -1506,9 +1521,22 @@ impl<'a> Writer<'a> {
         }
         self.text(&format!(";LAYER_COUNT:{layers}"));
         self.out.layers = layers;
-        if self.belt.is_none() {
+        if self.belt.is_none() && !c.prime_blob_enable {
             let to = pt(c.machine_extruder_start_pos_x, c.machine_extruder_start_pos_y);
             self.travel(to, self.height, c.speed_travel, None);
+        }
+    }
+    /// `writeCodeWithAbsoluteExtrusion`
+    fn absolute_code(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        if self.relative {
+            self.text("M82 ;absolute extrusion mode");
+        }
+        self.code(s);
+        if self.relative {
+            self.text("M83 ;relative extrusion mode");
         }
     }
     fn code(&mut self, s: &str) {

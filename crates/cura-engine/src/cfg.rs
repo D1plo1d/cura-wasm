@@ -148,7 +148,7 @@ settings! {
         wall_0_speed_split_distance cool_min_layer_time_overhang_min_segment_length bridge_wall_max_deviation
         raft_interface_z_offset raft_surface_z_offset raft_base_infill_overlap_mm raft_interface_infill_overlap_mm
         raft_surface_infill_overlap_mm machine_height sub_div_rad_add machine_extruder_start_pos_x
-        machine_extruder_start_pos_y
+        machine_extruder_start_pos_y extruder_prime_pos_x extruder_prime_pos_y extruder_prime_pos_z
         draft_shield_dist draft_shield_height brim_inside_margin
         raft_base_smoothing raft_interface_smoothing raft_surface_smoothing
         support_bottom_stair_step_width support_conical_min_width support_wall_thickness
@@ -201,6 +201,7 @@ settings! {
         acceleration_flooring acceleration_wall_0_roofing acceleration_wall_x_roofing acceleration_wall_0_flooring
         acceleration_wall_x_flooring jerk_flooring jerk_wall_0_roofing jerk_wall_x_roofing jerk_wall_0_flooring
         jerk_wall_x_flooring raft_base_acceleration raft_interface_acceleration raft_surface_acceleration
+        machine_extruders_shared_nozzle_initial_retraction machine_extruder_start_code_duration
         max_flow_acceleration layer_0_max_flow_acceleration gradual_flow_discretisation_step_size
         reset_flow_duration raft_base_jerk raft_interface_jerk raft_surface_jerk flow_rate_max_extrusion_offset
         support_bottom_stair_step_min_slope support_conical_angle
@@ -262,6 +263,7 @@ settings! {
         support_wall_thickness_layer_smooth support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        prime_blob_enable extruder_prime_pos_abs machine_extruders_share_nozzle
         coasting_enable gradual_flow_enabled machine_use_extruder_offset_to_offset_coords
         connect_infill_polygons connect_skin_polygons
         mold_enabled conical_overhang_enabled adaptive_layer_height_enabled
