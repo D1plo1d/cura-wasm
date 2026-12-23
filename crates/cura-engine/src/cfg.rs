@@ -1,6 +1,6 @@
 //! The settings the engine reads, looked up once and kept as numbers.
 
-use crate::geo::{Simplify, C};
+use crate::geo::{pt, Poly, Simplify, C};
 use crate::walls::{radians, threshold, WallSettings};
 use serde_json::{Map, Value as Json};
 
@@ -19,6 +19,8 @@ macro_rules! settings {
             pub wall_split_middle: f64,
             pub wall_add_middle: f64,
             pub wall_small_area: f64,
+            /// Where on the bed the nozzle must not go, from its middle and with y towards the front
+            pub disallowed: Vec<Poly>,
             /// Whether the topmost and the lowest skin are printed in another way than the rest
             pub roofing_differs: bool,
             pub flooring_differs: bool,
@@ -51,6 +53,7 @@ macro_rules! settings {
                         let (o, w) = (number(m, "min_odd_wall_line_width"), number(m, "wall_line_width_x"));
                         threshold(|p| p * o / w)
                     },
+                    disallowed: areas(m, "machine_disallowed_areas"),
                     roofing_differs: differs(m, "roofing"),
                     flooring_differs: differs(m, "flooring"),
                     wall_small_area: (number(m, "wall_line_width_0") / 2.0).powi(2),
@@ -58,6 +61,25 @@ macro_rules! settings {
             }
         }
     };
+}
+
+/// Outlines given in millimetres
+fn areas(m: &Map<String, Json>, k: &str) -> Vec<Poly> {
+    let own;
+    let v = match m.get(k) {
+        Some(Json::String(s)) => {
+            own = serde_json::from_str(s).unwrap_or(Json::Null);
+            &own
+        }
+        Some(v) => v,
+        None => return vec![],
+    };
+    let at = |p: &Json| {
+        let um = |i| p.get(i).and_then(Json::as_f64).map(crate::mesh::micron);
+        Some(pt(um(0)?, um(1)?))
+    };
+    let one = |p: &Json| p.as_array().into_iter().flatten().filter_map(at).collect();
+    v.as_array().into_iter().flatten().map(one).collect()
 }
 
 /// `roofFloorSettingsEqual`, the other way round
@@ -118,6 +140,11 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
+        support_bottom_stair_step_width support_conical_min_width support_wall_thickness
+        gradual_support_infill_step_height support_infill_sparse_thickness
+        support_base_outside_width support_outside_base_height support_base_inside_width support_inside_base_height
+        brim_width raft_base_margin raft_interface_margin raft_surface_margin
+        machine_nozzle_offset_x machine_nozzle_offset_y
         support_tower_diameter support_tower_maximum_supported_diameter
         support_tree_tip_diameter support_tree_branch_diameter support_tree_max_diameter support_tree_bp_diameter
         support_tree_branch_reach_limit
@@ -149,6 +176,8 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        support_bottom_stair_step_min_slope support_conical_angle
+        support_outside_base_curve_magnitude support_inside_base_curve_magnitude
         infill_support_angle
         support_tower_roof_angle
         support_tree_angle support_tree_angle_slow support_tree_branch_diameter_angle support_tree_top_rate
@@ -188,6 +217,7 @@ settings! {
         material_shrinkage_percentage_xy material_shrinkage_percentage_z speed_equalize_flow_width_factor
     }
     int {
+        gradual_support_infill_steps
         wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count flooring_layer_count
         skin_outline_count infill_wall_line_count gradual_infill_steps
         wall_distribution_count speed_slowdown_layers retraction_count_max cool_fan_full_layer
@@ -195,6 +225,7 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        support_conical_enabled support_outer_brim_enable
         infill_support_enabled
         support_use_towers
         support_tree_limit_branch_reach

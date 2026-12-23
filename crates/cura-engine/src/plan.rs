@@ -3,6 +3,7 @@
 //! planned in parallel.
 
 use crate::arachne::Line;
+use crate::support::SupportLayer;
 use crate::areas::*;
 use crate::cfg::Cfg;
 use crate::geo::*;
@@ -580,7 +581,7 @@ impl<'a> Planner<'a> {
             let mut o = self.j.outlines.get(self.i).cloned().unwrap_or_default();
             if c.travel_avoid_supports {
                 if let Some(s) = self.j.support.get(self.i) {
-                    o.push_all(&s.outlines());
+                    o.push_all(&s.outlines(false));
                 }
             }
             Region::new(o.offset(c.travel_avoid_distance.max(100)))
@@ -1043,7 +1044,7 @@ impl<'a> Planner<'a> {
             if c.support_enable {
                 let gap = (c.support_top_distance / c.layer_height.max(1)) as usize + 1;
                 if let Some(l) = self.i.checked_sub(gap).and_then(|i| self.j.support.get(i)) {
-                    s = s.union(&l.outlines());
+                    s = s.union(&l.outlines(false));
                 }
             }
         }
@@ -1230,7 +1231,7 @@ impl<'a> Planner<'a> {
             // More air where the skin lies on support, to come off easily
             let gap = (c.support_top_distance / c.layer_height.max(1)) as usize + 1;
             if let Some(s) = self.i.checked_sub(gap).and_then(|i| self.j.support.get(i)) {
-                if !s.is_empty() && !area.intersection(&s.outlines()).is_empty() {
+                if !s.is_empty() && !area.intersection(&s.outlines(false)).is_empty() {
                     fan = (c.support_supported_skin_fan_speed * 100.0) as f32;
                 }
             }
@@ -1319,7 +1320,7 @@ impl<'a> Planner<'a> {
         if c.support_enable {
             let gap = (c.support_top_distance / c.layer_height.max(1)) as usize + down;
             if let Some(s) = self.i.checked_sub(gap).and_then(|i| self.j.support.get(i)) {
-                held = held.union(&s.outlines());
+                held = held.union(&s.outlines(false));
             }
         }
         let area = skin.area();
@@ -1408,16 +1409,17 @@ impl<'a> Planner<'a> {
         self.inside = false;
         let first = self.i == 0 && self.belt_line.is_none();
         let ws = c.walls(first);
-        let mut infill = std::borrow::Cow::Borrowed(&s.infill);
+        let infill_all = s.infill();
+        let mut infill = std::borrow::Cow::Borrowed(&infill_all);
         if first && !self.j.on_raft && c.support_brim_enable && c.support_brim_line_count > 0 {
             // A few lines along the edge, inside it, that hold the supports to the bed
             let w = self.p.styles[S::Skirt as usize].width;
             for k in 0..c.support_brim_line_count {
-                let mut ring = s.infill.offset(-w / 2 - w * k);
+                let mut ring = infill_all.offset(-w / 2 - w * k);
                 ring.0.retain(|p| !(-c.support_brim_minimum_hole_area * 1e6..0.0).contains(&area(p)));
                 self.loops(&ring.0, S::Skirt, -1.0);
             }
-            infill = std::borrow::Cow::Owned(s.infill.offset(-w * c.support_brim_line_count));
+            infill = std::borrow::Cow::Owned(infill_all.offset(-w * c.support_brim_line_count));
         }
         let pick = |a: &[f64], i: usize, or: &[f64]| {
             if a.is_empty() {
@@ -1502,7 +1504,7 @@ impl<'a> Planner<'a> {
         let w = self.p.styles[S::Skirt as usize].width;
         let mut o = self.j.outlines.get(self.i).cloned().unwrap_or_default();
         if let Some(s) = self.j.support.get(self.i) {
-            o = o.union(&s.outlines());
+            o = o.union(&s.outlines(false));
         }
         if o.is_empty() || w <= 0 {
             return;
@@ -1849,7 +1851,7 @@ pub fn raft(j: &Job) -> Vec<Planned> {
     let c = j.cfg;
     let mut o = j.outlines.first().cloned().unwrap_or_default();
     if let Some(s) = j.support.first() {
-        o = o.union(&s.outlines());
+        o = o.union(&s.outlines(false));
     }
     let mut area = o.offset_with(c.raft_margin, Join::Round);
     if c.raft_smoothing > 0 {

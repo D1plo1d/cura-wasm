@@ -14,6 +14,7 @@ pub mod plan;
 pub mod route;
 pub mod slicer;
 pub mod stl;
+mod support;
 pub mod time;
 mod tree;
 pub mod wagyu;
@@ -219,13 +220,11 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
             for m in &layers[1..] {
                 s.push_all(&m[i].outlines());
             }
-            if layers.len() > 1 {
-                s = s.merged();
-            }
             s
         })
         .collect();
-    let support = areas::support(&all, &heights, &c, belt);
+    let mut support = support::support(&layers, &all, &heights, &c, belt);
+    support::finish(&mut support, &all, &c, belt);
     layers.iter_mut().for_each(|l| areas::infills(l, &c));
     lap(&mut timer, "support");
     if !progress(0.65, "Paths") {

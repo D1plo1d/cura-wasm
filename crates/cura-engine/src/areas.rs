@@ -1,9 +1,9 @@
-//! What goes where on each layer: walls, skin, sparse fill and supports.
-//! CuraEngine's `FffPolygonGenerator`, `WallsComputation`, `SkinInfillAreaComputation` and
-//! `AreaSupport`.
+//! What goes where on each layer: walls, skin and sparse fill.
+//! CuraEngine's `FffPolygonGenerator`, `WallsComputation` and `SkinInfillAreaComputation`.
 
 use crate::arachne::{Junction, Line};
 use crate::cfg::Cfg;
+use crate::clipper::Fill;
 use crate::geo::*;
 use crate::walls;
 use rayon::prelude::*;
@@ -57,25 +57,6 @@ pub struct Layer {
 impl Layer {
     pub fn outlines(&self) -> Shape {
         Shape(self.parts.iter().flat_map(|p| p.outline.0.iter().cloned()).collect())
-    }
-}
-
-#[derive(Default, Clone)]
-pub struct SupportLayer {
-    pub infill: Shape,
-    pub roof: Shape,
-    pub bottom: Shape,
-}
-
-impl SupportLayer {
-    pub fn is_empty(&self) -> bool {
-        self.infill.is_empty() && self.roof.is_empty() && self.bottom.is_empty()
-    }
-    pub fn outlines(&self) -> Shape {
-        let mut s = self.infill.clone();
-        s.push_all(&self.roof);
-        s.push_all(&self.bottom);
-        s
     }
 }
 
@@ -443,6 +424,18 @@ pub fn bed(cfg: &Cfg) -> Shape {
     Shape(vec![p])
 }
 
+/// `getMachineBorder`: the bed without the places where the nozzle must not go
+pub fn border(cfg: &Cfg) -> Shape {
+    let mut off = Shape(cfg.disallowed.clone()).merged();
+    if !cfg.machine_center_is_zero {
+        for p in off.0.iter_mut().flatten() {
+            *p = pt(cfg.machine_width / 2 + p.x as C, cfg.machine_depth / 2 - p.y as C);
+        }
+    }
+    off.translate(V { x: cfg.machine_nozzle_offset_x, y: cfg.machine_nozzle_offset_y });
+    bed(cfg).difference(&off.process_fill(Fill::NonZero))
+}
+
 /// Splits what is inside the walls into skin and sparse fill, on every layer.
 pub fn skins(layers: &mut [Layer], cfg: &Cfg) {
     let bed = bed(cfg);
@@ -648,323 +641,4 @@ fn combine(layers: &mut [Layer], cfg: &Cfg) {
         }
         i += amount;
     }
-}
-
-/// The part of a support that touches the model, and a line's width around it
-fn interface(support: &Shape, solid: &Shape, width: C, offset: C, min_area: f64) -> Shape {
-    let mut s = support.offset(width / 2).intersection(solid).offset(width).intersection(support);
-    if offset != 0 && !s.is_empty() {
-        s = s.offset(offset);
-        if offset > 0 {
-            s = s.intersection(support);
-        }
-    }
-    if min_area > 0.0 {
-        s.remove_small(min_area, false);
-    }
-    s
-}
-
-/// For each layer the small parts with nothing at all below them
-fn hanging_tips(outlines: &[Shape], tiny: f64, floor: &(dyn Fn(usize) -> Option<Shape> + Sync)) -> Vec<Vec<Shape>> {
-    let mut all: Vec<Vec<Shape>> = (1..outlines.len())
-        .into_par_iter()
-        .map(|i| {
-            let mut parts = outlines[i].parts(true);
-            parts.retain(|p| area(&p.0[0]) < tiny && p.intersection(&outlines[i - 1]).is_empty());
-            if let Some(f) = floor(i).filter(|_| !parts.is_empty()) {
-                parts.retain(|p| p.intersection(&f).is_empty());
-            }
-            parts
-        })
-        .collect();
-    all.insert(0, vec![]);
-    all
-}
-
-/// Puts a square post in the middle of supports that are only a thin wall.
-fn strut(here: &mut Shape, cfg: &Cfg) {
-    let (most, r) = (cfg.support_tower_maximum_supported_diameter, cfg.support_tower_diameter / 2);
-    let mut posts = vec![];
-    for p in here.iter().filter(|p| p.len() < 6) {
-        let sides = (0..p.len()).map(|k| (p[k], p[(k + 1) % p.len()]));
-        let Some((a, b)) = sides.max_by_key(|&(a, b)| dist2(a, b)) else { continue };
-        if dist2(a, b) >= most * most && area(p).abs() / (dist(a, b) as f64) < most as f64 {
-            let m = add(a, sub(b, a).mul(1, 2));
-            posts.push([(-r, -r), (r, -r), (r, r), (-r, r)].iter().map(|&(x, y)| add(m, V { x, y })).collect());
-        }
-    }
-    if !posts.is_empty() {
-        *here = here.union(&Shape(posts).merged());
-    }
-}
-
-/// Adds the towers of a layer, each a little wider than on the layer above until it has its full width.
-fn grow_towers(towers: &mut Vec<Shape>, here: &mut Shape, keep_off: &Shape, cfg: &Cfg) {
-    let full = (cfg.support_tower_diameter as f64).powi(2);
-    let slope = cfg.support_tower_roof_angle.min(89.0).to_radians().tan();
-    let wider = if slope <= 0.0 { cfg.support_tower_diameter / 2 } else { (cfg.layer_height as f64 / slope) as C };
-    let step = (cfg.support_line_width / 2).max(wider).max(10);
-    let mut all = vec![];
-    towers.retain_mut(|t| {
-        all.extend(t.0.iter().cloned());
-        if t.area() >= full {
-            return false;
-        }
-        // Around the model, not through it
-        let near = t.bounds().grow(step * 3);
-        let model = keep_off.intersection(&Shape(vec![near.poly()]));
-        let grown = t.offset_with(step, Join::Round);
-        *t = grown.difference(&model.difference(&grown).offset_with(step, Join::Round));
-        if t.area() >= full {
-            all.extend(t.0.iter().cloned());
-            return false;
-        }
-        !t.is_empty()
-    });
-    if !all.is_empty() {
-        *here = here.union(&Shape(all).merged());
-    }
-}
-
-/// Columns under whatever would hang in the air.
-pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -> Vec<SupportLayer> {
-    let n = outlines.len();
-    let mut out = vec![SupportLayer::default(); n];
-    if !cfg.support_enable || cfg.support_type == "none" || n < 2 {
-        return out;
-    }
-    let lh = cfg.layer_height.max(1);
-    let tan = cfg.support_angle.min(89.9).to_radians().tan();
-    let reach = (tan * lh as f64) as C;
-    let smooth = (400.0 / lh as f64).round().max(1.0) as usize;
-    let floor = |i: usize| belt.map(|b| b.floor(h.top(i), REACH));
-
-    // What hangs over the layers below
-    let overhang: Vec<Shape> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            if (i == 0 && belt.is_none()) || outlines[i].is_empty() {
-                return Shape::new();
-            }
-            let mut below = if i > 0 { outlines[i - 1].offset(reach) } else { Shape::new() };
-            for k in 2..=smooth.min(i) {
-                below = below.union(&outlines[i - k].offset(reach * k as C));
-            }
-            if let Some(f) = floor(i) {
-                // The strip nearest to the belt rests on it.
-                below = below.union(&f.offset(belt.unwrap().strip(h.thickness(i)).max(reach) + 20));
-            }
-            let basic = outlines[i].difference(&below);
-            if basic.is_empty() {
-                return basic;
-            }
-            basic.offset(reach * smooth as C + 100).intersection(&outlines[i])
-        })
-        .collect();
-    if overhang.iter().all(Shape::is_empty) {
-        return out;
-    }
-
-    let gap = (cfg.support_top_distance / lh) as usize + 1;
-    if gap + 1 > n {
-        return out;
-    }
-    let half = cfg.min_even_wall_line_width + 10;
-    let z_over_xy = cfg.support_xy_overrides_z == "z_overrides_xy";
-    let keep_off: Vec<Shape> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let o = &outlines[i];
-            if !z_over_xy {
-                return o.offset(cfg.support_xy_distance);
-            }
-            // Next to steep walls the full distance, close under overhangs only the small one.
-            let near = o.offset(cfg.support_xy_distance_overhang);
-            if i == 0 {
-                return o.offset(cfg.support_xy_distance);
-            }
-            let hanging = o.difference(&outlines[i - 1].offset(10)).offset(cfg.support_xy_distance + 10);
-            near.union(&o.offset(cfg.support_xy_distance).difference(&hanging))
-        })
-        .collect();
-
-    if cfg.support_structure == "tree" && belt.is_none() {
-        // Dense layers right under the model, and the branches below those
-        let roof =
-            if cfg.support_roof_enable { (cfg.support_roof_height as f64 / lh as f64).round() as usize } else { 0 };
-        let mut held = vec![Shape::new(); n];
-        for i in gap..n {
-            if overhang[i].is_empty() {
-                continue;
-            }
-            let low = i - gap;
-            for l in &mut out[(low + 1).saturating_sub(roof)..low + 1] {
-                l.roof.push_all(&overhang[i]);
-            }
-            if let Some(h) = low.checked_sub(roof) {
-                held[h].push_all(&overhang[i]);
-            }
-        }
-        held.par_iter_mut().for_each(|h| *h = h.merged());
-        let trunks = crate::tree::grow(outlines, &held, &keep_off, h, cfg);
-        out.par_iter_mut().zip(trunks).enumerate().for_each(|(i, (l, t))| {
-            if !l.roof.is_empty() {
-                l.roof = l.roof.merged().difference(&keep_off[i]).opened(half);
-                l.roof.remove_small(cfg.minimum_roof_area, false);
-            }
-            l.infill = if l.roof.is_empty() { t } else { t.difference(&l.roof) };
-        });
-        return out;
-    }
-
-    // From the top down
-    let bottom_gap = (cfg.support_bottom_distance + lh - 1) / lh;
-    let stairs = (cfg.support_bottom_stair_step_height / lh + 1).max(1) as usize;
-    let towers = cfg.support_use_towers && cfg.support_tower_maximum_supported_diameter > 0;
-    let tiny = (cfg.support_tower_maximum_supported_diameter as f64).powi(2);
-    // Small pieces that begin in the air, such as the tip of something that hangs down
-    let mut tips: Vec<Vec<Shape>> = if towers { hanging_tips(outlines, tiny, &floor) } else { vec![vec![]; n] };
-    let mut growing: Vec<Shape> = vec![];
-    // What each layer adds, whatever is above it
-    let mut starts: Vec<Shape> = (0..n - gap)
-        .into_par_iter()
-        .map(|i| {
-            let mut here = overhang[i + gap].clone();
-            if cfg.support_offset != 0 && !here.is_empty() {
-                // Grow around the model, not through it. As in CuraEngine this takes one step more than the setting says.
-                let step = (cfg.support_line_width / 2).max(50);
-                let mut model = outlines[i].clone();
-                let mut grown = here.clone();
-                for _ in 0..=cfg.support_offset.max(0) / step {
-                    grown = grown.offset(step);
-                    model = model.difference(&grown).offset(step);
-                    grown = grown.difference(&model);
-                }
-                here = here.union(&grown);
-            }
-            if towers {
-                strut(&mut here, cfg);
-            }
-            here
-        })
-        .collect();
-    let mut areas = vec![Shape::new(); n];
-    for i in (0..n - gap).rev() {
-        let mut here = std::mem::take(&mut starts[i]);
-        if towers {
-            if i + 2 < n {
-                let lower = tips[i].iter().map(|t| t.offset(cfg.support_tower_maximum_supported_diameter * 2));
-                let lower = lower.reduce(|a, b| a.union(&b)).unwrap_or_default();
-                growing.extend(tips[i + 1].drain(..).map(|t| t.difference(&lower)).filter(|t| !t.is_empty()));
-                grow_towers(&mut growing, &mut here, &keep_off[i], cfg);
-            }
-        }
-        let fresh = !here.is_empty();
-        let above = &areas[i + 1];
-        if !above.is_empty() || !here.is_empty() {
-            let mut joined = above.union(&here);
-            let d = cfg.support_join_distance;
-            // Gaps close up where something new comes in; what was closed above mostly stays so.
-            if d > 0 && (fresh || i % 5 == 0) {
-                // Growing this far makes every small corner cross many others, so a coarse outline
-                // is used. It only adds; the exact one is joined back in.
-                let (r, rough) = (Join::Round, Simplify { resolution: 1000, deviation: 50, area_deviation: 0 });
-                let grown = joined.offset(-half).simplify(&rough).offset_with(d + half, r).simplify(&rough);
-                joined = grown.offset_with(-d, r).union(&joined);
-            }
-            let mut solid = outlines[i].clone();
-            if i as C >= bottom_gap && (bottom_gap > 0 || stairs > 1) {
-                // Stand on the model with the gap asked for, in steps.
-                let low = i - bottom_gap as usize;
-                let low = if stairs > 1 { low - low % stairs } else { low };
-                solid = solid.union(&outlines[low]);
-            }
-            if towers && i + 6 < n && i >= 6 + bottom_gap as usize {
-                // What has become too thin to stand gets a tower under it.
-                for part in joined.difference(&outlines[i]).parts(true) {
-                    if part.area() < tiny * 40.0 {
-                        let left = part.difference(&keep_off[i]).opened(half);
-                        if !left.is_empty() && left.area() <= tiny {
-                            growing.push(left);
-                        }
-                    }
-                }
-            }
-            here = joined.difference(&solid).simplify(&cfg.simplify_plain());
-        }
-        if let Some(f) = floor(i) {
-            here = here.difference(&f);
-        }
-        areas[i] = here;
-    }
-    areas.par_iter_mut().zip(&keep_off).enumerate().for_each(|(i, (a, k))| {
-        if a.is_empty() {
-            return;
-        }
-        *a = a.difference(k).opened(half);
-        a.remove_small(cfg.minimum_support_area, false);
-        for g in 1..gap {
-            if let Some(o) = outlines.get(i + g) {
-                *a = a.difference(o);
-            }
-        }
-    });
-    if cfg.support_type == "buildplate" {
-        let mut from_bed = if belt.is_some() { Shape::new() } else { areas[0].clone() };
-        for i in 0..n {
-            if let Some(f) = floor(i) {
-                let touching = areas[i].intersection(&f.offset(cfg.support_line_width));
-                if !touching.is_empty() {
-                    from_bed = from_bed.union(&touching.offset(cfg.support_line_width));
-                }
-                // A tilted column slides along the belt with the layers.
-                from_bed = from_bed.offset(belt.unwrap().strip(lh) + 10).intersection(&areas[i]);
-            } else if i > 0 {
-                from_bed = areas[i].intersection(&from_bed);
-            }
-            areas[i] = from_bed.clone();
-        }
-    }
-
-    // Dense layers where the support meets the model
-    let layers_in = |d: C| (d as f64 / lh as f64).round() as usize;
-    let roof = if cfg.support_roof_enable { layers_in(cfg.support_roof_height) } else { 0 };
-    let bottom = if cfg.support_bottom_enable { layers_in(cfg.support_bottom_height) } else { 0 };
-    out.par_iter_mut().enumerate().for_each(|(i, s)| {
-        let a = &areas[i];
-        if a.is_empty() {
-            return;
-        }
-        let gather = |range: std::ops::RangeInclusive<usize>| {
-            let mut m = Shape::new();
-            for o in range.filter_map(|l| outlines.get(l)) {
-                m.push_all(o);
-            }
-            m.merged()
-        };
-        let mut rest = a.clone();
-        let top_gap = ((cfg.support_top_distance + lh - 1) / lh) as usize;
-        if bottom > 0 && i as C >= bottom_gap {
-            let low = i - bottom_gap as usize;
-            let solid = gather(low.saturating_sub(bottom)..=low);
-            s.bottom = interface(
-                &rest,
-                &solid,
-                cfg.support_bottom_line_width,
-                cfg.support_bottom_offset,
-                cfg.minimum_bottom_area,
-            );
-            rest = rest.difference(&s.bottom);
-        }
-        if roof > 0 {
-            let solid = gather(i + top_gap..=i + top_gap + roof);
-            s.roof =
-                interface(&rest, &solid, cfg.support_roof_line_width, cfg.support_roof_offset, cfg.minimum_roof_area);
-            rest = rest.difference(&s.roof);
-        }
-        s.infill = rest;
-        s.infill.remove_small(0.1, false);
-    });
-    out
 }
