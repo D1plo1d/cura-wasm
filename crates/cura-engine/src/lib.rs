@@ -1,5 +1,6 @@
 //! CuraEngine in Rust: models and settings in, G-code out.
 
+mod adhesion;
 pub mod arachne;
 pub mod areas;
 pub mod beading;
@@ -224,8 +225,10 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         })
         .collect();
     let mut support = support::support(&layers, &all, &heights, &c, belt);
-    support::finish(&mut support, &all, &c, belt);
+    support::base(&mut support, &all, &c);
+    let around = if belt.is_none() { adhesion::generate(&layers, &all, &mut support, &c) } else { Default::default() };
     layers.iter_mut().for_each(|l| areas::infills(l, &c));
+    support::finish(&mut support, &c);
     lap(&mut timer, "support");
     if !progress(0.65, "Paths") {
         return stop();

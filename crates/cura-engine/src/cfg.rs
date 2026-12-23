@@ -140,6 +140,8 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
+        draft_shield_dist draft_shield_height brim_inside_margin
+        raft_base_smoothing raft_interface_smoothing raft_surface_smoothing
         support_bottom_stair_step_width support_conical_min_width support_wall_thickness
         gradual_support_infill_step_height support_infill_sparse_thickness
         support_base_outside_width support_outside_base_height support_base_inside_width support_inside_base_height
@@ -225,6 +227,8 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        draft_shield_enabled brim_replaces_support
+        raft_base_remove_inside_corners raft_interface_remove_inside_corners raft_surface_remove_inside_corners
         support_conical_enabled support_outer_brim_enable
         infill_support_enabled
         support_use_towers
@@ -245,6 +249,7 @@ settings! {
         skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
+        draft_shield_height_limitation
         machine_shape
         filament_type filament_colour
         machine_name machine_gcode_flavor machine_start_gcode machine_end_gcode

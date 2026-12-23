@@ -35,6 +35,12 @@ pub fn points(p: &[Pt]) -> String {
     format!("{}{xy}", p.len())
 }
 
+pub fn text_line(stage: &str, layer: usize, p: &[Pt]) {
+    if on() {
+        text(&format!("{stage} {layer} {}\n", points(p)));
+    }
+}
+
 pub fn shape(stage: &str, layer: usize, s: &Shape) {
     if on() {
         let all: String = s.0.iter().map(|p| format!("{stage} {layer} {}\n", points(p))).collect();

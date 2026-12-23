@@ -316,7 +316,7 @@ pub enum Join {
 /// What CuraEngine passes when it says nothing.
 pub const MITER: Join = Join::Miter(1.2);
 /// How far an arc may stray from round, in microns
-const ARC: f64 = 10.0;
+pub const ARC: f64 = 10.0;
 
 impl Join {
     fn parts(self) -> (Corner, f64) {

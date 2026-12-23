@@ -27,11 +27,21 @@ pub struct SupportPart {
     pub base_inside: Option<Shape>,
 }
 
-/// A line of a support's foot
-#[derive(Clone, PartialEq)]
+/// How a line ends
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ends {
+    Open,
+    /// Where it starts, with that point or one next to it there again
+    Shut,
+    /// Where it starts, without another point there
+    Polygon,
+}
+
+/// A line that belongs to no area
+#[derive(Clone, PartialEq, Debug)]
 pub struct Loose {
     pub p: Poly,
-    pub closed: bool,
+    pub ends: Ends,
 }
 
 #[derive(Default, Clone)]
@@ -142,13 +152,10 @@ pub fn support(layers: &[Vec<Layer>], all: &[Shape], h: &Heights, cfg: &Cfg, bel
     out
 }
 
-/// Feet, densities and walls. Comes after everything else that needs to know where supports are.
-pub fn finish(layers: &mut [SupportLayer], all: &[Shape], cfg: &Cfg, belt: Option<Belt>) {
+/// Densities and walls. Comes after everything else that needs to know where supports are.
+pub fn finish(layers: &mut [SupportLayer], cfg: &Cfg) {
     if layers.iter().all(SupportLayer::is_empty) {
         return;
-    }
-    if belt.is_none() {
-        base(layers, all, cfg);
     }
     gradual(layers, cfg);
     combine(layers, cfg);
@@ -779,7 +786,7 @@ fn sloped(width: C, height: C, power: f64, z: C) -> C {
 }
 
 /// `generateInsetOutset`: lines next to each other out from an outline or into it, and how far they get
-fn rings(s: &Shape, width: C, line: C) -> (Vec<Shape>, C) {
+pub fn rings(s: &Shape, width: C, line: C) -> (Vec<Shape>, C) {
     let half = line / 2;
     let (mut d, sign) = (half, if width > 0 { 1 } else { -1 });
     let mut out = vec![];
@@ -792,14 +799,17 @@ fn rings(s: &Shape, width: C, line: C) -> (Vec<Shape>, C) {
     (out, (d - half) * sign)
 }
 
-/// `generateSupportBase`
-fn base(layers: &mut [SupportLayer], all: &[Shape], c: &Cfg) {
+/// `generateSupportBase`: the feet of supports
+pub fn base(layers: &mut [SupportLayer], all: &[Shape], c: &Cfg) {
     let lh = c.layer_height;
     let inside = c.support_brim_enable && c.support_base_inside_width > 0 && c.support_inside_base_height >= lh;
     let outside = c.support_outer_brim_enable && c.support_base_outside_width > 0 && c.support_outside_base_height >= lh;
     let most_in = if inside { c.support_inside_base_height / lh } else { 0 };
     let most_out = if outside { c.support_outside_base_height / lh } else { 0 };
     let last = (most_in.max(most_out) as usize).min(layers.len());
+    if last == 0 || c.belt.is_some() {
+        return;
+    }
     let border = if outside { crate::areas::border(c) } else { Shape::new() };
     layers[..last].par_iter_mut().enumerate().for_each(|(i, l)| {
         let z = i as C * lh;
@@ -828,7 +838,7 @@ fn base(layers: &mut [SupportLayer], all: &[Shape], c: &Cfg) {
             let mut own = Shape::new();
             l.parts.iter().filter(|p| !p.fractional).for_each(|p| own.push_all(&p.outline));
             let lines: Vec<Poly> = rings(&own, wider, c.support_line_width).0.into_iter().flat_map(|s| s.0).collect();
-            let lines = lines.into_iter().map(|p| Loose { p, closed: true }).collect();
+            let lines = lines.into_iter().map(|p| Loose { p, ends: Ends::Polygon }).collect();
             l.base.extend(cut_loose(cut_loose(lines, &keep_off, false), &border, true));
         }
         if inside && (i as C) < most_in {
@@ -842,21 +852,21 @@ fn base(layers: &mut [SupportLayer], all: &[Shape], c: &Cfg) {
                 let own = p.outline.offset(-p.inset);
                 let (lines, d) = rings(&own, -w, c.support_line_width);
                 p.base_inside = Some(own.offset(d));
-                l.base.extend(lines.into_iter().flat_map(|s| s.0).map(|p| Loose { p, closed: true }));
+                l.base.extend(lines.into_iter().flat_map(|s| s.0).map(|p| Loose { p, ends: Ends::Polygon }));
             }
         }
     });
 }
 
 /// `MixedLinesSet::intersection` or `difference`
-fn cut_loose(lines: Vec<Loose>, by: &Shape, keep: bool) -> Vec<Loose> {
+pub fn cut_loose(lines: Vec<Loose>, by: &Shape, keep: bool) -> Vec<Loose> {
     if lines.is_empty() || by.is_empty() {
         return if keep { vec![] } else { lines };
     }
     let paths: Vec<Poly> = lines
         .into_iter()
         .map(|mut l| {
-            if l.closed && l.p.first() != l.p.last() {
+            if l.ends == Ends::Polygon {
                 l.p.push(l.p[0]);
             }
             l.p
@@ -868,7 +878,8 @@ fn cut_loose(lines: Vec<Loose>, by: &Shape, keep: bool) -> Vec<Loose> {
         c.add_paths(&by.0, clipper::Kind::Clip, true);
         c.execute_tree(op, clipper::Fill::EvenOdd, clipper::Fill::EvenOdd).open_paths()
     });
-    cut.into_iter().filter(|p| !p.is_empty()).map(|p| Loose { closed: p.first() == p.last(), p }).collect()
+    let ends = |p: &Poly| if p.first() == p.last() { Ends::Shut } else { Ends::Open };
+    cut.into_iter().filter(|p| !p.is_empty()).map(|p| Loose { ends: ends(&p), p }).collect()
 }
 
 /// `generateNaiveInset`: walls that follow the outline at even distances
