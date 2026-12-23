@@ -325,7 +325,8 @@ struct Bridge {
 pub struct LayerPlan<'a> {
     pub c: &'a Cfg,
     pub chance: Mutex<Rand>,
-    pub configs: Configs,
+    /// Not in place: plans are passed about, and Safari has little stack.
+    pub configs: Box<Configs>,
     /// Below zero for a raft
     pub number: C,
     pub z: C,
@@ -364,7 +365,7 @@ impl<'a> LayerPlan<'a> {
     ) -> LayerPlan<'a> {
         let combs = c.retraction_combing != "off" && c.retraction_combing_avoid_distance > 0;
         LayerPlan {
-            configs: Configs::new(c, number, thickness),
+            configs: Box::new(Configs::new(c, number, thickness)),
             chance: Mutex::new(Rand::new(number)),
             c,
             number,

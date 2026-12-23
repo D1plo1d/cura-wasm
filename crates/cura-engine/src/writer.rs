@@ -371,7 +371,7 @@ impl<'a> Scene<'a> {
         let mut l = self.plan(number, z, thickness, offset, c.wall_line_width_0, avoid);
         if as_if != number {
             l.number = as_if;
-            l.configs = crate::config::Configs::new(c, as_if, thickness);
+            *l.configs = crate::config::Configs::new(c, as_if, thickness);
             self.belt_brim(&mut l, i);
         } else {
             self.skirt(&mut l, number);
