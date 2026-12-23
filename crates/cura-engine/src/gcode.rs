@@ -237,6 +237,16 @@ fn distance(c: &Cfg) -> f64 {
     }
 }
 
+/// `RetractionConfig`
+struct Pull {
+    distance: f64,
+    speed: f64,
+    prime_speed: f64,
+    extra: f64,
+    count: usize,
+    window: f64,
+}
+
 /// `insertTempCommands`, for one nozzle
 pub fn heat(c: &Cfg, all: &mut [Planned]) {
     for i in 0..all.len() {
@@ -363,6 +373,9 @@ pub struct Writer<'a> {
     shift: (C, C),
     /// Where the nozzle is on the head
     nozzle: [C; 3],
+    hop_speed: f64,
+    /// How much was extruded since the nozzle was wiped
+    unwiped: f64,
     /// Where the nozzle is, and what was written for it
     at: P3,
     height: C,
@@ -507,6 +520,8 @@ impl<'a> Writer<'a> {
             out: Output::default(),
             clock: Clock::new(c),
             belt,
+            hop_speed: c.speed_z_hop,
+            unwiped: 0.0,
             nozzle: if c.machine_use_extruder_offset_to_offset_coords {
                 [c.machine_nozzle_offset_x, c.machine_nozzle_offset_y, 0]
             } else {
@@ -748,6 +763,7 @@ impl<'a> Writer<'a> {
                 self.text(&format!(";FLOW_RATE_COMPENSATED_OFFSET = {offset:.6}"));
             }
         }
+        self.unwiped += per_mm * long;
         let e = self.e + per_mm * long;
         self.put("G1");
         self.go(p, z, speed, e, None, feature);
@@ -831,24 +847,36 @@ impl<'a> Writer<'a> {
 
     /// `writeRetraction`
     fn retract(&mut self, force: bool, by: Option<f64>) -> bool {
+        let c = self.c;
+        let pull = Pull {
+            distance: distance(c),
+            speed: c.retraction_retract_speed,
+            prime_speed: c.retraction_prime_speed,
+            extra: c.retraction_extra_prime_amount,
+            count: c.retraction_count_max.max(0) as usize,
+            window: c.retraction_extrusion_window,
+        };
+        self.retract_as(&pull, force, by)
+    }
+    fn retract_as(&mut self, r: &Pull, force: bool, by: Option<f64>) -> bool {
         if self.flavor == Flavor::Bfb {
             return true;
         }
         let c = self.c;
         // Grinding the same bit of filament back and forth wears it down.
-        let most = c.retraction_count_max.max(0) as usize;
+        let most = r.count;
         let volume = self.volume();
         self.recent.truncate(most);
         if !force && most == 0 {
             return false;
         }
-        let window = c.retraction_extrusion_window * self.area;
+        let window = r.window * self.area;
         if !force && self.recent.len() == most && volume < self.recent.back().unwrap() + window {
             return false;
         }
         self.recent.push_front(volume);
         self.recent.truncate(most.max(if force && most == 0 { 0 } else { most }));
-        let new = self.e_of_length(by.unwrap_or(distance(c)));
+        let new = self.e_of_length(by.unwrap_or(r.distance));
         let diff = self.pulled - new;
         if diff.abs() < 1e-6 {
             return true;
@@ -858,16 +886,16 @@ impl<'a> Writer<'a> {
             self.tick(self.e + diff, 25.0, Feature::Still);
             self.pulled = new;
         } else {
-            let speed = if diff < 0.0 { c.retraction_retract_speed } else { self.prime_speed };
+            let speed = if diff < 0.0 { r.speed } else { self.prime_speed };
             self.put("G1 F");
             number(&mut self.out.gcode, speed * 60.0, 1);
             self.pull(diff, new);
             self.out.gcode.push(b'\n');
             self.speed = speed;
             self.tick(self.e, speed, Feature::Still);
-            self.prime_speed = c.retraction_prime_speed;
+            self.prime_speed = r.prime_speed;
         }
-        self.prime_volume += c.retraction_extra_prime_amount;
+        self.prime_volume += r.extra;
         true
     }
 
@@ -906,10 +934,51 @@ impl<'a> Writer<'a> {
         let new = pull.map_or(self.pulled, |d| self.e_of_length(d));
         let kind = self.travel_kind(Some(new));
         self.put("G1");
-        let speed = self.c.speed_z_hop;
+        let speed = self.hop_speed;
         // Without an amount nothing is pulled, but it still counts as given.
         self.go(self.at.p, z, speed, self.e, Some(new), kind);
         self.trace(self.at.p, z, kind, 0.0, speed);
+    }
+
+    /// `insertWipeScript`
+    fn wipe(&mut self) {
+        let c = self.c;
+        let (from, z) = (self.at.p, self.height);
+        self.text(";WIPE_SCRIPT_BEGIN");
+        if c.wipe_retraction_enable {
+            let pull = Pull {
+                distance: c.wipe_retraction_amount,
+                speed: c.wipe_retraction_retract_speed,
+                prime_speed: c.wipe_retraction_prime_speed,
+                extra: c.wipe_retraction_extra_prime_amount,
+                count: usize::MAX - 1,
+                window: f64::MAX,
+            };
+            self.retract_as(&pull, false, None);
+        }
+        if c.wipe_hop_enable {
+            self.hop_speed = c.wipe_hop_speed;
+            self.hop_start(c.wipe_hop_amount, None, 0.0);
+        }
+        self.travel(pt(c.wipe_brush_pos_x, self.at.p.y as C), self.z, c.speed_travel, None);
+        for i in 0..c.wipe_repeat_count {
+            let d = if i % 2 == 1 { -c.wipe_move_distance } else { c.wipe_move_distance };
+            self.travel(pt(self.at.p.x as C + d, self.at.p.y as C), self.z, c.speed_travel, None);
+        }
+        self.travel(from, z, c.speed_travel, None);
+        if c.wipe_hop_enable {
+            self.hop_end(0, None, 0.0);
+            self.hop_speed = c.speed_z_hop;
+        }
+        if c.wipe_retraction_enable {
+            self.prime();
+        }
+        if c.wipe_pause > 0.0 {
+            self.text(&format!("G4 P{}", (c.wipe_pause * 1000.0) as i32));
+            self.clock.wait(c.wipe_pause);
+        }
+        self.text(";WIPE_SCRIPT_END");
+        self.unwiped = 0.0;
     }
 
     /// `writeFanCommand`
@@ -1044,7 +1113,9 @@ impl<'a> Writer<'a> {
             self.fan_of(c.build_volume_fan_nr, c.build_volume_fan_speed * 100.0);
         }
         self.z = l.z;
-        if l.number != 0 && c.retract_at_layer_change && !c.magic_spiralize {
+        if c.clean_between_layers && self.unwiped * if self.volumetric() { 1.0 } else { self.area } > c.max_extrusion_before_wipe {
+            self.wipe();
+        } else if l.number != 0 && c.retract_at_layer_change && !c.magic_spiralize {
             self.retract(false, None);
         }
         let trips = &l.trips;
@@ -1649,7 +1720,21 @@ impl<'a> Writer<'a> {
             });
             let id = format!("{:032x}", id & !(0xf000 << 64 | 0xc << 60) | 0x4000 << 64 | 0x8 << 60);
             let id = [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]].join("-");
-            head += &format!(";SLICE_UUID:{id}\n;END_OF_HEADER\n");
+            head += &format!(";SLICE_UUID:{id}\n");
+            if c.ppr_enable {
+                head += ";PPR_ENABLE:TRUE\n";
+                for (n, v) in [
+                    ("EXTRUDER_TRAIN.0.PPR_FLOW_WARNING", c.flow_warn_limit),
+                    ("EXTRUDER_TRAIN.0.PPR_FLOW_LIMIT", c.flow_anomaly_limit),
+                    ("EXTRUDER_TRAIN.0.PPR_PRINTING_TEMPERATURE_WARNING", c.print_temp_warn_limit),
+                    ("EXTRUDER_TRAIN.0.PPR_PRINTING_TEMPERATURE_LIMIT", c.print_temp_anomaly_limit),
+                    ("PPR_BUILD_VOLUME_TEMPERATURE_WARNING", c.bv_temp_warn_limit),
+                    ("PPR_BUILD_VOLUME_TEMPERATURE_LIMIT", c.bv_temp_anomaly_limit),
+                ] {
+                    head += &format!(";{n}:{}\n", short(v));
+                }
+            }
+            head += ";END_OF_HEADER\n";
         } else {
             head += &format!(";FLAVOR:{}\n;TIME:{}\n", self.flavor.name(), self.out.time as i64);
             match self.flavor {

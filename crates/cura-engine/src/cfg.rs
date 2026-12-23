@@ -154,6 +154,7 @@ settings! {
         raft_interface_z_offset raft_surface_z_offset raft_base_infill_overlap_mm raft_interface_infill_overlap_mm
         raft_surface_infill_overlap_mm machine_height sub_div_rad_add machine_extruder_start_pos_x
         machine_extruder_start_pos_y extruder_prime_pos_x extruder_prime_pos_y extruder_prime_pos_z
+        wipe_hop_amount wipe_brush_pos_x wipe_move_distance
         draft_shield_dist draft_shield_height brim_inside_margin
         raft_base_smoothing raft_interface_smoothing raft_surface_smoothing
         support_bottom_stair_step_width support_conical_min_width support_wall_thickness
@@ -206,7 +207,10 @@ settings! {
         acceleration_flooring acceleration_wall_0_roofing acceleration_wall_x_roofing acceleration_wall_0_flooring
         acceleration_wall_x_flooring jerk_flooring jerk_wall_0_roofing jerk_wall_x_roofing jerk_wall_0_flooring
         jerk_wall_x_flooring raft_base_acceleration raft_interface_acceleration raft_surface_acceleration
-        machine_extruders_shared_nozzle_initial_retraction machine_extruder_start_code_duration
+        max_extrusion_before_wipe wipe_retraction_amount wipe_retraction_retract_speed wipe_retraction_prime_speed
+        wipe_retraction_extra_prime_amount wipe_hop_speed wipe_pause
+        flow_warn_limit flow_anomaly_limit print_temp_warn_limit print_temp_anomaly_limit bv_temp_warn_limit
+        bv_temp_anomaly_limit machine_extruders_shared_nozzle_initial_retraction machine_extruder_start_code_duration
         max_flow_acceleration layer_0_max_flow_acceleration gradual_flow_discretisation_step_size
         reset_flow_duration raft_base_jerk raft_interface_jerk raft_surface_jerk flow_rate_max_extrusion_offset
         support_bottom_stair_step_min_slope support_conical_angle
@@ -259,7 +263,7 @@ settings! {
     int {
         infill_multiplier support_infill_multiplier         build_volume_fan_nr build_fan_full_layer support_zag_skip_count support_infill_density_multiplier_initial_layer raft_base_wall_count
         raft_interface_wall_count raft_surface_wall_count machine_extruder_cooling_fan_number
-        gradual_support_infill_steps
+        gradual_support_infill_steps wipe_repeat_count
         wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count flooring_layer_count
         skin_outline_count infill_wall_line_count gradual_infill_steps
         wall_distribution_count speed_slowdown_layers retraction_count_max cool_fan_full_layer
@@ -268,6 +272,7 @@ settings! {
         support_wall_thickness_layer_smooth support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        clean_between_layers wipe_retraction_enable wipe_hop_enable ppr_enable
         prime_blob_enable extruder_prime_pos_abs machine_extruders_share_nozzle
         coasting_enable gradual_flow_enabled machine_use_extruder_offset_to_offset_coords
         connect_infill_polygons connect_skin_polygons
