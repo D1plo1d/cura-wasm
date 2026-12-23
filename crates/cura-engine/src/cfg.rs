@@ -35,7 +35,7 @@ macro_rules! settings {
                 "machine_belt", "machine_belt_angle",
             ];
             pub fn new(m: &Map<String, Json>) -> Cfg {
-                Cfg {
+                let mut c = Cfg {
                     $($um: crate::mesh::micron(number(m, stringify!($um))),)*
                     $($num: number(m, stringify!($num)),)*
                     $($pct: number(m, stringify!($pct)) / 100.0,)*
@@ -60,7 +60,12 @@ macro_rules! settings {
                     roofing_differs: differs(m, "roofing"),
                     flooring_differs: differs(m, "flooring"),
                     wall_small_area: (number(m, "wall_line_width_0") / 2.0).powi(2),
+                };
+                // What the original does not know it takes for a skirt.
+                if !["skirt", "brim", "raft", "none"].contains(&c.adhesion_type.as_str()) {
+                    c.adhesion_type = "skirt".into();
                 }
+                c
             }
         }
     };
