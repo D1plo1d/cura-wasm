@@ -56,12 +56,27 @@ pub struct Config {
     pub fan: f64,
     /// Cubic millimetres of plastic per millimetre
     pub volume: f64,
+    /// Degrees more than the rest of the layer
+    pub heat: f64,
 }
 
 impl Config {
     fn new(feature: Feature, width: C, thickness: C, flow: f64, [speed, accel, jerk]: [f64; 3]) -> Config {
         let volume = width as f64 / 1000.0 * (thickness as f64 / 1000.0) * flow;
-        Config { z: 0, feature, width, thickness, flow, speed, accel, jerk, bridge: false, fan: -1.0, volume }
+        Config {
+            z: 0,
+            feature,
+            width,
+            thickness,
+            flow,
+            speed,
+            accel,
+            jerk,
+            bridge: false,
+            fan: -1.0,
+            volume,
+            heat: 0.0,
+        }
     }
     pub fn travels(&self) -> bool {
         self.width == 0
@@ -216,12 +231,15 @@ impl Configs {
                 over_air(skin(c.bridge_skin_material_flow_2, c.bridge_skin_speed_2), c.bridge_fan_speed_2),
                 over_air(skin(c.bridge_skin_material_flow_3, c.bridge_skin_speed_3), c.bridge_fan_speed_3),
             ],
-            roofing: make(
-                Skin,
-                c.roofing_line_width,
-                flow(c.roofing_material_flow, all),
-                [c.speed_roofing, c.acceleration_roofing, c.jerk_roofing],
-            ),
+            roofing: Config {
+                heat: c.material_delta_temperature_roofing,
+                ..make(
+                    Skin,
+                    c.roofing_line_width,
+                    flow(c.roofing_material_flow, all),
+                    [c.speed_roofing, c.acceleration_roofing, c.jerk_roofing],
+                )
+            },
             flooring: make(
                 Skin,
                 c.flooring_line_width,

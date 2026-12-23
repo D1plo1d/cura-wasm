@@ -32,7 +32,7 @@ macro_rules! settings {
             pub const READ: &[&str] = &[
                 $(stringify!($um),)* $(stringify!($num),)* $(stringify!($pct),)* $(stringify!($int),)*
                 $(stringify!($flag),)* $(stringify!($word),)* $(stringify!($list),)*
-                "machine_belt", "machine_belt_angle",
+                "machine_belt", "machine_belt_angle", "machine_disallowed_areas",
             ];
             pub fn new(m: &Map<String, Json>) -> Cfg {
                 let mut c = Cfg {
@@ -148,6 +148,7 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
+        multiple_mesh_overlap
         cross_infill_pocket_size
         flooring_line_width support_z_seam_min_distance small_feature_max_length scarf_joint_seam_length scarf_split_distance
         wall_0_speed_split_distance cool_min_layer_time_overhang_min_segment_length bridge_wall_max_deviation
@@ -198,6 +199,7 @@ settings! {
     num {
         lightning_infill_overhang_angle lightning_infill_prune_angle lightning_infill_straightening_angle
         support_lightning_overhang_angle support_lightning_prune_angle support_lightning_straightening_angle
+        material_delta_temperature_roofing
         coasting_volume coasting_min_volume
         mold_angle conical_overhang_angle conical_overhang_hole_size
         build_volume_temperature skin_support_speed skin_support_fan_speed wall_0_acceleration wall_0_deceleration seam_overhang_angle
@@ -275,7 +277,7 @@ settings! {
         clean_between_layers wipe_retraction_enable wipe_hop_enable ppr_enable
         prime_blob_enable extruder_prime_pos_abs machine_extruders_share_nozzle
         coasting_enable gradual_flow_enabled machine_use_extruder_offset_to_offset_coords
-        connect_infill_polygons connect_skin_polygons
+        connect_infill_polygons connect_skin_polygons carve_multiple_volumes alternate_carve_order
         mold_enabled conical_overhang_enabled adaptive_layer_height_enabled
         machine_heated_build_volume infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
         machine_start_gcode_first ironing_monotonic support_z_seam_away_from_model support_skip_some_zags

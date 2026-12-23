@@ -63,6 +63,14 @@ fn main() {
             bad.iter().for_each(|b| eprintln!("{b}"));
             println!("{}", Json::Object(all));
         }
+        // The settings that the engine never looks at
+        (Some("idle"), [data]) => {
+            let data = Path::new(data);
+            let printer = read(&data.join("printers/creality_ender3.json"));
+            let d = Printer::new(&read(&data.join("base.json")), printer).unwrap().definition;
+            let works = d.feeding(cura_engine::cfg::Cfg::READ);
+            d.settings.iter().zip(works).filter(|(_, w)| !w).for_each(|(s, _)| println!("{}: {}", s.key, s.label));
+        }
         (Some("check"), [data]) => {
             let mut n = 0;
             for p in read(&Path::new(data).join("printers.json")).as_array().unwrap() {
@@ -127,7 +135,7 @@ fn main() {
             fs::write(out, &o.gcode).unwrap();
         }
         _ => {
-            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>");
+            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>\ncura-cli idle <data>");
             std::process::exit(2);
         }
     }

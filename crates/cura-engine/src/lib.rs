@@ -195,6 +195,7 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     if c.conical_overhang_enabled {
         outlines.par_iter_mut().for_each(|o| outlines::conical(o, &c));
     }
+    outlines::share(&mut outlines, &meshes, &c);
     let centers: Vec<(Pt, Box2)> = meshes
         .iter()
         .map(|m| {

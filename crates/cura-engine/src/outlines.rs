@@ -2,6 +2,7 @@
 //! that are filled in below.
 
 use crate::cfg::Cfg;
+use crate::clipper::Fill;
 use crate::geo::*;
 use crate::mesh::{micron, Mesh};
 use crate::slicer::Tolerance;
@@ -138,6 +139,48 @@ pub fn conical(layers: &mut [Shape], c: &Cfg) {
             }
             s.union(&above.offset(-out))
         };
+    }
+}
+
+/// `carveMultipleVolumes` and `generateMultipleVolumesOverlap`: what is done where models lie in one another
+pub fn share(models: &mut [Vec<Shape>], meshes: &[Mesh], c: &Cfg) {
+    let hit = |a: &Mesh, b: &Mesh, d: C| {
+        let near = |a0: i32, a1: i32, b0: i32, b1: i32, d: C| a1 as C + d >= b0 as C && a0 as C - d <= b1 as C;
+        near(a.min.x, a.max.x, b.min.x, b.max.x, d)
+            && near(a.min.y, a.max.y, b.min.y, b.max.y, d)
+            && near(a.min.z, a.max.z, b.min.z, b.max.z, 0)
+    };
+    if c.carve_multiple_volumes && c.magic_mesh_surface_mode != "surface" {
+        for i in 1..models.len() {
+            let (before, rest) = models.split_at_mut(i);
+            for (o, _) in before.iter_mut().zip(meshes).filter(|(_, m)| hit(&meshes[i], m, 0)) {
+                rest[0].par_iter_mut().zip(o).enumerate().for_each(|(layer, (a, b))| {
+                    if c.alternate_carve_order && layer % 2 == 0 {
+                        *b = b.difference(a);
+                    } else {
+                        *a = a.difference(b);
+                    }
+                });
+            }
+        }
+    }
+    let overlap = c.multiple_mesh_overlap;
+    if models.len() < 2 || overlap == 0 {
+        return;
+    }
+    let fill = if c.meshfix_union_all { Fill::NonZero } else { Fill::EvenOdd };
+    for i in 0..models.len() {
+        let others: Vec<usize> =
+            (0..models.len()).filter(|&j| j != i && hit(&meshes[i], &meshes[j], overlap)).collect();
+        let new: Vec<Shape> = (0..models[i].len())
+            .into_par_iter()
+            .map(|layer| {
+                let other = |all: Shape, j: &usize| all.union_with(&models[*j][layer].offset(20), fill);
+                let own = &models[i][layer];
+                own.union_with(&others.iter().fold(Shape::new(), other).intersection(&own.offset(overlap / 2)), fill)
+            })
+            .collect();
+        models[i] = new;
     }
 }
 

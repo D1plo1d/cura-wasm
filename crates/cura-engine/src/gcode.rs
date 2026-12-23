@@ -272,6 +272,17 @@ pub fn heat(c: &Cfg, all: &mut [Planned]) {
                 t.extrude + t.unretracted > 0.0
             });
         (all[i].start_heat, all[i].heat) = if warm { (print, None) } else { (start, Some(print)) };
+        // `insertInLayerTempCommands`
+        let normal = all[i].heat.unwrap_or(all[i].start_heat);
+        let mut now = normal;
+        let p = &mut all[i];
+        for (k, t) in p.plan.trips.iter().enumerate().filter(|(_, t)| !t.travels()) {
+            let to = normal + t.config.heat;
+            if (to - now).abs() > 0.1 {
+                p.inserts.push_back((k, 0.0, to));
+                now = to;
+            }
+        }
         if first || !c.machine_nozzle_temp_enabled {
             continue;
         }
@@ -295,6 +306,9 @@ pub fn heat(c: &Cfg, all: &mut [Planned]) {
             }
         }
         p.inserts.push_back((at.0, at.1, to));
+    }
+    for p in all.iter_mut().filter(|p| p.inserts.len() > 1) {
+        p.inserts.make_contiguous().sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     }
 }
 
