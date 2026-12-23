@@ -457,7 +457,12 @@ fn microns(out: &mut Vec<u8>, v: C) {
     if v < 0 {
         out.push(b'-');
     }
+    let from = out.len();
     decimal(out, v.unsigned_abs(), 3);
+    if (-999..=-100).contains(&v) {
+        // The original takes the sign for a digit here, and leaves the zero out.
+        out.remove(from);
+    }
 }
 /// Six digits, as C++ writes numbers unless told otherwise
 fn short(v: f64) -> String {
