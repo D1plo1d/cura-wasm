@@ -486,6 +486,68 @@ fn interface(support: &Shape, solid: &Shape, width: C, offset: C, min_area: f64)
     s
 }
 
+/// For each layer the small parts with nothing at all below them
+fn hanging_tips(outlines: &[Shape], tiny: f64, floor: &(dyn Fn(usize) -> Option<Shape> + Sync)) -> Vec<Vec<Shape>> {
+    let mut all: Vec<Vec<Shape>> = (1..outlines.len())
+        .into_par_iter()
+        .map(|i| {
+            let mut parts = outlines[i].parts(true);
+            parts.retain(|p| area(&p.0[0]) < tiny && p.intersection(&outlines[i - 1]).is_empty());
+            if let Some(f) = floor(i).filter(|_| !parts.is_empty()) {
+                parts.retain(|p| p.intersection(&f).is_empty());
+            }
+            parts
+        })
+        .collect();
+    all.insert(0, vec![]);
+    all
+}
+
+/// Puts a square post in the middle of supports that are only a thin wall.
+fn strut(here: &mut Shape, cfg: &Cfg) {
+    let (most, r) = (cfg.support_tower_maximum_supported_diameter, cfg.support_tower_diameter / 2);
+    let mut posts = vec![];
+    for p in here.iter().filter(|p| p.len() < 6) {
+        let sides = (0..p.len()).map(|k| (p[k], p[(k + 1) % p.len()]));
+        let Some((a, b)) = sides.max_by_key(|&(a, b)| dist2(a, b)) else { continue };
+        if dist2(a, b) >= most * most && area(p).abs() / (dist(a, b) as f64) < most as f64 {
+            let m = add(a, sub(b, a).mul(1, 2));
+            posts.push([(-r, -r), (r, -r), (r, r), (-r, r)].iter().map(|&(x, y)| add(m, V { x, y })).collect());
+        }
+    }
+    if !posts.is_empty() {
+        *here = here.union(&Shape(posts).merged());
+    }
+}
+
+/// Adds the towers of a layer, each a little wider than on the layer above until it has its full width.
+fn grow_towers(towers: &mut Vec<Shape>, here: &mut Shape, keep_off: &Shape, cfg: &Cfg) {
+    let full = (cfg.support_tower_diameter as f64).powi(2);
+    let slope = cfg.support_tower_roof_angle.min(89.0).to_radians().tan();
+    let wider = if slope <= 0.0 { cfg.support_tower_diameter / 2 } else { (cfg.layer_height as f64 / slope) as C };
+    let step = (cfg.support_line_width / 2).max(wider).max(10);
+    let mut all = vec![];
+    towers.retain_mut(|t| {
+        all.extend(t.0.iter().cloned());
+        if t.area() >= full {
+            return false;
+        }
+        // Around the model, not through it
+        let near = t.bounds().grow(step * 3);
+        let model = keep_off.intersection(&Shape(vec![near.poly()]));
+        let grown = t.offset_with(step, Join::Round);
+        *t = grown.difference(&model.difference(&grown).offset_with(step, Join::Round));
+        if t.area() >= full {
+            all.extend(t.0.iter().cloned());
+            return false;
+        }
+        !t.is_empty()
+    });
+    if !all.is_empty() {
+        *here = here.union(&Shape(all).merged());
+    }
+}
+
 /// Columns under whatever would hang in the air.
 pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -> Vec<SupportLayer> {
     let n = outlines.len();
@@ -580,20 +642,44 @@ pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -
     // From the top down
     let bottom_gap = (cfg.support_bottom_distance + lh - 1) / lh;
     let stairs = (cfg.support_bottom_stair_step_height / lh + 1).max(1) as usize;
+    let towers = cfg.support_use_towers && cfg.support_tower_maximum_supported_diameter > 0;
+    let tiny = (cfg.support_tower_maximum_supported_diameter as f64).powi(2);
+    // Small pieces that begin in the air, such as the tip of something that hangs down
+    let mut tips: Vec<Vec<Shape>> = if towers { hanging_tips(outlines, tiny, &floor) } else { vec![vec![]; n] };
+    let mut growing: Vec<Shape> = vec![];
+    // What each layer adds, whatever is above it
+    let mut starts: Vec<Shape> = (0..n - gap)
+        .into_par_iter()
+        .map(|i| {
+            let mut here = overhang[i + gap].clone();
+            if cfg.support_offset != 0 && !here.is_empty() {
+                // Grow around the model, not through it. As in CuraEngine this takes one step more than the setting says.
+                let step = (cfg.support_line_width / 2).max(50);
+                let mut model = outlines[i].clone();
+                let mut grown = here.clone();
+                for _ in 0..=cfg.support_offset.max(0) / step {
+                    grown = grown.offset(step);
+                    model = model.difference(&grown).offset(step);
+                    grown = grown.difference(&model);
+                }
+                here = here.union(&grown);
+            }
+            if towers {
+                strut(&mut here, cfg);
+            }
+            here
+        })
+        .collect();
     let mut areas = vec![Shape::new(); n];
     for i in (0..n - gap).rev() {
-        let mut here = overhang[i + gap].clone();
-        if cfg.support_offset != 0 && !here.is_empty() {
-            // Grow around the model, not through it.
-            let step = (cfg.support_line_width / 2).max(50);
-            let mut grown = here.clone();
-            let mut done = 0;
-            while done < cfg.support_offset {
-                let d = step.min(cfg.support_offset - done);
-                grown = grown.offset(d).difference(&outlines[i]);
-                done += d;
+        let mut here = std::mem::take(&mut starts[i]);
+        if towers {
+            if i + 2 < n {
+                let lower = tips[i].iter().map(|t| t.offset(cfg.support_tower_maximum_supported_diameter * 2));
+                let lower = lower.reduce(|a, b| a.union(&b)).unwrap_or_default();
+                growing.extend(tips[i + 1].drain(..).map(|t| t.difference(&lower)).filter(|t| !t.is_empty()));
+                grow_towers(&mut growing, &mut here, &keep_off[i], cfg);
             }
-            here = here.union(&grown);
         }
         let fresh = !here.is_empty();
         let above = &areas[i + 1];
@@ -614,6 +700,17 @@ pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -
                 let low = i - bottom_gap as usize;
                 let low = if stairs > 1 { low - low % stairs } else { low };
                 solid = solid.union(&outlines[low]);
+            }
+            if towers && i + 6 < n && i >= 6 + bottom_gap as usize {
+                // What has become too thin to stand gets a tower under it.
+                for part in joined.difference(&outlines[i]).parts(true) {
+                    if part.area() < tiny * 40.0 {
+                        let left = part.difference(&keep_off[i]).opened(half);
+                        if !left.is_empty() && left.area() <= tiny {
+                            growing.push(left);
+                        }
+                    }
+                }
             }
             here = joined.difference(&solid).simplify(&cfg.simplify_plain());
         }
