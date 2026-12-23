@@ -178,12 +178,14 @@ pub struct Stack<'a> {
     pub layers: Vec<&'a Layer>,
     known: RefCell<Vec<Option<Value>>>,
     depth: Cell<usize>,
+    /// The settings whose `resolve` is being worked out
+    resolving: RefCell<Vec<usize>>,
 }
 
 impl<'a> Stack<'a> {
     pub fn new(definition: &'a Definition, layers: Vec<&'a Layer>) -> Stack<'a> {
         let known = RefCell::new(vec![None; definition.settings.len()]);
-        Stack { definition, layers, known, depth: Cell::new(0) }
+        Stack { definition, layers, known, depth: Cell::new(0), resolving: Default::default() }
     }
 
     fn resolve(&self, s: &Source) -> Result<Value, String> {
@@ -222,7 +224,9 @@ impl<'a> Stack<'a> {
         let v = self.compute(i, &s.key);
         self.depth.set(self.depth.get() - 1);
         let v = v?.coerce(&s.kind);
-        self.known.borrow_mut()[i] = Some(v.clone());
+        if !self.resolving.borrow().contains(&i) {
+            self.known.borrow_mut()[i] = Some(v.clone());
+        }
         Ok(v)
     }
 
@@ -263,9 +267,14 @@ impl<'a> Stack<'a> {
         let f = &self.definition.fields[i];
         let main = f.get("value").or(f.get("default_value"));
         // A setting of the whole printer is worked out from its extruders' values.
-        if let (false, Some(r)) = (self.definition.settings[i].per_extruder, f.get("resolve")) {
-            if let Ok(v) = self.resolve(r) {
-                return Ok(v);
+        // Where the formula for that asks for the setting itself, it means those.
+        let within = self.resolving.borrow().contains(&i);
+        if let (false, false, Some(r)) = (within, self.definition.settings[i].per_extruder, f.get("resolve")) {
+            self.resolving.borrow_mut().push(i);
+            let v = self.resolve(r);
+            self.resolving.borrow_mut().pop();
+            if v.is_ok() {
+                return v;
             }
         }
         match main {

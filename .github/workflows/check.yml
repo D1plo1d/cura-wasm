@@ -92,6 +92,14 @@ jobs:
           printf '#!/bin/bash\nexec /lib64/ld-linux-x86-64.so.2 --library-path %s:%s/runtime/compat:%s/usr/lib/x86_64-linux-gnu %s/CuraEngine "$@"\n' $A $A $A $A > engine
           chmod +x engine
       - run: node web/test/exact.mjs ./engine cli/cura-cli
+      # Safari gives a worker 512 kB and takes several times as much of it as this program does.
+      - name: Small stacks
+        run: |
+          ulimit -s 128
+          export RUST_MIN_STACK=131072
+          for s in "support_structure=normal" "support_structure=tree" "infill_pattern=lightning"; do
+            cli/cura-cli slice web/dist/data creality_ender3 /tmp/small.gcode /tmp/cura-models/sample.stl -s support_enable=true -s $s
+          done
 
   speed:
     needs: app
@@ -139,7 +147,14 @@ jobs:
           yes | PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint /tmp/cura cura.dmg | tail -2
           printf '#!/bin/bash\nexec "%s" "$@"\n' "$(find /tmp/cura -name CuraEngine -type f | head -1)" > engine
           chmod +x engine
-      - run: node web/test/versus.mjs ./engine target/release/cura-cli
+      - run: node web/test/versus.mjs ./engine target/release/cura-cli models
+      # As on an iPhone where a page is not isolated: one worker does it all, with 512 kB of stack
+      - name: One thread in Safari
+        env: { BROWSER: webkit }
+        run: |
+          for s in infill_pattern=grid support_structure=normal support_structure=tree infill_pattern=lightning; do
+            node web/test/bench.mjs models/sample.stl creality_ender3 1 support_enable=true $s
+          done
       - uses: actions/upload-artifact@v4
         with: { name: speed-mac, path: speed.md }
 
