@@ -32,7 +32,7 @@ On a Mac with an Apple M1, limited to three cores:
 
 The first time a page slices, the browser is still compiling. Every change is timed like this in CI, on Linux and on an Apple M1; the tables are in the summaries of the "Check" runs.
 
-The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. No iPhone has been measured yet.
+The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. An iPhone 16e slices the part in 1.7 s on one core, which is 121% of that server's speed. With all of its cores it has not been measured.
 
 ## Build and run
 
