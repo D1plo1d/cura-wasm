@@ -649,8 +649,15 @@ impl<'a> Writer<'a> {
         number(&mut self.out.gcode, v, 5);
         self.pulled = new;
     }
-    fn travel_kind(&self) -> Feature {
-        if self.pulled > 0.0 {
+    fn travel_kind(&self, pull: Option<f64>) -> Feature {
+        let diff = pull.map_or(0.0, |new| self.pulled - new);
+        if diff.abs() >= 1e-6 {
+            if diff < 0.0 {
+                Feature::Retracting
+            } else {
+                Feature::Priming
+            }
+        } else if self.pulled > 0.0 {
             Feature::Retracted
         } else {
             Feature::Travel
@@ -665,7 +672,7 @@ impl<'a> Writer<'a> {
         if self.at.p == p && self.height == z && still {
             return;
         }
-        let kind = self.travel_kind();
+        let kind = self.travel_kind(pull);
         self.put("G0");
         self.go(p, z, speed, self.e, pull, kind);
         self.trace(p, z, kind, 0.0, speed);
@@ -710,13 +717,13 @@ impl<'a> Writer<'a> {
                 self.command("G1", &[("F", speed * 60.0, 1), ("E", v, 5)]);
                 self.speed = speed;
             }
-            self.tick(self.e, 25.0, Feature::Retracted);
+            self.tick(self.e, 25.0, Feature::Still);
         } else if self.pulled != 0.0 || self.prime_volume != 0.0 {
             self.e += self.pulled;
             let v = if self.relative { self.pulled + extra } else { self.e };
             self.command("G1", &[("F", speed * 60.0, 1), ("E", v, 5)]);
             self.speed = speed;
-            self.tick(self.e, speed, Feature::Retracted);
+            self.tick(self.e, speed, Feature::Still);
         }
         self.prime_volume = 0.0;
         if self.volume() > 10_000.0 && !matches!(self.flavor, Flavor::Bfb | Flavor::MakerBot) {
@@ -759,7 +766,7 @@ impl<'a> Writer<'a> {
         }
         if c.machine_firmware_retract {
             self.text("G10");
-            self.tick(self.e + diff, 25.0, Feature::Retracted);
+            self.tick(self.e + diff, 25.0, Feature::Still);
             self.pulled = new;
         } else {
             let speed = if diff < 0.0 { c.retraction_retract_speed } else { self.prime_speed };
@@ -768,7 +775,7 @@ impl<'a> Writer<'a> {
             self.pull(diff, new);
             self.out.gcode.push(b'\n');
             self.speed = speed;
-            self.tick(self.e, speed, Feature::Retracted);
+            self.tick(self.e, speed, Feature::Still);
             self.prime_speed = c.retraction_prime_speed;
         }
         self.prime_volume += c.retraction_extra_prime_amount;
@@ -808,7 +815,7 @@ impl<'a> Writer<'a> {
         self.hop = height;
         let z = self.z + height;
         let new = pull.map_or(self.pulled, |d| self.e_of_length(d));
-        let kind = self.travel_kind();
+        let kind = self.travel_kind(Some(new));
         self.put("G1");
         let speed = self.c.speed_z_hop;
         // Without an amount nothing is pulled, but it still counts as given.
@@ -1311,7 +1318,10 @@ impl<'a> Writer<'a> {
     }
     fn code(&mut self, s: &str) {
         if !s.is_empty() {
-            self.text(s);
+            self.put(s);
+            if !s.ends_with('\n') {
+                self.text("");
+            }
         }
     }
     /// `processInitialLayerTemperature`
@@ -1373,7 +1383,9 @@ impl<'a> Writer<'a> {
         self.heat(0.0, false, false);
         self.text(";End of Gcode");
         self.out.time = self.clock.total.iter().sum();
-        self.out.time_by_feature = self.clock.total;
+        let t = &self.clock.total;
+        self.out.time_by_feature.copy_from_slice(&t[..12]);
+        self.out.time_by_feature[Feature::Retracted as usize] += t[12] + t[13] + t[14];
         let volume = self.before + self.volume();
         self.out.filament = volume / self.area;
         // What only now is known goes on top.

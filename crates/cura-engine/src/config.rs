@@ -17,6 +17,11 @@ pub enum Feature {
     Travel = 8,
     Retracted = 9,
     SupportInterface = 10,
+    /// Travel while filament is pulled back or pushed forth
+    Retracting = 12,
+    Priming = 13,
+    /// The same without going anywhere
+    Still = 14,
 }
 
 impl Feature {
@@ -29,7 +34,7 @@ impl Feature {
             Feature::Support => "SUPPORT",
             Feature::SupportInterface => "SUPPORT-INTERFACE",
             Feature::Skirt => "SKIRT",
-            Feature::Travel | Feature::Retracted => "TRAVEL",
+            _ => "TRAVEL",
         }
     }
 }

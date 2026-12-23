@@ -5,6 +5,8 @@ use crate::cfg::Cfg;
 use crate::config::Feature;
 
 const SLOWEST: f64 = 0.05;
+/// `NumPrintFeatureTypes`
+pub const FEATURES: usize = 15;
 
 #[derive(Clone, Copy)]
 struct Block {
@@ -31,12 +33,13 @@ pub struct Clock {
     blocks: Vec<Block>,
     pub extra: f64,
     /// Seconds by feature
-    pub total: [f64; 12],
+    pub total: [f64; FEATURES],
 }
 
+/// `maxAllowableSpeed`, for a deceleration
 #[inline]
 fn allowed(accel: f64, target: f64, distance: f64) -> f64 {
-    (target * target + 2.0 * accel * distance).sqrt()
+    (target * target - 2.0 * -accel * distance).sqrt()
 }
 
 impl Clock {
@@ -65,7 +68,7 @@ impl Clock {
             nominal: 0.0,
             blocks: vec![],
             extra: 0.0,
-            total: [0.0; 12],
+            total: [0.0; FEATURES],
         }
     }
     pub fn set_accel(&mut self, a: f64) {
@@ -86,14 +89,15 @@ impl Clock {
             return;
         }
         let mut nominal = speed.max(self.min_speed);
-        let mut distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        // In single precision, as in the original
+        let mut distance = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as f32).sqrt() as f64;
         if distance == 0.0 {
             distance = d[3].abs();
         }
         let mut factor = 1f64;
         let mut v = [0.0; 4];
         for i in 0..4 {
-            v[i] = d[i] * nominal / distance;
+            v[i] = (d[i] * nominal) / distance;
             if v[i].abs() > self.max_speed[i] {
                 factor = factor.min(self.max_speed[i] / v[i].abs());
             }
@@ -118,7 +122,7 @@ impl Clock {
         junction = junction.min(nominal);
         if !self.blocks.is_empty() && self.nominal > 0.0001 {
             let p = &self.speed;
-            let xy = ((v[0] - p[0]).powi(2) + (v[1] - p[1]).powi(2)).sqrt();
+            let xy = ((v[0] - p[0]) * (v[0] - p[0]) + (v[1] - p[1]) * (v[1] - p[1])).sqrt();
             let mut f = 1f64;
             if xy > self.jerk_xy {
                 f = self.jerk_xy / xy;
@@ -147,15 +151,11 @@ impl Clock {
         self.at = to;
     }
 
-    /// Only a change of place, as `G92` makes.
-    pub fn set_e(&mut self, e: f64) {
-        self.at[3] = e;
-    }
-
     /// Finishes what was planned so far, and returns the time in all.
     pub fn finish(&mut self) -> f64 {
         let b = &mut self.blocks;
-        for i in (0..b.len().saturating_sub(1)).rev() {
+        // The very first one is passed over, as in the original.
+        for i in (1..b.len().saturating_sub(1)).rev() {
             let next = b[i + 1].entry;
             let c = &mut b[i];
             if c.entry != c.max_entry {
@@ -172,23 +172,32 @@ impl Clock {
                 b[i].entry = b[i].entry.min(allowed(p.accel, p.entry, p.distance));
             }
         }
+        let mut sums = [0.0; FEATURES];
         for i in 0..b.len() {
             let c = b[i];
             let exit = b.get(i + 1).map_or(SLOWEST, |n| n.entry);
-            let (a, l) = (c.accel.max(1e-6), c.distance);
-            let gain = |from: f64, to: f64| (to * to - from * from) / (2.0 * a);
-            let mut up = gain(c.entry, c.nominal);
-            let down = gain(exit, c.nominal);
-            let mut flat = l - up - down;
+            // `calculateTrapezoidForBlock`, by way of the ratios to the nominal speed
+            let (from, to) = (c.nominal * (c.entry / c.nominal), c.nominal * (exit / c.nominal));
+            let a = c.accel;
+            let mut up = if a == 0.0 { 0.0 } else { (c.nominal * c.nominal - from * from) / (2.0 * a) };
+            let down = if a == 0.0 { 0.0 } else { (to * to - c.nominal * c.nominal) / (2.0 * -a) };
+            let mut flat = c.distance - up - down;
             if flat < 0.0 {
-                up = ((2.0 * a * l - c.entry * c.entry + exit * exit) / (4.0 * a)).clamp(0.0, l);
+                let l = c.distance;
+                let cross = if a == 0.0 { 0.0 } else { (2.0 * a * l - from * from + to * to) / (4.0 * a) };
+                up = cross.max(0.0).min(l);
                 flat = 0.0;
             }
-            let time = |v: f64, d: f64| (-v + (v * v + 2.0 * a * d).max(0.0).sqrt()) / a;
-            self.total[c.feature as usize] += time(c.entry, up) + flat / c.nominal + time(exit, l - up - flat);
+            let after = up + flat;
+            let time = |v: f64, d: f64| (-v + (v * v - 2.0 * a * -d).max(0.0).sqrt()) / a;
+            let sum = &mut sums[c.feature as usize];
+            *sum += time(from, up);
+            *sum += (after - up) / c.nominal;
+            *sum += time(to, c.distance - after);
         }
         b.clear();
-        self.total[0] += std::mem::take(&mut self.extra);
+        sums[0] = std::mem::take(&mut self.extra);
+        self.total.iter_mut().zip(sums).for_each(|(t, s)| *t += s);
         self.total.iter().sum()
     }
 }
