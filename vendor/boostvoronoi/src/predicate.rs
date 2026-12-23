@@ -723,6 +723,7 @@ pub(crate) mod circle_formation_predicate {
         };
 
         if let Some(circle) = circle.as_ref() {
+
             if lies_outside_vertical_segment(circle, site1)
                 || lies_outside_vertical_segment(circle, site2)
                 || lies_outside_vertical_segment(circle, site3)

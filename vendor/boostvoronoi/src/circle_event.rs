@@ -13,14 +13,8 @@
 
 use crate::beach_line as vb;
 use crate::extended_scalar::extended_exp_fpt as ef;
-#[cfg(feature = "console_debug")]
-use crate::tln;
-use crate::{BvError, GrowingVob, VobU32};
-use ordered_float::OrderedFloat;
-use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use crate::BvError;
 use std::fmt;
-use std::rc::Rc;
 
 /// Type-checked placeholder for usize
 /// Hopefully rust zero cost abstractions will flatten this out.
@@ -84,63 +78,6 @@ impl fmt::Debug for CircleEvent {
             "CE(x:{:.12},y:{:.12},lx:{:.12})",
             self.center_x_, self.center_y_, self.lower_x_,
         )
-    }
-}
-
-impl PartialEq for CircleEvent {
-    #[inline(always)]
-    fn eq(&self, other: &Self) -> bool {
-        //tln!("eq self.idx:{:?}, other.idx:{:?}", self.index_, other.index_);
-        self.center_x_ == other.center_x_
-            && self.center_y_ == other.center_y_
-            && self.lower_x_ == other.lower_x_
-        // todo! Should self.index_ and beach_line_index be in here too?
-        // todo! ulp comparison, just like vertex_equality_predicate()?
-        //&& self.index_  == other.index_
-        //&& self.index_  == other.index_
-    }
-}
-
-impl Eq for CircleEvent {}
-
-impl PartialOrd for CircleEvent {
-    #[inline(always)]
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for CircleEvent {
-    #[inline(always)]
-    fn cmp(&self, other: &Self) -> Ordering {
-        match OrderedFloat(self.lower_x_).cmp(&OrderedFloat(other.lower_x_)) {
-            Ordering::Less => Ordering::Less,
-            Ordering::Greater => Ordering::Greater,
-            _ => match OrderedFloat(self.center_y_).cmp(&OrderedFloat(other.center_y_)) {
-                Ordering::Less => Ordering::Less,
-                Ordering::Greater => Ordering::Greater,
-                Ordering::Equal => {
-                    // self_lower_x_ == other_lower_x_ and self_center_y_ == other_center_y_
-                    // Sort by reverse order of circle event id (highest value==youngest first)
-                    // This implementation differ from C++, because i can only keep one
-                    // unique circle-event in the circle-event BTreeSet
-                    if let (Some(self_index), Some(other_index)) = (self.index_, other.index_) {
-                        #[cfg(feature = "console_debug")]
-                        println!(
-                            "ce_id: {}.cmp({}) {:?}",
-                            self_index.0,
-                            other_index.0,
-                            self_index.0.cmp(&other_index.0).reverse()
-                        );
-                        self_index.0.cmp(&other_index.0).reverse()
-                    } else {
-                        //todo: this should never happen, but still..
-                        debug_assert!(false);
-                        Ordering::Greater
-                    }
-                }
-            },
-        }
     }
 }
 
@@ -268,211 +205,122 @@ impl CircleEvent {
     }
 }
 
-/// Event queue data structure, holds circle events.
-/// During algorithm run, some of the circle events disappear (become
-/// inactive). Priority queue data structure doesn't support
-/// iterators (there is no direct ability to modify its elements).
-/// Instead, the list is used to store all the circle events and priority queue
-/// of the iterators to the list elements is used to keep the correct circle
-/// events ordering.
-// todo: this comment text is from c++, convert to rust
+/// Holds circle events. Some of them become inactive while the algorithm runs, and are passed over
+/// once they reach the top.
+///
+/// Changed for cura-wasm: a heap like that of GNU's `std::priority_queue`. Where a drawing is
+/// symmetrical, events fall on the very same spot, and which of them comes first shows.
+#[derive(Default)]
 pub(crate) struct CircleEventQueue {
-    /// circle events sorted by order
-    /// Note that the `CircleEvent`s must be identical clones of the ones in `ce_by_id_`
-    ce_by_order_: BTreeSet<Rc<CircleEvent>>,
-    /// circle events sorted by id
-    /// Note that the `CircleEvent`s must be identical clones of the ones in `ce_by_order_`
-    ce_by_id_: rustc_hash::FxHashMap<u32, Rc<CircleEvent>>,
-    c_list_next_free_index_: CircleEventIndex,
-    inactive_circle_ids_: VobU32, // Circle events turned inactive
+    all: Vec<CircleEvent>,
+    inactive: Vec<bool>,
+    /// lower x, y and number, the first event on top
+    heap: Vec<(f64, f64, u32)>,
 }
 
-impl Default for CircleEventQueue {
-    fn default() -> CircleEventQueue {
-        Self {
-            ce_by_order_: BTreeSet::new(),
-            ce_by_id_: rustc_hash::FxHashMap::default(),
-            c_list_next_free_index_: CircleEventIndex(0),
-            inactive_circle_ids_: VobU32::fill(128),
-        }
-    }
+#[inline(always)]
+fn later(a: &(f64, f64, u32), b: &(f64, f64, u32)) -> bool {
+    if a.0 != b.0 { b.0 < a.0 } else { b.1 < a.1 }
 }
 
 impl CircleEventQueue {
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
-        self.ce_by_order_.is_empty()
+        self.heap.is_empty()
     }
 
     #[inline(always)]
-    pub(crate) fn peek(&self) -> Option<&Rc<CircleEvent>> {
-        self.ce_by_order_.first()
-    }
-
-    #[cfg(feature = "ce_corruption_check")]
-    pub(crate) fn ce_corruption_check(&self) {
-        if self.ce_by_order_.len() >= 2 {
-            let mut iter = self.ce_by_order_.iter();
-            let first_ce = iter.next().unwrap();
-            let second_ce = iter.next().unwrap();
-
-            if first_ce.cmp(second_ce) != Ordering::Less {
-                println!("*************************************************");
-                println!("topmost CE could just as well been the second CE.");
-                println!("topmost CE :{:?}", first_ce);
-                println!("second CE :{:?}", second_ce);
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn pop_first(&mut self) -> Option<Rc<CircleEvent>> {
-        self.ce_by_order_.pop_first()
+    pub(crate) fn peek(&self) -> Option<&CircleEvent> {
+        self.heap.first().map(|e| &self.all[e.2 as usize])
     }
 
     pub(crate) fn pop_inactive_at_top(&mut self) -> Result<(), BvError> {
-        while !self.is_empty() {
-            if let Some(peek) = self.peek() {
-                if let Some(peek) = peek.get_index() {
-                    //dbg!(peek);
-                    if !self.is_active(peek) {
-                        self.pop_and_destroy()?;
-                        continue;
-                    }
-                } else {
-                    return Err(BvError::InternalError(format!(
-                        "Circle event had no id {}:{}",
-                        file!(),
-                        line!()
-                    )));
-                }
-            }
-            break;
+        while self.heap.first().is_some_and(|e| self.inactive[e.2 as usize]) {
+            self.pop_and_destroy()?;
         }
-        debug_assert!({
-            // todo: remove this when stable
-            if self.ce_by_id_.len() != self.ce_by_order_.len() {
-                return Err(BvError::InternalError(format!(
-                    "The two circle event lists should always be of the same size. {}:{}",
-                    file!(),
-                    line!()
-                )));
-            };
-            true
-        });
         Ok(())
     }
 
     /// Was named pop in C++, but it was never used to actually get the item, only to destroy it
     pub(crate) fn pop_and_destroy(&mut self) -> Result<(), BvError> {
-        if let Some(circle) = self.pop_first() {
-            if let Some(circle_id) = circle.index_ {
-                let _ = self.ce_by_id_.remove(&circle_id.0);
-                self.inactive_circle_ids_.set_grow(circle_id.usize(), true);
-            } else {
-                return Err(BvError::InternalError(format!(
-                    "circle event lists corruption, circle event id {:?} not found {}:{}",
-                    circle.index_,
-                    file!(),
-                    line!()
-                )));
-            }
+        let Some(&(_, _, id)) = self.heap.first() else {
+            return Ok(());
+        };
+        self.inactive[id as usize] = true;
+        let x = self.heap.pop().unwrap();
+        let v = &mut self.heap[..];
+        let n = v.len();
+        if n == 0 {
+            return Ok(());
         }
-        debug_assert!({
-            // todo: remove this when stable
-            if self.ce_by_id_.len() != self.ce_by_order_.len() {
-                return Err(BvError::InternalError(format!(
-                    "The two circle event lists should always be of the same size. {}:{}",
-                    file!(),
-                    line!()
-                )));
-            };
-            true
-        });
+        // `std::__adjust_heap`
+        let (mut hole, mut child) = (0, 0);
+        while child < (n - 1) / 2 {
+            child = 2 * (child + 1);
+            if later(&v[child], &v[child - 1]) {
+                child -= 1;
+            }
+            v[hole] = v[child];
+            hole = child;
+        }
+        if n % 2 == 0 && child == (n - 2) / 2 {
+            child = 2 * (child + 1);
+            v[hole] = v[child - 1];
+            hole = child - 1;
+        }
+        Self::raise(v, hole, x);
         Ok(())
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn clear(&mut self) {
-        self.ce_by_order_.clear();
-        self.ce_by_id_.clear();
-        self.inactive_circle_ids_ = {
-            let mut cids = VobU32::fill(512);
-            cids.resize(512, false);
-            cids
+    /// `std::__push_heap`
+    #[inline]
+    fn raise(v: &mut [(f64, f64, u32)], mut hole: usize, x: (f64, f64, u32)) {
+        while hole > 0 {
+            let up = (hole - 1) / 2;
+            if !later(&v[up], &x) {
+                break;
+            }
+            v[hole] = v[up];
+            hole = up;
         }
+        v[hole] = x;
     }
 
     /// Take ownership of the circle event,
     /// Update index
     /// return the `CircleEventIndex` of the inserted element
     pub(crate) fn associate_and_push(&mut self, mut ce: CircleEvent) -> CircleEventIndex {
-        let circle_event_id = self.c_list_next_free_index_;
-        // set the correct index on the circle event
-        ce.set_index(circle_event_id);
-        let rc_ce = Rc::new(ce);
-        let _ = self.ce_by_id_.insert(circle_event_id.0, Rc::clone(&rc_ce));
-
-        let _ = self.ce_by_order_.insert(rc_ce);
-        self.c_list_next_free_index_.increment();
-        circle_event_id
+        let id = CircleEventIndex(self.all.len() as u32);
+        ce.set_index(id);
+        let x = (ce.lower_x(), ce.y(), id.0);
+        self.all.push(ce);
+        self.inactive.push(false);
+        self.heap.push(x);
+        let last = self.heap.len() - 1;
+        Self::raise(&mut self.heap, last, x);
+        id
     }
 
     #[inline(always)]
     pub(crate) fn is_active(&self, circle_event_id: CircleEventIndex) -> bool {
-        !self.inactive_circle_ids_.get_f(circle_event_id.usize())
+        !self.inactive[circle_event_id.usize()]
     }
 
     pub(crate) fn deactivate(&mut self, circle_event_id: Option<CircleEventIndex>) {
-        #[cfg(not(feature = "console_debug"))]
-        if let Some(circle_event_id) = circle_event_id {
-            self.inactive_circle_ids_
-                .set_grow(circle_event_id.usize(), true);
-        }
-        #[cfg(feature = "console_debug")]
-        if let Some(circle_event_id) = circle_event_id {
-            if !self.inactive_circle_ids_.get_f(circle_event_id.usize()) {
-                if self.ce_by_id_.contains_key(&circle_event_id.0) {
-                    tln!("deactivate {:?}", self.ce_by_id_[&circle_event_id.0]);
-                } else {
-                    tln!("circle {} not present", circle_event_id);
-                }
-                self.inactive_circle_ids_
-                    .set_grow(circle_event_id.usize(), true);
-            }
+        if let Some(id) = circle_event_id {
+            self.inactive[id.usize()] = true;
         }
     }
 
-    pub(crate) fn top(&self) -> Result<Option<&Rc<CircleEvent>>, BvError> {
+    pub(crate) fn top(&self) -> Result<Option<&CircleEvent>, BvError> {
         let c = self.peek();
-        if let Some(cc) = c {
-            let id = cc.index_.unwrap();
-            if !self.is_active(id) {
-                return Err(BvError::InternalError(format!(
-                    "Tried to use an inactive circle event {}, {}:{}",
-                    id.0,
-                    file!(),
-                    line!()
-                )));
-            }
+        if c.and_then(|c| c.index_).is_some_and(|id| !self.is_active(id)) {
+            return Err(BvError::InternalError(format!(
+                "Tried to use an inactive circle event, {}:{}",
+                file!(),
+                line!()
+            )));
         }
         Ok(c)
-    }
-
-    #[cfg(feature = "console_debug")]
-    pub(crate) fn dbg_ce(&self, cei: CircleEventIndex) {
-        if let Some(ce) = self.ce_by_id_.get(&cei.0) {
-            print!("{:?}", ce);
-        } else {
-            print!("{}: not found", cei);
-        }
-    }
-
-    /// Returns the number of circle events (both active and inactive)
-    /// Only used by test code.
-    #[allow(dead_code)]
-    #[cfg(any(test, feature = "console_debug"))]
-    pub(crate) fn len(&self) -> usize {
-        self.ce_by_order_.len()
     }
 }

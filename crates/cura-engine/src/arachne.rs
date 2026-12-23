@@ -276,7 +276,7 @@ impl Graph<'_> {
         let mut notes = String::new();
         if crate::dump::nodes() {
             notes = format!("seg 0 {}", segs.len());
-            segs.iter().for_each(|s| notes += &format!(" {} {}", s.from.x, s.from.y));
+            segs.iter().for_each(|s| notes += &format!(" {} {} {} {}", s.to.x, s.to.y, s.from.x, s.from.y));
             notes += &format!("\nvert 0 {}", verts.len());
             d.vertices().iter().for_each(|v| notes += &format!(" {} {}", v.x(), v.y()));
         }

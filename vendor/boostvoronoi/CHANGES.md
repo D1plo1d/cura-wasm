@@ -12,3 +12,6 @@ builder by Andrii Sydorchuk, under the Boost Software License 1.0 (see LICENSE).
 - Examples, benchmarks, optional features and most of the test data are left out.
 - Vertices are cut to whole units, and an edge between two that fall on the same unit is left out, which is how
   CuraEngine has Boost build its diagrams.
+- Circle events wait in a heap like that of GNU's `std::priority_queue`, so that events at the very same spot come up
+  in the same order.
+- A check that threw away some point-point-segment events is gone. Boost does not have it.
