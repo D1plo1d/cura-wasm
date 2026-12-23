@@ -1,3 +1,4 @@
+mod compare;
 mod pack;
 
 use cura_settings::{Choice, Layer, Printer, Stack};
@@ -49,6 +50,11 @@ fn main() {
         i += 1;
     }
     match (args.first().map(String::as_str), files.as_slice()) {
+        (Some("compare"), [a, b]) => {
+            let tolerance = changes.iter().find(|c| c.0 == "tolerance").map_or(0.001, |c| c.1.parse().unwrap());
+            let text = |f: &str| String::from_utf8_lossy(&fs::read(f).unwrap()).into_owned();
+            compare::compare(&text(a), &text(b), tolerance, true);
+        }
         (Some("pack"), [resources, materials, own, out]) => {
             pack::pack(Path::new(resources), Path::new(materials), Some(Path::new(own)), Path::new(out))
         }
