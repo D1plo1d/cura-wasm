@@ -92,6 +92,14 @@ jobs:
           printf '#!/bin/bash\nexec /lib64/ld-linux-x86-64.so.2 --library-path %s:%s/runtime/compat:%s/usr/lib/x86_64-linux-gnu %s/CuraEngine "$@"\n' $A $A $A $A > engine
           chmod +x engine
       - run: node web/test/exact.mjs ./engine cli/cura-cli
+      # Safari gives a worker 512 kB and takes several times as much of it as this program does.
+      - name: Small stacks
+        run: |
+          ulimit -s 128
+          export RUST_MIN_STACK=131072
+          for s in "support_structure=normal" "support_structure=tree" "infill_pattern=lightning"; do
+            cli/cura-cli slice web/dist/data creality_ender3 /tmp/small.gcode /tmp/cura-models/sample.stl -s support_enable=true -s $s
+          done
 
   speed:
     needs: app
