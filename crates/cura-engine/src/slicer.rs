@@ -561,8 +561,8 @@ mod tests {
         let l = slice(&m, 51, 0, &s).0;
         // The last cut only touches the top
         assert!(l[..49].iter().all(|s| s.area() == 1e8) && l[49].is_empty());
-        // One side missing
-        let m = Mesh::new(t[..30].iter().copied());
-        assert_eq!(slice(&m, 20, 0, &s).0[19].area(), 1e8);
+        // One side missing: only gaps of less than 10 mm are closed
+        let open = |size: f64| slice(&Mesh::new(t[..30].iter().map(|p| p.map(|c| c * size))), 20, 0, &s).0[19].area();
+        assert_eq!([open(1.0), open(0.9)], [0.0, 0.81e8]);
     }
 }

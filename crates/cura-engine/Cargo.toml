@@ -7,7 +7,7 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-boostvoronoi = "0.12.1"
+boostvoronoi = { version = "0.12.1", features = ["whole"] }
 cura-settings = { path = "../cura-settings" }
 miniz_oxide = "0.8"
 rayon = "1"

@@ -11,6 +11,7 @@
 
 use super::{ColorBits, ColorType, EdgeIndex, Vertex, VertexIndex};
 use crate::BvError;
+use std::cmp::Ordering;
 
 #[allow(dead_code)]
 impl VertexIndex {
@@ -34,15 +35,18 @@ impl Vertex {
         };
         Self {
             id_: id,
-            x_: x.trunc(),
-            y_: y.trunc(),
+            x_: if cfg!(feature = "whole") { x.trunc() } else { x },
+            y_: if cfg!(feature = "whole") { y.trunc() } else { y },
             incident_edge_: None,
             color_: color,
         }
     }
 
     pub(super) fn vertex_equality_predicate_eq(&self, other: &Self) -> bool {
-        self.x() == other.x() && self.y() == other.y()
+        let same = |a: f64, b: f64| {
+            a == b || !cfg!(feature = "whole") && crate::utils::ctypes::ulp_comparison(a, b, 128) == Ordering::Equal
+        };
+        same(self.x(), other.x()) && same(self.y(), other.y())
     }
 
     pub fn get_id(&self) -> VertexIndex {

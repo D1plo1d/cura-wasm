@@ -274,6 +274,17 @@ pub(crate) fn pps<I: InputType>(
             );
         }
     }
+    // All sites must be unique, or the dot calculation will be invalid
+    let (a, b) = (site3.point0(), site3.point1());
+    if !cfg!(feature = "whole") && point1 != point2 && ![point1, point2].iter().any(|p| *p == a || *p == b) {
+        let at = |p: Point<I>| (cast::<I, f64>(p.x), cast::<I, f64>(p.y));
+        let (a, b) = (at(a), at(b));
+        let v = (b.0 - a.0, b.1 - a.1);
+        let dot = ((c_event.x() - a.0) * v.0 + (c_event.y() - a.1) * v.1) / (v.0 * v.0 + v.1 * v.1);
+        // allow the dot to be [0..1] + some ULP fuzz
+        let beside = (0.0..=1.0).contains(&dot) || approx::ulps_eq!(0.0, dot) || approx::ulps_eq!(1.0, dot);
+        return beside.then_some(c_event);
+    }
     Some(c_event)
 }
 

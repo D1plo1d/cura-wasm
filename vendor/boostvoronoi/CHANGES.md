@@ -10,8 +10,8 @@ builder by Andrii Sydorchuk, under the Boost Software License 1.0 (see LICENSE).
   machines, and conversion to floating point takes the same steps as Boost's.
 - `frexp` and `ldexp` take a short way for ordinary numbers.
 - Examples, benchmarks, optional features and most of the test data are left out.
-- Vertices are cut to whole units, and an edge between two that fall on the same unit is left out, which is how
-  CuraEngine has Boost build its diagrams.
+- The feature `whole`, which the slicer uses, builds diagrams the way CuraEngine has Boost build them: vertices are
+  cut to whole units, an edge between two that fall on the same unit is left out, and a check that throws away wrong
+  point-point-segment events is off, since Boost lacks it.
 - Circle events wait in a heap like that of GNU's `std::priority_queue`, so that events at the very same spot come up
   in the same order.
-- A check that threw away some point-point-segment events is gone. Boost does not have it.
