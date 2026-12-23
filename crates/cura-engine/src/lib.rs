@@ -4,6 +4,7 @@ pub mod arachne;
 pub mod areas;
 pub mod beading;
 pub mod cfg;
+pub mod clipper;
 pub mod gcode;
 pub mod geo;
 pub mod infill;
