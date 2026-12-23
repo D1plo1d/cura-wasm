@@ -163,6 +163,8 @@ struct Graph<'a> {
     junctions: Vec<Junction>,
     next_id: u32,
     out: Vec<Vec<Line>>,
+    /// How many nodes and edges there were when the skeleton was finished
+    built: (usize, usize),
 }
 
 /// The walls inside `outline`, from the outer one in.
@@ -177,6 +179,7 @@ pub fn walls(outline: &Shape, s: &Settings) -> Vec<Vec<Line>> {
         junctions: vec![],
         next_id: 0,
         out: vec![],
+        built: (0, 0),
     };
     if !g.construct(outline) {
         return vec![];
@@ -190,6 +193,16 @@ pub fn walls(outline: &Shape, s: &Settings) -> Vec<Vec<Line>> {
 }
 
 impl Graph<'_> {
+    // CuraEngine keeps nodes and edges in lists. While it builds the skeleton it adds to the front,
+    // later to the back, and it goes through them in that order.
+    #[inline(always)]
+    fn nth_node(&self, k: usize) -> u32 {
+        (if k < self.built.0 { self.built.0 - 1 - k } else { k }) as u32
+    }
+    #[inline(always)]
+    fn nth_edge(&self, k: usize) -> u32 {
+        (if k < self.built.1 { self.built.1 - 1 - k } else { k }) as u32
+    }
     #[inline(always)]
     fn from(&self, e: u32) -> &Node {
         &self.n[self.e[e as usize].from as usize]
@@ -454,8 +467,10 @@ impl Graph<'_> {
         }
 
         // Quads that start in the same pointed corner each get a node of their own.
+        self.built = (self.n.len(), self.e.len());
         let mut seen = vec![false; self.n.len()];
-        for i in 0..self.e.len() {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k) as usize;
             let Edge { prev, from, twin, .. } = self.e[i];
             if prev == NONE {
                 if std::mem::replace(&mut seen[from as usize], true) {
@@ -499,7 +514,8 @@ impl Graph<'_> {
 
     fn collapse_small(&mut self) {
         let close = |g: &Self, a: u32, b: u32| shorter(sub(g.n[a as usize].p, g.n[b as usize].p), 5);
-        for start in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let start = self.nth_edge(k);
             if self.edge(start).dead || self.edge(start).prev != NONE {
                 continue;
             }
@@ -650,6 +666,21 @@ impl Graph<'_> {
         }
         count
     }
+    /// `isMultiIntersection`
+    fn crossing(&self, n: u32) -> bool {
+        let first = self.n[n as usize].edge;
+        let (mut e, mut count) = (first, 0);
+        loop {
+            if e == NONE {
+                return false;
+            }
+            count += self.edge(e).central as usize;
+            e = self.around(e);
+            if e == first {
+                return count > 2;
+            }
+        }
+    }
     fn end_of_central(&self, e: u32) -> bool {
         self.edge(e).central && !self.onward(e).iter().any(|&o| self.edge(o).central)
     }
@@ -692,7 +723,8 @@ impl Graph<'_> {
     }
 
     fn fill_gaps_between_central(&mut self) {
-        for i in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k);
             if !self.edge(i).dead && self.end_of_central(i) {
                 let beads = self.to(i).beads;
                 self.fill_gap(i, beads, 0, 0);
@@ -731,7 +763,8 @@ impl Graph<'_> {
 
     fn make_transitions(&mut self) {
         // Where the number of lines changes
-        for i in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k);
             let e = *self.edge(i);
             let (a, b) = (*self.from(i), *self.to(i));
             if e.dead || !e.central || a.r >= b.r || a.beads >= b.beads {
@@ -749,7 +782,8 @@ impl Graph<'_> {
             self.mids.push(list);
         }
         self.filter_transitions();
-        for i in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k);
             let m = self.edge(i).mids;
             if self.edge(i).dead || m == NONE {
                 continue;
@@ -762,7 +796,8 @@ impl Graph<'_> {
     }
 
     fn filter_transitions(&mut self) {
-        for i in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k);
             let m = self.edge(i).mids;
             if self.edge(i).dead || m == NONE || self.mids[m as usize].is_empty() {
                 continue;
@@ -968,7 +1003,8 @@ impl Graph<'_> {
     }
 
     fn apply_transitions(&mut self) {
-        for i in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k);
             let e = *self.edge(i);
             if e.dead || self.edge(e.twin).ends == NONE {
                 continue;
@@ -986,7 +1022,8 @@ impl Graph<'_> {
             let own = self.edge(i).ends as usize;
             self.ends[own].extend(list.into_iter().map(|t| End { pos: len - t.pos, ..t }));
         }
-        for i in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k);
             let e = *self.edge(i);
             if e.dead || e.ends == NONE {
                 continue;
@@ -1073,7 +1110,8 @@ impl Graph<'_> {
 
     fn make_lines(&mut self) {
         let mut mids: Vec<((Reverse<i32>, bool, C), u32)> = vec![];
-        for i in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k);
             let e = *self.edge(i);
             if e.dead || e.prev == NONE || e.next == NONE || !self.upward(i) {
                 continue;
@@ -1121,7 +1159,8 @@ impl Graph<'_> {
             let e = if a.r == b.r && a.beading != NONE && b.beading == NONE { self.edge(e).twin } else { e };
             self.propagate_down(e);
         }
-        for i in 0..self.e.len() as u32 {
+        for k in 0..self.e.len() {
+            let i = self.nth_edge(k);
             if !self.edge(i).dead {
                 self.junctions_on(i);
             }
@@ -1140,9 +1179,6 @@ impl Graph<'_> {
             b.from_top += len;
             self.beadings.push(b);
             self.n[from].beading = self.beadings.len() as u32 - 1;
-            return;
-        }
-        if own == top {
             return;
         }
         let (t, b) = (&self.beadings[top as usize], &self.beadings[own as usize]);
@@ -1188,21 +1224,21 @@ impl Graph<'_> {
     }
 
     fn nearest_beading(&self, n: u32, max: C) -> Option<u32> {
-        let mut heap = std::collections::BinaryHeap::new();
+        let mut heap = crate::stl::Queue::new(|a: &(C, u32), b: &(C, u32)| a.0 > b.0);
         let first = self.n[n as usize].edge;
         let mut e = first;
         for _ in 0..1000 {
             if e == NONE {
                 break;
             }
-            heap.push(Reverse((self.len(e), e)));
+            heap.push((self.len(e), e));
             e = self.around(e);
             if e == first {
                 break;
             }
         }
         for _ in 0..1000 {
-            let Reverse((d, e)) = heap.pop()?;
+            let (d, e) = heap.pop()?;
             if d > max {
                 return None;
             }
@@ -1210,7 +1246,7 @@ impl Graph<'_> {
                 return Some(self.to(e).beading);
             }
             for o in self.onward(e) {
-                heap.push(Reverse((d + self.len(o), o)));
+                heap.push((d + self.len(o), o));
             }
         }
         None
@@ -1237,7 +1273,7 @@ impl Graph<'_> {
         }
         // The very middle is easily missed by a micron.
         let up = (k + 1) as usize;
-        if k >= 0 && up < n && bead.at[up] <= start_r + 5 && bead.thickness < start_r + 5 {
+        if up < n && bead.at[up] <= start_r + 5 && bead.thickness < start_r + 5 {
             k += 1;
         }
         while k >= 0 {
@@ -1266,7 +1302,10 @@ impl Graph<'_> {
         let mut passed = vec![false; self.e.len()];
         let mut from: Vec<Junction> = vec![];
         let mut to: Vec<Junction> = vec![];
-        for first in 0..self.e.len() as u32 {
+        // The original takes them from a set of addresses in memory. What comes out of that first is
+        // what went in last, unless two addresses happen to fall together.
+        for k in (0..self.e.len()).rev() {
+            let first = self.nth_edge(k);
             if self.edge(first).dead || self.edge(first).prev != NONE || done[first as usize] {
                 continue;
             }
@@ -1326,8 +1365,8 @@ impl Graph<'_> {
                         if odd && passed[self.edge(next).twin as usize] {
                             continue;
                         }
-                        let a3 = ao && self.central_edges(sn) > 2;
-                        let b3 = bo && self.central_edges(en) > 2;
+                        let a3 = ao && self.crossing(sn);
+                        let b3 = bo && self.crossing(en);
                         passed[next as usize] = true;
                         self.segment(a, b, odd, new_domain, a3, b3);
                     }
@@ -1366,12 +1405,14 @@ impl Graph<'_> {
 
     /// Spots too round and small for a line get a dot.
     fn dots(&mut self) {
+        use std::f64::consts::TAU;
+        let wrap = |a: f64| (a % TAU + TAU) % TAU;
         let dot = |p: Pt, w: C, inset: usize| {
             let r = (w / 8) as f64;
             let j = (0..=6)
-                .map(|i| (i % 6) as f64 * std::f64::consts::TAU / 6.0)
+                .map(|i| wrap((i % 6) as f64 * wrap(TAU / 6.0)))
                 .map(|a| Junction {
-                    p: pt(p.x as C + (a.cos() * r) as C, p.y as C + (a.sin() * r) as C),
+                    p: pt(p.x as C + near(r * a.cos()), p.y as C + near(r * a.sin())),
                     w: w as i32,
                     inset: inset as u16,
                 })
@@ -1379,7 +1420,8 @@ impl Graph<'_> {
             Line { inset: inset as u16, odd: true, closed: false, j }
         };
         let mut centres: Vec<(V, C, C)> = vec![];
-        for i in 0..self.n.len() as u32 {
+        for k in 0..self.n.len() {
+            let i = self.nth_node(k);
             let n = self.n[i as usize];
             if n.beading == NONE || n.edge == NONE {
                 continue;
@@ -1399,7 +1441,8 @@ impl Graph<'_> {
             }
             let max = self.s.beads.inner * 3 / 2;
             let v = V { x: n.p.x as C, y: n.p.y as C };
-            match centres.iter_mut().find(|c| dist2(pt(c.0.x / c.2, c.0.y / c.2), n.p) < max * max) {
+            // The original forgets to divide the sum by how many there are, so a third never joins.
+            match centres.iter_mut().find(|c| V { x: c.0.x - v.x, y: c.0.y - v.y }.len2() < max * max) {
                 Some(c) => *c = (V { x: c.0.x + v.x, y: c.0.y + v.y }, c.1 + w, c.2 + 1),
                 None => centres.push((v, w, 1)),
             }
@@ -1462,10 +1505,13 @@ fn parabola(p: Pt, seg: Seg, s: Pt, e: Pt, step: C, angle: f64) -> SmallVec<[Pt;
         out.push(e);
         return out;
     }
-    let (ux, uy) = (-down.y as f64 / d as f64, down.x as f64 / d as f64);
+    // `PointMatrix`, whose length is not rounded as `d` is
+    let (ux, uy) = (-down.y as f64, down.x as f64);
+    let f = (ux * ux + uy * uy).sqrt();
+    let (ux, uy) = (ux / f, uy / f);
     let place = |x: C, y: C| {
         let (x, y) = (x as f64, y as f64);
-        pt(foot.x as C + (x * ux - y * uy) as C, foot.y as C + (x * uy + y * ux) as C)
+        pt(foot.x as C + near(x * ux + y * -uy), foot.y as C + near(x * uy + y * ux))
     };
     let mark = ((angle * 0.5).atan() * d as f64) as C;
     let h = mark * mark / (2 * d) + d / 2;
