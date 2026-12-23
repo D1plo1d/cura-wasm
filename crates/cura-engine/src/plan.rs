@@ -328,9 +328,6 @@ impl<'a> Planner<'a> {
     fn new(j: &'a Job<'a>, i: usize, number: i32, z: C, height: C) -> Planner<'a> {
         let c = j.cfg;
         let mut start = pt(c.layer_start_x, c.layer_start_y);
-        if !c.machine_center_is_zero && j.belt.is_none() {
-            start = pt(c.layer_start_x - c.machine_width / 2, c.layer_start_y - c.machine_depth / 2);
-        }
         let belt_line = j.belt.map(|b| (b.line(z) + b.strip(height)) as i32);
         if let Some(l) = belt_line {
             // Begin at the belt, where the first strip of plastic has to stick.
@@ -660,11 +657,7 @@ impl<'a> Planner<'a> {
                 return (h >> 33) as usize % n;
             }
             "back" => {
-                let mut p = if c.z_seam_relative || c.machine_center_is_zero || self.j.belt.is_some() {
-                    pt(c.z_seam_x, c.z_seam_y)
-                } else {
-                    pt(c.z_seam_x - c.machine_width / 2, c.z_seam_y - c.machine_depth / 2)
-                };
+                let mut p = pt(c.z_seam_x, c.z_seam_y);
                 if self.j.belt.is_some() {
                     p = pt(center.x as C, center.y as C + 1_000_000);
                 } else if c.z_seam_relative {

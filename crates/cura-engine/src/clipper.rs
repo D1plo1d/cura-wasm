@@ -8,6 +8,7 @@
 //! The original is under the Boost Software License: <http://www.boost.org/LICENSE_1_0.txt>
 
 use crate::geo::{pt, Poly, Pt, C};
+use crate::stl::sort;
 use std::cell::RefCell;
 use std::collections::BinaryHeap;
 
@@ -288,119 +289,6 @@ fn step(p: Pt, a: Pt, b: Pt, r: &mut i32) -> bool {
         }
     }
     false
-}
-
-/// `std::sort` of GNU's C++ library: which of two equals comes first is up to it, and it shows.
-pub fn sort<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool + Copy) {
-    const SMALL: usize = 16;
-    fn shift<T: Copy>(v: &mut [T], mut i: usize, less: impl Fn(&T, &T) -> bool) {
-        let x = v[i];
-        while less(&x, &v[i - 1]) {
-            v[i] = v[i - 1];
-            i -= 1;
-        }
-        v[i] = x;
-    }
-    fn insertion<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool + Copy) {
-        for i in 1..v.len() {
-            if less(&v[i], &v[0]) {
-                v[..=i].rotate_right(1);
-            } else {
-                shift(v, i, less);
-            }
-        }
-    }
-    fn sift<T: Copy>(v: &mut [T], mut hole: usize, x: T, less: impl Fn(&T, &T) -> bool) {
-        let (top, n) = (hole, v.len());
-        let mut c = hole;
-        while (c as isize) < (n as isize - 1) / 2 {
-            c = 2 * (c + 1);
-            if less(&v[c], &v[c - 1]) {
-                c -= 1;
-            }
-            v[hole] = v[c];
-            hole = c;
-        }
-        if n & 1 == 0 && c as isize == (n as isize - 2) / 2 {
-            c = 2 * (c + 1);
-            v[hole] = v[c - 1];
-            hole = c - 1;
-        }
-        while hole > top {
-            let up = (hole - 1) / 2;
-            if !less(&v[up], &x) {
-                break;
-            }
-            v[hole] = v[up];
-            hole = up;
-        }
-        v[hole] = x;
-    }
-    fn intro<T: Copy>(mut v: &mut [T], mut depth: u32, less: impl Fn(&T, &T) -> bool + Copy) {
-        while v.len() > SMALL {
-            let n = v.len();
-            if depth == 0 {
-                for i in (0..=(n - 2) / 2).rev() {
-                    let x = v[i];
-                    sift(v, i, x, less);
-                }
-                for i in (1..n).rev() {
-                    let x = v[i];
-                    v[i] = v[0];
-                    sift(&mut v[..i], 0, x, less);
-                }
-                return;
-            }
-            depth -= 1;
-            let (a, b, c) = (1, n / 2, n - 1);
-            let m = if less(&v[a], &v[b]) {
-                if less(&v[b], &v[c]) {
-                    b
-                } else if less(&v[a], &v[c]) {
-                    c
-                } else {
-                    a
-                }
-            } else if less(&v[a], &v[c]) {
-                a
-            } else if less(&v[b], &v[c]) {
-                c
-            } else {
-                b
-            };
-            v.swap(0, m);
-            let (mut i, mut j) = (1, n);
-            loop {
-                while less(&v[i], &v[0]) {
-                    i += 1;
-                }
-                j -= 1;
-                while less(&v[0], &v[j]) {
-                    j -= 1;
-                }
-                if i >= j {
-                    break;
-                }
-                v.swap(i, j);
-                i += 1;
-            }
-            let (l, r) = v.split_at_mut(i);
-            intro(r, depth, less);
-            v = l;
-        }
-    }
-    if v.len() < 2 {
-        return;
-    }
-    intro(v, 2 * v.len().ilog2(), less);
-    if v.len() > SMALL {
-        insertion(&mut v[..SMALL], less);
-        for i in SMALL..v.len() {
-            shift(v, i, less);
-        }
-    } else {
-        insertion(v, less);
-    }
 }
 
 impl Default for Clipper {

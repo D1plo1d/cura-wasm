@@ -5,6 +5,7 @@ pub mod areas;
 pub mod beading;
 pub mod cfg;
 pub mod clipper;
+pub mod dump;
 pub mod gcode;
 pub mod geo;
 pub mod infill;
@@ -12,6 +13,7 @@ pub mod mesh;
 pub mod plan;
 pub mod route;
 pub mod slicer;
+pub mod stl;
 pub mod time;
 mod tree;
 pub mod walls;
@@ -65,35 +67,49 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     // Where the models are, turned for a belt if there is one
     let angle = c.belt.map(f64::to_radians);
     let turn = angle.map(Belt::turn);
-    let meshes: Vec<Mesh> = models
+    let mut meshes: Vec<Mesh> = models
         .par_iter()
         .map(|m| {
             let mut t = m.place;
-            let s = [c.material_shrinkage_percentage_xy, c.material_shrinkage_percentage_z];
-            if s.iter().all(|s| *s > 0.5) && s.iter().any(|s| *s != 1.0) {
-                t = compose(&t, &[s[0], 0.0, 0.0, 0.0, s[0], 0.0, 0.0, 0.0, s[1], 0.0, 0.0, 0.0]);
-            }
+            // Turned and scaled first, then moved by whole microns, as CuraEngine does.
+            let mut by = [t[9], t[10], t[11]].map(|c| near(c * 1000.0));
             if let Some(r) = &turn {
                 t = compose(&t, r);
+                by = [0; 3];
+            } else {
+                t[9..].fill(0.0);
+                if !c.machine_center_is_zero {
+                    by[0] += c.machine_width / 2;
+                    by[1] += c.machine_depth / 2;
+                }
             }
             let corners = m.model.corners.iter().map(|p| apply(&t, p.map(|c| c as f64)));
             // A mirrored model has its triangles inside out.
             let d = |a: usize, b: usize| t[a] * t[b];
             let det = t[0] * (d(4, 8) - d(5, 7)) - t[1] * (d(3, 8) - d(5, 6)) + t[2] * (d(3, 7) - d(4, 6));
-            if det < 0.0 {
+            let mut mesh = if det < 0.0 {
                 let all: Vec<[f64; 3]> = corners.collect();
                 Mesh::new(all.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]))
             } else {
                 Mesh::new(corners)
-            }
+            };
+            mesh.shift(by[0], by[1], by[2]);
+            mesh
         })
         .filter(|m| !m.f.is_empty())
         .collect();
     if meshes.is_empty() {
         return Err("There is nothing to slice.".into());
     }
+    let shrink = [c.material_shrinkage_percentage_xy, c.material_shrinkage_percentage_z];
+    if shrink.iter().all(|s| *s > 0.5) && shrink.iter().any(|s| *s != 1.0) {
+        let edge = |f: fn(&Mesh) -> [i32; 2], g: fn(i32, i32) -> i32| {
+            meshes.iter().map(f).reduce(|a, b| [g(a[0], b[0]), g(a[1], b[1])]).unwrap().map(|c| c as C)
+        };
+        let (a, b) = (edge(|m| [m.min.x, m.min.y], i32::min), edge(|m| [m.max.x, m.max.y], i32::max));
+        meshes.iter_mut().for_each(|m| m.scale(shrink[0], shrink[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2));
+    }
     let low = meshes.iter().map(|m| m.min.z).min().unwrap();
-    let high = meshes.iter().map(|m| m.max.z).max().unwrap();
     // On a bed, height zero is the bed. On a belt the first layer is wherever the model begins.
     let base = if angle.is_some() { low as C } else { 0 };
     let belt = angle.map(|angle| Belt { angle, start: base, flip_x: c.machine_belt_flip_x });
@@ -104,23 +120,35 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
 
     let first = if belt.is_some() { c.layer_height } else { c.layer_height_0 };
     let heights = Heights { first, step: c.layer_height };
-    let top = high as C - base;
-    let n = if top <= 0 { 0 } else { ((top - first).max(0) / c.layer_height + 1) as usize };
+    let tolerance = match c.slicing_tolerance.as_str() {
+        "exclusive" => slicer::Tolerance::Exclusive,
+        "inclusive" => slicer::Tolerance::Inclusive,
+        _ => slicer::Tolerance::Middle,
+    };
+    let count = |m: &Mesh| slicer::layer_count(m.max.z as C - base, first, c.layer_height, tolerance);
+    let n = meshes.iter().map(count).max().unwrap();
     if n == 0 {
         return Err("The model lies below the bed.".into());
     }
     if n > 100_000 {
         return Err("There are too many layers.".into());
     }
-    let cut = |i: usize| -> i32 {
-        let (t, h) = (heights.top(i), heights.thickness(i));
-        let z = if c.slicing_tolerance == "middle" || c.slicing_tolerance.is_empty() { t - h / 2 } else { t };
-        (z + base) as i32
+    let cutting = slicer::Settings {
+        first,
+        step: c.layer_height,
+        tolerance,
+        simplify: c.simplify_plain(),
+        min_length: c.minimum_polygon_circumference,
+        stitch: true,
+        stitch_more: c.meshfix_extensive_stitching,
+        keep_open: c.meshfix_keep_open_polygons,
+        xy_offset: c.xy_offset,
+        xy_offset_0: if belt.is_some() { c.xy_offset } else { c.xy_offset_layer_0 },
+        hole_offset: c.hole_xy_offset,
+        hole_offset_max_diameter: c.hole_xy_offset_max_diameter,
     };
-    let cuts: Vec<i32> = (0..n).map(cut).collect();
-    let simplify = c.simplify_plain();
-    let min_length = c.minimum_polygon_circumference.max(1);
-    let mut outlines: Vec<Vec<Shape>> = meshes.iter().map(|m| slicer::slice(m, &cuts, &simplify, min_length)).collect();
+    let mut outlines: Vec<Vec<Shape>> = meshes.iter().map(|m| slicer::slice(m, n, base, &cutting)).collect();
+    outlines.iter().flat_map(|o| o.iter().enumerate()).for_each(|(i, s)| dump::shape("slice", i, s));
     if let Some(b) = &belt {
         // What reaches through the belt cannot be printed.
         for o in &mut outlines {

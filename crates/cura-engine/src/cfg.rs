@@ -86,7 +86,7 @@ settings! {
         layer_height layer_height_0 layer_0_z_overlap wall_line_width_0 wall_line_width_x skin_line_width
         infill_line_width skirt_brim_line_width support_line_width support_roof_line_width support_bottom_line_width
         roofing_line_width ironing_line_spacing ironing_inset
-        xy_offset xy_offset_layer_0 hole_xy_offset wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
+        xy_offset xy_offset_layer_0 hole_xy_offset hole_xy_offset_max_diameter wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
         min_feature_size min_bead_width wall_transition_length min_even_wall_line_width min_odd_wall_line_width
         min_wall_line_width wall_transition_filter_distance wall_transition_filter_deviation
         meshfix_maximum_resolution meshfix_maximum_deviation meshfix_maximum_travel_resolution
@@ -158,7 +158,7 @@ settings! {
         support_tree_limit_branch_reach
         machine_center_is_zero machine_heated_bed relative_extrusion machine_firmware_retract
         material_bed_temp_prepend material_print_temp_prepend material_bed_temp_wait material_print_temp_wait
-        meshfix_union_all meshfix_union_all_remove_holes
+        meshfix_union_all meshfix_union_all_remove_holes meshfix_extensive_stitching meshfix_keep_open_polygons
         alternate_extra_perimeter fill_outline_gaps optimize_wall_printing_order z_seam_relative z_seam_on_vertex
         infill_before_walls zig_zaggify_infill skin_no_small_gaps_heuristic small_skin_on_surface
         skin_monotonic roofing_monotonic ironing_enabled ironing_only_highest_layer

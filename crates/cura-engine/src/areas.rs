@@ -182,19 +182,16 @@ fn fuzz(walls: &mut [Vec<Line>], outline: &Shape, layer: usize, cfg: &Cfg) {
 
 /// Outlines to parts with walls, for one layer of one model.
 pub fn walls_of(outline: &Shape, i: usize, cfg: &Cfg) -> Layer {
-    let xy = if i == 0 && cfg.belt.is_none() { cfg.xy_offset_layer_0 } else { cfg.xy_offset };
-    let mut o = if xy != 0 { outline.offset(xy) } else { outline.clone() };
-    if cfg.hole_xy_offset != 0 {
-        let (mut solid, mut holes): (Vec<Poly>, Vec<Poly>) = o.even_odd().0.into_iter().partition(|p| area(p) > 0.0);
-        holes.iter_mut().for_each(|h| h.reverse());
-        holes = Shape(holes).offset(cfg.hole_xy_offset).0;
-        solid = Shape(solid).difference(&Shape(holes)).0;
-        o = Shape(solid);
-    }
-    let mut parts = o.parts(cfg.meshfix_union_all || cfg.meshfix_union_all_remove_holes);
-    if cfg.meshfix_union_all_remove_holes {
-        parts.iter_mut().for_each(|p| p.0.truncate(1));
-    }
+    let flat = cfg.meshfix_union_all_remove_holes;
+    let parts = if flat {
+        // Everything turned the same way round, nothing cuts a hole.
+        let mut o = outline.clone();
+        o.0.iter_mut().filter(|p| area(p) >= 0.0).for_each(|p| p.reverse());
+        o.parts(true)
+    } else {
+        outline.parts(cfg.meshfix_union_all)
+    };
+    parts.iter().for_each(|p| crate::dump::shape("parts", i, p));
     let mut count = cfg.wall_line_count.max(0) as usize;
     let vase = cfg.magic_spiralize && i >= cfg.initial_bottom_layers as usize;
     if cfg.magic_spiralize && !vase && i % 2 == 1 {

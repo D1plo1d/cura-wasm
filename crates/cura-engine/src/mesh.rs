@@ -1,6 +1,7 @@
 //! Models: STL, OBJ and 3MF files as triangles with shared corners.
 
 use crate::geo::{FxMap, C};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// A point in millimetres, as read from a file.
@@ -250,13 +251,21 @@ pub struct Point3 {
     pub z: i32,
 }
 
-/// Triangles that know which edges they share, ready to be sliced.
+/// `MM2INT`
+#[inline]
+pub fn micron(mm: f64) -> C {
+    (mm * 1000.0 + 0.5 * ((mm > 0.0) as i32 - (mm < 0.0) as i32) as f64) as C
+}
+
+/// Triangles that know their neighbours, ready to be sliced.
 pub struct Mesh {
     pub v: Vec<Point3>,
     pub f: Vec<[u32; 3]>,
-    /// Each triangle's edges: from corner k to the next
-    pub e: Vec<[u32; 3]>,
-    pub edges: usize,
+    /// The triangle beyond each side, from corner k to the next, or `u32::MAX`
+    pub other: Vec<[u32; 3]>,
+    /// Which triangles meet at each corner: where its list starts, and the lists
+    start: Vec<u32>,
+    faces: Vec<u32>,
     pub min: Point3,
     pub max: Point3,
 }
@@ -266,12 +275,13 @@ impl Mesh {
     pub fn new(corners: impl Iterator<Item = [f64; 3]>) -> Mesh {
         const MELD: C = 30;
         let mut v: Vec<Point3> = vec![];
-        let mut cells: FxMap<(i32, i32, i32), smallvec::SmallVec<[u32; 2]>> = FxMap::default();
+        let mut cells: FxMap<u32, smallvec::SmallVec<[u32; 2]>> = FxMap::default();
         let mut ids: Vec<u32> = vec![];
         for p in corners {
-            let [x, y, z] = p.map(|c| (c * 1000.0).round().clamp(-1e9, 1e9) as i32);
-            let cell = [x, y, z].map(|c| (c as C + MELD / 2).div_euclid(MELD) as i32);
-            let list = cells.entry((cell[0], cell[1], cell[2])).or_default();
+            let [x, y, z] = p.map(|c| micron(c).clamp(-1_000_000_000, 1_000_000_000) as i32);
+            // `pointHash`, which also says who may be compared with whom
+            let cell = [x, y, z].map(|c| (c as C + MELD / 2) / MELD);
+            let list = cells.entry((cell[0] ^ (cell[1] << 10) ^ (cell[2] << 20)) as u32).or_default();
             let near = |q: &Point3| {
                 let d = [(q.x - x) as C, (q.y - y) as C, (q.z - z) as C];
                 d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= MELD * MELD
@@ -290,23 +300,93 @@ impl Mesh {
             .map(|c| [c[0], c[1], c[2]])
             .filter(|c| c[0] != c[1] && c[1] != c[2] && c[2] != c[0])
             .collect();
-        let mut known: FxMap<(u32, u32), u32> = FxMap::default();
-        known.reserve(f.len() * 3 / 2);
-        let e = f
-            .iter()
-            .map(|c| {
-                std::array::from_fn(|k| {
-                    let (a, b) = (c[k], c[(k + 1) % 3]);
-                    let n = known.len() as u32;
-                    *known.entry((a.min(b), a.max(b))).or_insert(n)
-                })
-            })
-            .collect();
-        let edges = known.len();
+        let mut start = vec![0u32; v.len() + 1];
+        f.iter().flatten().for_each(|&i| start[i as usize + 1] += 1);
+        for i in 1..start.len() {
+            start[i] += start[i - 1];
+        }
+        let mut at = start.clone();
+        let mut faces = vec![0u32; f.len() * 3];
+        for (i, c) in f.iter().enumerate() {
+            for &k in c {
+                faces[at[k as usize] as usize] = i as u32;
+                at[k as usize] += 1;
+            }
+        }
         let fold = |g: fn(i32, i32) -> i32, s: i32| {
             v.iter().fold(Point3 { x: s, y: s, z: s }, |a, p| Point3 { x: g(a.x, p.x), y: g(a.y, p.y), z: g(a.z, p.z) })
         };
         let (min, max) = (fold(i32::min, i32::MAX), fold(i32::max, i32::MIN));
-        Mesh { v, f, e, edges, min, max }
+        let mut m = Mesh { v, f, other: vec![], start, faces, min, max };
+        m.other = (0..m.f.len())
+            .into_par_iter()
+            .with_min_len(4096)
+            .map(|i| {
+                let c = m.f[i];
+                std::array::from_fn(|k| m.across(c[k], c[(k + 1) % 3], i as u32, c[(k + 2) % 3]))
+            })
+            .collect();
+        m
+    }
+
+    /// The triangles that meet at a corner
+    pub fn around(&self, v: u32) -> &[u32] {
+        &self.faces[self.start[v as usize] as usize..self.start[v as usize + 1] as usize]
+    }
+
+    /// `getFaceIdxWithPoints`: the triangle that shares a side with triangle `not`, whose third
+    /// corner is `tip`. Where more than two meet, the one at the smallest angle.
+    fn across(&self, a: u32, b: u32, not: u32, tip: u32) -> u32 {
+        let mut all = self.around(a).iter().copied().filter(|&f| f != not && self.f[f as usize].contains(&b));
+        let Some(first) = all.next() else { return u32::MAX };
+        let Some(second) = all.next() else { return first };
+        type D3 = [f64; 3];
+        let to = |i: u32| -> D3 {
+            let (p, q) = (self.v[i as usize], self.v[a as usize]);
+            [(p.x - q.x) as f64, (p.y - q.y) as f64, (p.z - q.z) as f64]
+        };
+        let cross = |a: D3, b: D3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let dot = |a: D3, b: D3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let v0 = to(b);
+        let len = dot(v0, v0).sqrt();
+        let n = v0.map(|c| c / len);
+        let n0 = cross(to(tip), v0);
+        let mut best = (1000.0, u32::MAX);
+        for f in [first, second].into_iter().chain(all) {
+            let Some(third) = self.f[f as usize].into_iter().find(|&c| c != a && c != b) else { continue };
+            let n1 = cross(v0, to(third));
+            let mut angle = dot(n, cross(n0, n1)).atan2(dot(n0, n1));
+            if angle < 0.0 {
+                angle += 2.0 * std::f64::consts::PI;
+            }
+            if angle < best.0 {
+                best = (angle, f);
+            }
+        }
+        best.1
+    }
+
+    pub fn shift(&mut self, x: C, y: C, z: C) {
+        let go = |p: &mut Point3| {
+            p.x += x as i32;
+            p.y += y as i32;
+            p.z += z as i32;
+        };
+        self.v.iter_mut().for_each(go);
+        go(&mut self.min);
+        go(&mut self.max);
+    }
+
+    /// `scaleFromBottom`: makes up for shrinking, away from the point `x`, `y` on the bed.
+    pub fn scale(&mut self, xy: f64, z: f64, x: C, y: C) {
+        let (dx, dy) = ((xy - 1.0) * -x as f64, (xy - 1.0) * -y as f64);
+        let go = |p: &mut Point3| {
+            p.x = (xy * p.x as f64 + dx) as i32;
+            p.y = (xy * p.y as f64 + dy) as i32;
+            p.z = (z * p.z as f64) as i32;
+        };
+        self.v.iter_mut().for_each(go);
+        go(&mut self.min);
+        go(&mut self.max);
     }
 }

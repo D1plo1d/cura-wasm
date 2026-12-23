@@ -90,9 +90,11 @@ fn main() {
                     let (a, b) = m.bounds();
                     let mut place = cura_engine::mesh::IDENTITY;
                     // In the middle of the bed, or at the start of the belt
-                    place[9] = -(a[0] + b[0]) as f64 / 2.0;
-                    place[10] = if belt { -a[1] as f64 + 5.0 } else { -(a[1] + b[1]) as f64 / 2.0 };
-                    place[11] = -a[2] as f64;
+                    let [a, b] = [a, b].map(|p| p.map(|c| cura_engine::mesh::micron(c as f64)));
+                    let middle = |k: usize| (-a[k] - (b[k] - a[k]) / 2) as f64 / 1000.0;
+                    place[9] = middle(0);
+                    place[10] = if belt { -a[1] as f64 / 1000.0 + 5.0 } else { middle(1) };
+                    place[11] = -a[2] as f64 / 1000.0;
                     cura_engine::Placed { model: m, place }
                 })
                 .collect();

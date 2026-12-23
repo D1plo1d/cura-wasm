@@ -160,17 +160,17 @@ impl<'a> Writer<'a> {
                 let (x, y, z) = b.machine(p, z);
                 [x + self.shift.0 as f64 / 1000.0, y, z]
             }
-            None => [
-                (p.x as C + self.shift.0) as f64 / 1000.0,
-                (p.y as C + self.shift.1) as f64 / 1000.0,
-                z as f64 / 1000.0,
-            ],
+            None => [p.x as f64 / 1000.0, p.y as f64 / 1000.0, z as f64 / 1000.0],
         }
     }
     fn trace(&mut self, p: Pt, z: C, feature: u32, width: f64, speed: f64) {
         let (x, y, h) = match &self.belt {
             Some(b) => b.model(p, z),
-            None => (p.x as f64 / 1000.0, p.y as f64 / 1000.0, z as f64 / 1000.0),
+            // The view has its origin in the middle of the bed.
+            None => {
+                let (x, y) = (p.x as C - self.shift.0, p.y as C - self.shift.1);
+                (x as f64 / 1000.0, y as f64 / 1000.0, z as f64 / 1000.0)
+            }
         };
         let bits = feature | ((width / 10.0).round() as u32).min(4095) << 8 | (speed.round() as u32).min(4095) << 20;
         self.out.path.extend([x as f32, y as f32, h as f32, f32::from_bits(bits)]);

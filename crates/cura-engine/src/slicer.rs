@@ -1,26 +1,84 @@
 //! Cuts a mesh into closed outlines, one set per layer: CuraEngine's `Slicer`.
 
 use crate::geo::*;
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, Point3};
+use crate::stl::Queue;
 use rayon::prelude::*;
 use std::cell::RefCell;
+
+const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tolerance {
+    Middle,
+    Exclusive,
+    Inclusive,
+}
+
+pub struct Settings {
+    pub first: C,
+    pub step: C,
+    pub tolerance: Tolerance,
+    pub simplify: Simplify,
+    pub min_length: C,
+    /// Join ends that are up to a centimetre apart
+    pub stitch: bool,
+    pub stitch_more: bool,
+    pub keep_open: bool,
+    pub xy_offset: C,
+    pub xy_offset_0: C,
+    pub hole_offset: C,
+    pub hole_offset_max_diameter: C,
+}
 
 #[derive(Clone, Copy)]
 struct Segment {
     a: Pt,
     b: Pt,
-    /// The mesh edge where the next segment starts
-    to: u32,
+    /// The triangle on the other side of where it ends
+    face: u32,
+    /// The corner of the mesh where it ends, if it does end at one
+    vertex: u32,
 }
 
-/// `z` holds the height of each cut, rising.
-pub fn slice(m: &Mesh, z: &[i32], simplify: &Simplify, min_length: C) -> Vec<Shape> {
+/// How many layers a mesh this high takes.
+pub fn layer_count(height: C, first: C, step: C, tolerance: Tolerance) -> usize {
+    let h = height - first;
+    let n = match tolerance {
+        Tolerance::Middle if height < first => return (height > first / 2) as usize,
+        Tolerance::Middle => (h + if h < 0 { -step / 2 } else { step / 2 }) / step + 1,
+        Tolerance::Exclusive if h < 0 => 0,
+        Tolerance::Exclusive => {
+            let n = (h - 1).div_euclid(step) + 1;
+            n + (n > 0) as C
+        }
+        Tolerance::Inclusive if h < 0 => return (height > 0) as usize,
+        Tolerance::Inclusive => (h + step - 1) / step + 1,
+    };
+    n.max(0) as usize
+}
+
+/// The height of each cut.
+pub fn cuts(n: usize, first: C, step: C, tolerance: Tolerance) -> Vec<C> {
+    (0..n as C)
+        .map(|i| match (tolerance, i) {
+            (Tolerance::Middle, 0) => first / 2,
+            (Tolerance::Middle, _) => first + step / 2 + step * (i - 1),
+            (Tolerance::Inclusive, 0) => 0,
+            (_, 0) => (first - step).max(0),
+            _ => first + step * (i - 1),
+        })
+        .collect()
+}
+
+/// Cuts at heights counted from `base`.
+pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> Vec<Shape> {
+    let z: Vec<i32> = cuts(n, s.first, s.step, s.tolerance).iter().map(|z| (z + base) as i32).collect();
     // Which triangles touch which cut, counted first and then filled in.
     let span = |f: &[u32; 3]| {
         let h = f.map(|i| m.v[i as usize].z);
         let (lo, hi) = (h[0].min(h[1]).min(h[2]), h[0].max(h[1]).max(h[2]));
-        // Corners at the height of a cut count as above it.
-        (z.partition_point(|&z| z <= lo), z.partition_point(|&z| z <= hi))
+        (z.partition_point(|&z| z < lo), z.partition_point(|&z| z < hi))
     };
     let spans: Vec<(u32, u32)> =
         m.f.par_iter().with_min_len(4096).map(span).map(|(a, b)| (a as u32, b as u32)).collect();
@@ -42,57 +100,126 @@ pub fn slice(m: &Mesh, z: &[i32], simplify: &Simplify, min_length: C) -> Vec<Sha
         }
     }
     thread_local! {
-        static START_OF: RefCell<Vec<u32>> = const { RefCell::new(vec![]) };
+        static SEGMENT_OF: RefCell<Vec<u32>> = const { RefCell::new(vec![]) };
     }
-    (0..z.len())
+    let mut all: Vec<Shape> = (0..z.len())
         .into_par_iter()
         .map(|l| {
             let faces = &faces[start[l] as usize..start[l + 1] as usize];
-            START_OF.with(|s| {
-                let mut s = s.borrow_mut();
-                if s.len() < m.edges {
-                    s.resize(m.edges, u32::MAX);
+            SEGMENT_OF.with(|of| {
+                let mut of = of.borrow_mut();
+                if of.len() < m.f.len() {
+                    of.resize(m.f.len(), NONE);
                 }
-                layer(m, faces, z[l], &mut s, simplify, min_length)
+                layer(m, faces, z[l], &mut of, s)
             })
         })
-        .collect()
-}
-
-fn layer(m: &Mesh, faces: &[u32], z: i32, start_of: &mut [u32], simplify: &Simplify, min_length: C) -> Shape {
-    let mut segs: Vec<Segment> = Vec::with_capacity(faces.len());
-    let mut starts: Vec<u32> = Vec::with_capacity(faces.len());
-    let cut = |a: u32, b: u32| {
-        // From the lower number to the higher, so that both triangles find the same spot.
-        let (a, b) = (m.v[a.min(b) as usize], m.v[a.max(b) as usize]);
-        let (t, d) = ((z - a.z) as C, (b.z - a.z) as C);
-        pt(a.x as C + (b.x as C - a.x as C) * t / d, a.y as C + (b.y as C - a.y as C) * t / d)
-    };
-    for &f in faces {
-        let (c, e) = (m.f[f as usize], m.e[f as usize]);
-        let below = c.map(|i| m.v[i as usize].z < z);
-        // Going around the triangle: where it dives under the cut, and where it comes up again.
-        let (mut down, mut up) = (None, None);
-        for k in 0..3 {
-            match (below[k], below[(k + 1) % 3]) {
-                (false, true) => down = Some(k),
-                (true, false) => up = Some(k),
-                _ => {}
+        .collect();
+    match s.tolerance {
+        Tolerance::Inclusive => {
+            for i in 1..all.len() {
+                all[i - 1] = all[i - 1].union(&all[i]);
             }
         }
-        let (Some(d), Some(u)) = (down, up) else {
-            continue;
-        };
-        let (from, to) = (d, u);
-        segs.push(Segment { a: cut(c[from], c[(from + 1) % 3]), b: cut(c[to], c[(to + 1) % 3]), to: e[to] });
-        starts.push(e[from]);
+        Tolerance::Exclusive => {
+            for i in 1..all.len() {
+                all[i - 1] = all[i - 1].intersection(&all[i]);
+            }
+            all.pop();
+            all.resize_with(n, Shape::new);
+        }
+        Tolerance::Middle => {}
     }
-    for (i, &e) in starts.iter().enumerate() {
-        start_of[e as usize] = i as u32;
+    let first = all.first().is_some_and(Shape::is_empty) as usize;
+    all.par_iter_mut().enumerate().for_each(|(i, o)| {
+        let xy = if i <= first { s.xy_offset_0 } else { s.xy_offset };
+        if xy != 0 {
+            *o = o.offset_with(xy, Join::Round);
+        }
+        if s.hole_offset != 0 {
+            *o = grow_holes(o, s);
+        }
+    });
+    all
+}
+
+fn grow_holes(o: &Shape, s: &Settings) -> Shape {
+    let d = s.hole_offset_max_diameter;
+    let max = std::f64::consts::PI / 4.0 * (d * d) as f64;
+    let mut out = Shape::new();
+    for part in o.parts(false) {
+        let (mut holes, mut outline) = (Shape::new(), Shape::new());
+        for p in part.0 {
+            let a = area(&p);
+            if a >= 0.0 {
+                outline.0.push(p);
+            } else if d == 0 {
+                holes.push_all(&offset_poly(&p, s.hole_offset, MITER));
+            } else if a.abs() < max {
+                // `std::lerp` down to nothing at the largest size
+                let t = a.abs() / max;
+                let by = s.hole_offset as f64;
+                holes.push_all(&offset_poly(&p, (t * 0.0 + (1.0 - t) * by) as i32 as C, MITER));
+            } else {
+                holes.0.push(p);
+            }
+        }
+        out.push_all(&outline.difference(&holes.merged()));
+    }
+    out
+}
+
+/// `interpolate`: rounds up past three quarters.
+#[inline(always)]
+fn along(z: C, a: i32, b: i32, p: i32, q: i32) -> C {
+    let d = b as C - a as C;
+    let mut n = (q as C - p as C) * (z - a as C);
+    n += if n > 0 { d / 4 } else { -d / 4 };
+    p as C + n / d
+}
+
+fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) -> Shape {
+    let mut segs: Vec<Segment> = Vec::with_capacity(faces.len());
+    let mut ids: Vec<u32> = Vec::with_capacity(faces.len());
+    let cut = |a: &Point3, b: &Point3| pt(along(z as C, a.z, b.z, a.x, b.x), along(z as C, a.z, b.z, a.y, b.y));
+    for &f in faces {
+        let c = m.f[f as usize];
+        let mut p = c.map(|i| m.v[i as usize]);
+        if s.tolerance != Tolerance::Inclusive && z < 1 {
+            // What lies on the bed counts as below it.
+            p.iter_mut().filter(|p| p.z == z).for_each(|p| p.z -= 1);
+        }
+        for k in 0..3 {
+            let (a, b, d) = (&p[k], &p[(k + 1) % 3], &p[(k + 2) % 3]);
+            let seg = if a.z < z && b.z > z && d.z > z {
+                (cut(a, d), cut(a, b), k, NONE)
+            } else if a.z > z && b.z <= z && d.z <= z {
+                let at = if d.z == z { c[(k + 2) % 3] } else { NONE };
+                (cut(a, b), cut(a, d), (k + 2) % 3, at)
+            } else {
+                continue;
+            };
+            segment_of[f as usize] = segs.len() as u32;
+            ids.push(f);
+            segs.push(Segment { a: seg.0, b: seg.1, face: m.other[f as usize][seg.2], vertex: seg.3 });
+            break;
+        }
     }
     let mut used = vec![false; segs.len()];
-    let mut closed: Vec<Poly> = vec![];
-    let mut open: Vec<Poly> = vec![];
+    let mut loops = Loops { closed: vec![], open: vec![] };
+    let find = |seg: &Segment, face: u32, start: usize, used: &[bool]| -> u32 {
+        if face == NONE {
+            return NONE;
+        }
+        let i = segment_of[face as usize];
+        if i == NONE || !shorter(sub(seg.b, segs[i as usize].a), 10) {
+            NONE
+        } else if i as usize != start && used[i as usize] {
+            NONE
+        } else {
+            i
+        }
+    };
     for i in 0..segs.len() {
         if used[i] {
             continue;
@@ -100,104 +227,303 @@ fn layer(m: &Mesh, faces: &[u32], z: i32, start_of: &mut [u32], simplify: &Simpl
         let mut p = vec![segs[i].a];
         let mut k = i;
         let whole = loop {
+            let seg = &segs[k];
+            p.push(seg.b);
             used[k] = true;
-            let s = segs[k];
-            let n = start_of[s.to as usize] as usize;
-            if n == i {
+            let mut next = NONE;
+            if seg.vertex == NONE {
+                next = find(seg, seg.face, i, &used);
+            } else {
+                for &f in m.around(seg.vertex) {
+                    let n = find(seg, f, i, &used);
+                    if n != NONE {
+                        next = n;
+                        if n as usize == i {
+                            break;
+                        }
+                    }
+                }
+            }
+            if next as usize == i {
                 break true;
             }
-            if s.b != p[p.len() - 1] {
-                p.push(s.b);
-            }
-            if n >= segs.len() || used[n] {
+            if next == NONE {
                 break false;
             }
-            k = n;
+            k = next as usize;
         };
         if whole {
-            closed.push(p);
+            loops.closed.push(p);
         } else {
-            open.push(p);
+            loops.open.push(p);
         }
     }
-    for &e in &starts {
-        start_of[e as usize] = u32::MAX;
+    for &f in &ids {
+        segment_of[f as usize] = NONE;
     }
-    if !open.is_empty() {
-        join_open(open, &mut closed);
+    if !loops.open.is_empty() {
+        loops.connect(20, 20, false);
+        if s.stitch {
+            loops.connect(10_000, 10_000, true);
+        }
+        if s.stitch_more {
+            loops.close_gaps();
+        }
     }
-    closed.retain(|p| p.len() > 2 && length(p, true) >= min_length);
-    let mut s = Shape(closed).simplify(simplify);
-    s.remove_degenerate();
-    s
+    let Loops { mut closed, open } = loops;
+    // These carry their first point again at the end, so nothing is missing.
+    let min = s.min_length.max(1);
+    closed.retain(|p| length(p, false) >= min);
+    if s.keep_open {
+        closed.extend(open.into_iter().filter(|p| !p.is_empty() && length(p, true) >= min));
+    }
+    let mut o = Shape(closed).simplify(&s.simplify);
+    o.remove_degenerate();
+    o
 }
 
-/// Broken meshes leave gaps. Ends that nearly meet are joined, the closest first, and then
-/// whatever closes over a small enough hole.
-fn join_open(mut open: Vec<Poly>, closed: &mut Vec<Poly>) {
-    const NEGLECTED: C = 20;
-    const LARGEST: C = 10_000;
-    for (max, reverse) in [(NEGLECTED, false), (LARGEST, true)] {
-        loop {
-            // (gap, end of this, start of that, that one is backwards)
-            let mut best: Option<(C, usize, usize, bool)> = None;
-            let mut offer = |g: C, a, b, r| {
-                if g <= max * max && best.is_none_or(|x| g < x.0) {
-                    best = Some((g, a, b, r));
-                }
-            };
-            // Two chains that begin at the same spot
-            let mut heads: Option<(C, usize, usize)> = None;
-            let mut starts = Grid::new(max.max(100));
-            for (i, p) in open.iter().enumerate() {
-                starts.insert(p[0], (i, false));
-                if reverse {
-                    starts.insert(p[p.len() - 1], (i, true));
-                }
+/// Broken meshes leave gaps. Ends that nearly meet are joined, the closest first.
+struct Loops {
+    closed: Vec<Poly>,
+    open: Vec<Poly>,
+}
+
+/// An end of an open line: twice its number, and one more for the far end.
+type End = u32;
+
+#[derive(Clone, Copy)]
+struct Match {
+    gap: C,
+    a: End,
+    b: End,
+}
+
+impl Match {
+    fn in_order(&self) -> bool {
+        self.a & 1 == 1 && self.b & 1 == 0
+    }
+    /// Not quite an order: two of these can each come before the other. The queue copes in its
+    /// own way.
+    fn less(&self, o: &Match) -> bool {
+        if self.gap != o.gap {
+            return self.gap > o.gap;
+        }
+        if !self.in_order() && o.in_order() {
+            return true;
+        }
+        if self.a != o.a {
+            return self.a > o.a;
+        }
+        self.b > o.b
+    }
+}
+
+impl Loops {
+    fn connect(&mut self, max: C, cell: C, reverse: bool) {
+        let mut queue = Queue::new(Match::less);
+        let open = &mut self.open;
+        let (mut ends, mut starts) = (Grid::new(cell), Grid::new(cell));
+        for (i, p) in open.iter().enumerate().filter(|p| !p.1.is_empty()) {
+            ends.insert(p[p.len() - 1], i as u32);
+            if reverse {
+                starts.insert(p[0], i as u32);
             }
-            for (i, p) in open.iter().enumerate() {
-                let end = p[p.len() - 1];
-                starts.near(end, max, |q, (k, r)| {
-                    if !(k == i && r) {
-                        offer(dist2(q, end), i, k, r);
+        }
+        for (i, p) in open.iter().enumerate().filter(|p| !p.1.is_empty()) {
+            let i = i as u32;
+            let mut offer = |grid: &Grid<u32>, from: Pt, far_a: u32, far_b: u32, own: bool| {
+                grid.near(from, max, |q, k| {
+                    let gap = dist2(q, from);
+                    if (own || k != i) && gap < max * max {
+                        queue.push(Match { gap, a: k * 2 + far_a, b: i * 2 + far_b });
                     }
                     true
                 });
-            }
+            };
+            offer(&ends, p[0], 1, 0, true);
             if reverse {
-                for (i, p) in open.iter().enumerate() {
-                    starts.near(p[0], max, |q, (k, r)| {
-                        if !r && k > i {
-                            let d = dist2(q, p[0]);
-                            if d <= max * max && heads.is_none_or(|x: (C, usize, usize)| d < x.0) {
-                                heads = Some((d, i, k));
-                            }
-                        }
-                        true
-                    });
+                offer(&ends, p[p.len() - 1], 1, 1, false);
+                offer(&starts, p[0], 0, 0, false);
+            }
+        }
+        // Lines grow as they are joined: where each end is now, and which end it was
+        let mut now: Vec<End> = (0..open.len() as u32 * 2).collect();
+        let mut was = now.clone();
+        while let Some(m) = queue.pop() {
+            let (mut a, mut b) = (now[m.a as usize], now[m.b as usize]);
+            if a == NONE || b == NONE {
+                continue;
+            }
+            if a / 2 == b / 2 {
+                self.closed.push(std::mem::take(&mut open[a as usize / 2]));
+                for e in [a & !1, a | 1] {
+                    now[was[e as usize] as usize] = NONE;
+                    was[e as usize] = NONE;
+                }
+                continue;
+            }
+            let len = |e: End| open[e as usize / 2].len();
+            let (mut turn_a, mut turn_b) = (false, false);
+            match (a & 1 == 1, b & 1 == 1) {
+                (true, true) => {
+                    if len(a) < len(b) {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    turn_b = true;
+                }
+                (true, false) => {}
+                (false, true) => std::mem::swap(&mut a, &mut b),
+                (false, false) => {
+                    if len(a) > len(b) {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    turn_a = true;
                 }
             }
-            if let Some((_, a, b)) = heads.filter(|h| best.is_none_or(|b| h.0 < b.0)) {
-                let mut first = std::mem::take(&mut open[a]);
-                first.reverse();
-                first.append(&mut open[b]);
-                open[a] = first;
-                open.swap_remove(b);
-                continue;
+            let (i, k) = (a / 2, b / 2);
+            let mut tail = std::mem::take(&mut open[k as usize]);
+            let head = &mut open[i as usize];
+            if turn_a {
+                head.reverse();
             }
-            let Some((_, a, b, r)) = best else { break };
-            if a == b {
-                closed.push(open.swap_remove(a));
-                continue;
+            if turn_b {
+                tail.reverse();
             }
-            let mut other = std::mem::take(&mut open[b]);
-            if r {
-                other.reverse();
+            head.append(&mut tail);
+            let from = [i * 2, i * 2 + 1, k * 2, k * 2 + 1];
+            let mut to = [i * 2, NONE, NONE, i * 2 + 1];
+            if turn_a {
+                to.swap(0, 1);
             }
-            open[a].append(&mut other);
-            open.swap_remove(b);
+            if turn_b {
+                to.swap(2, 3);
+            }
+            let old = from.map(|e| was[e as usize]);
+            for (o, t) in old.into_iter().zip(to) {
+                if o != NONE {
+                    now[o as usize] = t;
+                }
+                if t != NONE {
+                    was[t as usize] = o;
+                }
+            }
+            was[from[2] as usize] = NONE;
+            was[from[3] as usize] = NONE;
         }
     }
+
+    /// `stitch_extensive`: lets open lines borrow from the outlines they run into.
+    fn close_gaps(&mut self) {
+        loop {
+            let mut best: Option<(C, usize, usize, Gap)> = None;
+            for i in 0..self.open.len() {
+                if self.open[i].is_empty() {
+                    continue;
+                }
+                let from = self.open[i][0];
+                for k in std::iter::once(i).chain((0..self.open.len()).filter(|&k| k != i)) {
+                    let Some(&to) = self.open[k].last() else { continue };
+                    if let Some((len, g)) = self.gap(from, to) {
+                        if best.as_ref().is_none_or(|b| len < b.0) {
+                            best = Some((len, i, k, g));
+                        }
+                    }
+                }
+            }
+            let Some((_, i, k, g)) = best else { return };
+            let line = std::mem::take(&mut self.open[i]);
+            let ring = &self.closed[g.poly];
+            let walk = |from: usize, to: usize| {
+                let mut out: Poly = vec![];
+                let mut j = from;
+                while j != to {
+                    out.push(ring[j]);
+                    j = (j + 1) % ring.len();
+                }
+                out
+            };
+            if i == k {
+                let mut p;
+                if g.a == g.b {
+                    p = line;
+                } else if g.forward {
+                    p = walk(g.a, g.b);
+                    p.extend(line.iter().rev());
+                } else {
+                    p = line;
+                    p.extend(walk(g.b, g.a));
+                }
+                self.closed.push(p);
+            } else {
+                let mut p = if g.a == g.b {
+                    vec![]
+                } else if g.forward {
+                    let mut w = walk(g.a, g.b);
+                    w.reverse();
+                    w
+                } else {
+                    walk(g.b, g.a)
+                };
+                if g.a != g.b && !g.forward {
+                    p.extend(line.iter().rev());
+                } else {
+                    p.extend(line);
+                }
+                self.open[k].extend(p);
+            }
+        }
+    }
+
+    fn gap(&self, a: Pt, b: Pt) -> Option<(C, Gap)> {
+        let (x, y) = (self.closest(a)?, self.closest(b)?);
+        if x.0 != y.0 {
+            return None;
+        }
+        let ring = &self.closed[x.0];
+        let mut g = Gap { poly: x.0, a: x.1, b: y.1, forward: true };
+        if g.a == g.b {
+            return Some((dist(a, b), g));
+        }
+        let walk = |from: Pt, i: usize, k: usize, to: Pt| {
+            let mut p = ring[i];
+            let mut l = dist(p, from);
+            let mut j = i;
+            while j != k {
+                l += dist(p, ring[j]);
+                p = ring[j];
+                j = (j + 1) % ring.len();
+            }
+            l + dist(p, to)
+        };
+        let (there, back) = (walk(a, g.a, g.b, b), walk(b, g.b, g.a, a));
+        g.forward = there < back;
+        Some((there.min(back), g))
+    }
+
+    fn closest(&self, p: Pt) -> Option<(usize, usize)> {
+        for (n, ring) in self.closed.iter().enumerate() {
+            let Some(mut a) = ring.last().copied() else { continue };
+            for (i, &b) in ring.iter().enumerate() {
+                let d = sub(b, a);
+                let l = d.len();
+                if l > 1 {
+                    let t = d.dot(sub(p, a)) / l;
+                    if t >= 0 && t <= l && shorter(sub(add(a, d.mul(t, l)), p), 100) {
+                        return Some((n, i));
+                    }
+                }
+                a = b;
+            }
+        }
+        None
+    }
+}
+
+struct Gap {
+    poly: usize,
+    a: usize,
+    b: usize,
+    forward: bool,
 }
 
 #[cfg(test)]
@@ -210,12 +536,26 @@ mod tests {
         let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
         let t: Vec<[f64; 3]> = quads.iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]).map(c).collect();
         let m = Mesh::new(t.iter().copied());
-        assert_eq!((m.v.len(), m.f.len(), m.edges), (8, 12, 18));
-        let s = Simplify { resolution: 250, deviation: 25, area_deviation: 0 };
-        let l = slice(&m, &[0, 100, 5000, 7500, 10000, 10100], &s, 1000);
-        assert_eq!(l.iter().map(|s| s.area()).collect::<Vec<_>>(), [0.0, 1e8, 1e8, 1e8, 1e8, 0.0].map(|a: f64| a));
+        assert_eq!((m.v.len(), m.f.len()), (8, 12));
+        let s = Settings {
+            first: 300,
+            step: 200,
+            tolerance: Tolerance::Middle,
+            simplify: Simplify { resolution: 250, deviation: 25, area_deviation: 0 },
+            min_length: 1000,
+            stitch: true,
+            stitch_more: false,
+            keep_open: false,
+            xy_offset: 0,
+            xy_offset_0: 0,
+            hole_offset: 0,
+            hole_offset_max_diameter: 0,
+        };
+        assert_eq!(layer_count(10_000, 300, 200, Tolerance::Middle), 50);
+        let l = slice(&m, 51, 0, &s);
+        assert!(l[..50].iter().all(|s| s.area() == 1e8) && l[50].is_empty());
         // One side missing
         let m = Mesh::new(t[..30].iter().copied());
-        assert_eq!(slice(&m, &[5000], &s, 1000)[0].area(), 1e8);
+        assert_eq!(slice(&m, 20, 0, &s)[19].area(), 1e8);
     }
 }
