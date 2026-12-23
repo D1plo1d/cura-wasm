@@ -140,6 +140,7 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
+        cross_infill_pocket_size
         flooring_line_width support_z_seam_min_distance small_feature_max_length scarf_joint_seam_length scarf_split_distance
         wall_0_speed_split_distance cool_min_layer_time_overhang_min_segment_length bridge_wall_max_deviation
         raft_interface_z_offset raft_surface_z_offset raft_base_infill_overlap_mm raft_interface_infill_overlap_mm
@@ -185,6 +186,8 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        lightning_infill_overhang_angle lightning_infill_prune_angle lightning_infill_straightening_angle
+        support_lightning_overhang_angle support_lightning_prune_angle support_lightning_straightening_angle
         coasting_volume coasting_min_volume
         mold_angle conical_overhang_angle conical_overhang_hole_size
         build_volume_temperature skin_support_speed skin_support_fan_speed wall_0_acceleration wall_0_deceleration seam_overhang_angle

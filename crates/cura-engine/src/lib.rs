@@ -10,12 +10,14 @@ pub mod clipper;
 mod comb;
 mod config;
 mod connect;
+mod cross;
 pub mod dump;
 pub mod gcode;
 pub mod geo;
 pub mod infill;
 mod layer_plan;
 pub mod mesh;
+mod lightning;
 mod order;
 mod outlines;
 mod rand;
@@ -283,7 +285,7 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         belt,
         middles: &middles,
         middle: whole.middle(),
-        made: writer::Made::new(&c, &layers, &support, &middles),
+        made: writer::Made::new(&c, &layers, &support, &centers),
     };
     scene.prepare();
     lap(&mut timer, "bridges");
@@ -334,14 +336,6 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
 
 /// Puts right what this engine or a belt cannot do, and says so.
 fn tidy(c: &mut Cfg, warnings: &mut Vec<String>) {
-    match c.infill_pattern.as_str() {
-        "lightning" | "cross" | "cross_3d" => {
-            warnings
-                .push(format!("The {} infill pattern is not ported yet. Gyroid is used instead.", c.infill_pattern));
-            c.infill_pattern = "gyroid".into();
-        }
-        _ => {}
-    }
     if c.support_enable && c.support_structure == "tree" && c.belt.is_some() {
         warnings.push("Tree support does not know belts yet. Normal support is used instead.".into());
     }

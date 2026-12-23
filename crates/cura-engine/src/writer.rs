@@ -9,14 +9,16 @@ use crate::bridge::{self, infill_angles, skin_angles};
 use crate::cfg::Cfg;
 use crate::comb::Comb;
 use crate::config::Config;
+use crate::cross::Cross;
 use crate::dump;
 use crate::geo::*;
 use crate::infill::{degrees, Cubes, Filled, Infill, Turn};
 use crate::layer_plan::{
     BeforeOuter, Fill, LayerPlan, Lines, Override, Rings, WallConfigs, WallJob, BRIDGE, OVERHANG,
 };
+use crate::lightning::{Plan, Trees};
 use crate::order::{Corner, Order, Path, Seam, SeamKind};
-use crate::support::{Loose, SupportLayer};
+use crate::support::{Loose, SupportLayer, SupportPart};
 use rayon::prelude::*;
 use std::f64::consts::{PI, TAU};
 
@@ -44,6 +46,12 @@ pub struct Made {
     /// `calculateMeshOrder`
     order: Vec<usize>,
     cubes: Vec<Option<Cubes>>,
+    /// The line of cross infill, by model, and that of supports
+    cross: Vec<Cross>,
+    cross_support: Option<Cross>,
+    /// The trees of lightning infill, by model and layer, and those of supports
+    trees: Vec<Vec<Trees>>,
+    tree_support: Vec<Trees>,
     /// The model and corner that a vase goes on from on each layer
     seams: Vec<Option<(usize, usize)>>,
     /// Infill that others depend on, by model, layer and part
@@ -151,7 +159,8 @@ fn fill_of(kind: &str) -> Fill {
 }
 
 impl Made {
-    pub fn new(c: &Cfg, layers: &[Vec<Layer>], support: &[SupportLayer], middles: &[Pt]) -> Made {
+    pub fn new(c: &Cfg, layers: &[Vec<Layer>], support: &[SupportLayer], places: &[(Pt, Box2)]) -> Made {
+        let middles: &[Pt] = &places.iter().map(|p| p.0).collect::<Vec<_>>();
         let mut m = Made { bed: areas::bed(c), border: areas::border(c), ..Default::default() };
         let mut left: Vec<usize> = (0..layers.len()).collect();
         let mut at = pt(c.layer_start_x, c.layer_start_y);
@@ -179,6 +188,32 @@ impl Made {
                     Some(Cubes::new(&areas, c.layer_height, d, add, angle, from, far as C * 2))
                 })
                 .collect();
+        }
+        let is_cross = |k: &str| matches!(k, "cross" | "cross_3d");
+        if is_cross(&c.infill_pattern) && c.infill_line_distance > 0 {
+            m.cross = places.iter().map(|p| Cross::new(&p.1, c.infill_line_distance, c.infill_line_width)).collect();
+        }
+        if c.infill_pattern == "lightning" && c.infill_line_distance > 0 {
+            let plan = Plan::infill(c);
+            let area = |l: &Layer| Shape(l.parts.iter().flat_map(|p| p.own_infill().0.iter().cloned()).collect());
+            m.trees = layers.iter().map(|l| plan.trees(&l.iter().map(area).collect::<Vec<_>>())).collect();
+        }
+        if m.support_top.is_some() && c.support_line_distance > 0 {
+            if is_cross(&c.support_pattern) {
+                let less = c.support_offset;
+                let all = places.iter().fold(Box2::default(), |mut all, (_, b)| {
+                    let (a, z) = (b.min, b.max);
+                    let inner = [pt(a.x as C + less, a.y as C + less), pt(z.x as C - less, z.y as C - less)];
+                    [a, z].into_iter().chain(inner).for_each(|p| all.add(p));
+                    all
+                });
+                m.cross_support = Some(Cross::new(&all, c.support_line_distance, c.support_line_width));
+            }
+            if c.support_pattern == "lightning" {
+                let first = |p: &SupportPart| p.densities.first().and_then(|d| d.first()).map_or(vec![], |s| s.0.clone());
+                let area = |l: &SupportLayer| Shape(l.parts.iter().flat_map(first).collect());
+                m.tree_support = Plan::support(c).trees(&support.iter().map(area).collect::<Vec<_>>());
+            }
         }
         if c.magic_spiralize {
             m.find_seams(c, layers, middles);
@@ -530,6 +565,8 @@ impl<'a> Scene<'a> {
                         connected_zigzags: c.support_connect_zigzags,
                         endpieces: true,
                         times: c.support_infill_multiplier,
+                        cross: self.made.cross_support.as_ref(),
+                        trees: self.made.tree_support.get(number.max(0) as usize),
                         skip_zags: if c.support_skip_some_zags { c.support_zag_skip_count as usize } else { 0 },
                         support: true,
             ..Default::default()
@@ -902,6 +939,9 @@ impl<'a> Scene<'a> {
             origin: pt(mid.x as C + c.infill_offset_x, mid.y as C + c.infill_offset_y),
             endpieces: true,
             cubes: self.made.cubes.get(m).and_then(Option::as_ref),
+            cross: self.made.cross.get(m),
+            pocket: c.cross_infill_pocket_size,
+            trees: self.made.trees.get(m).and_then(|t| t.get(i)),
             times: c.infill_multiplier,
             ..Default::default()
         }

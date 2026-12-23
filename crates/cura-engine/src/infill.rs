@@ -1,8 +1,11 @@
 //! Fill patterns: CuraEngine's `Infill`, its zigzag connectors and its curved patterns, step for step.
 
 use crate::arachne::Line;
+use crate::cross::Cross;
 use crate::dump;
 use crate::geo::*;
+use crate::lightning::Trees;
+use crate::rand::Rand;
 use crate::walls::{self, WallSettings};
 use std::f64::consts::PI;
 
@@ -33,6 +36,10 @@ pub struct Infill<'a> {
     /// Every so many zigzags the connection is left out, to be easier to break.
     pub skip_zags: usize,
     pub cubes: Option<&'a Cubes>,
+    pub cross: Option<&'a Cross>,
+    /// How big the pockets of `cross_3d` are where four of its lines meet
+    pub pocket: C,
+    pub trees: Option<&'a Trees>,
     /// Lines next to each other in place of every one
     pub times: C,
     /// Whether what is made of the connections of lines is left out for now
@@ -307,14 +314,24 @@ impl Infill<'_> {
                     f.lines = outline.offset(self.overlap).cut_lines(&c.lines(self.z), true);
                 }
             }
-            "gyroid" | "honeycomb" | "octagon" | "lightning" | "cross" | "cross_3d" => self.curved(outline, &mut f),
+            "gyroid" | "honeycomb" | "octagon" => self.curved(outline, &mut f),
+            "cross" | "cross_3d" => self.cross(outline, &mut f),
+            "lightning" => {
+                if let Some(t) = self.trees.filter(|_| outline.area().abs() >= self.width as f64) {
+                    // The original goes on with whatever numbers came last. These are the same every time.
+                    f.lines = t.lines(outline, self.width, &mut Rand::new(self.z));
+                }
+            }
             _ => scan(d, a, 0),
         }
         if connect {
             f.lines = connect_lines(outline, self.width, self.distance, hits);
         }
-        f.polygons = f.polygons.simplify(plain);
-        f.shut = vec![false; f.polygons.0.len()];
+        // Simplifying forgets that ends met, except for those it does not touch.
+        f.shut.resize(f.polygons.0.len(), false);
+        let rings = f.polygons.iter().zip(&f.shut).filter_map(|(p, &s)| plain.run(p, true).map(|q| (q, s && p.len() == 3)));
+        let (rings, shut) = rings.unzip();
+        (f.polygons, f.shut) = (Shape(rings), shut);
         let loose = ["cross", "cross_3d", "cubicsubdiv", "gyroid", "honeycomb", "octagon", "zigzag"];
         if !self.skip_stitching && (self.zigzag && !self.unconnected || loose.contains(&self.kind)) {
             let (open, closed) = stitch_lines(&f.lines, self.width, 10);
@@ -470,7 +487,27 @@ impl Infill<'_> {
             closed = back.all(&closed);
         }
         out.lines.extend(open);
+        out.shut = vec![true; closed.len()];
         out.polygons.0.extend(closed);
+    }
+
+    /// `generateCrossInfill`
+    fn cross(&self, area: &Shape, out: &mut Filled) {
+        let Some(c) = self.cross else { return };
+        let mut p =
+            if self.kind == "cross_3d" { c.at_height(self.z, self.width / 2, self.pocket) } else { c.flat() };
+        if p.is_empty() {
+            return;
+        }
+        if self.zigzag && !self.unconnected {
+            out.polygons = area.intersection(&Shape(vec![p]));
+        } else {
+            p.push(p[0]);
+            let (open, closed) = stitch_lines(&area.keep_lines(&[p]), self.width, 10);
+            out.lines = open;
+            out.shut = vec![true; closed.len()];
+            out.polygons = Shape(closed);
+        }
     }
 }
 

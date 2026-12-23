@@ -39,6 +39,16 @@ impl Edges {
         });
         hit
     }
+    /// The sides in the cells within `r`
+    pub fn near(&self, p: Pt, r: C, f: &mut dyn FnMut(Pt, Pt)) {
+        if let Some(cells) = &self.cells {
+            cells.near(p, r, |s| {
+                let (a, b) = self.side(s);
+                f(a, b);
+                true
+            });
+        }
+    }
     /// `findClose`: the closest spot on the sides in the cells around
     fn close(&self, p: Pt, penalty: &dyn Fn(Pt) -> i32) -> Option<Near> {
         let mut best: Option<(C, Near)> = None;
