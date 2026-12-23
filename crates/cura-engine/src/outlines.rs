@@ -142,19 +142,27 @@ pub fn conical(layers: &mut [Shape], c: &Cfg) {
 }
 
 /// `Mold`: turns models into what is around them.
-pub fn mold(models: &mut [Vec<Shape>], c: &Cfg) {
+pub fn mold(models: &mut [Vec<Shape>], open: &mut [Vec<Vec<Poly>>], c: &Cfg) {
     let (width, h) = (c.mold_width, c.layer_height);
     let inset = ((c.mold_angle / 180.0 * std::f64::consts::PI).tan() * h as f64) as C;
     let roof = (c.mold_roof_height / h).max(0) as usize;
     let round = Join::Round;
     let n = models.iter().map(Vec::len).max().unwrap_or(0);
-    // What only depends on one layer can be done for all at once.
-    let wide: Vec<Vec<Shape>> =
-        models.iter().map(|m| m.par_iter().map(|s| s.merged().offset_with(width, round)).collect()).collect();
+    // Roofs are only for what encloses something.
     let roofs: Vec<Vec<Shape>> = models
         .iter()
         .map(|m| if roof > 0 { m.par_iter().map(|s| s.offset_with(width, round)).collect() } else { vec![] })
         .collect();
+    // Surfaces become as thick as a line.
+    for (m, open) in models.iter_mut().zip(open) {
+        for (i, (s, o)) in m.iter_mut().zip(open).enumerate().filter(|l| !l.1 .1.is_empty()) {
+            let w = c.first_width(c.wall_line_width_0, i);
+            *s = s.union(&offset_lines(&std::mem::take(o), w / 2, MITER));
+        }
+    }
+    // What only depends on one layer can be done for all at once.
+    let wide: Vec<Vec<Shape>> =
+        models.iter().map(|m| m.par_iter().map(|s| s.merged().offset_with(width, round)).collect()).collect();
     let mut above = vec![Shape::new(); models.len()];
     for i in (0..n).rev() {
         let mut own = Shape::new();

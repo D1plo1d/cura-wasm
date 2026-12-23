@@ -390,7 +390,11 @@ impl<'a> Scene<'a> {
         self.supports(&mut l, number);
         if number >= 0 {
             for &m in &self.made.order {
-                self.model(&mut l, m, i);
+                if self.c.magic_mesh_surface_mode == "surface" {
+                    self.surface(&mut l, m, i);
+                } else {
+                    self.model(&mut l, m, i);
+                }
             }
         }
         l.number = number;
@@ -707,7 +711,30 @@ impl<'a> Scene<'a> {
             self.part(l, m, i, k);
         }
         self.iron(l, m, i, layer);
+        self.open_lines(l, layer);
         l.mesh = None;
+    }
+
+    /// `addMeshOpenPolyLinesToGCode`
+    fn open_lines(&self, l: &mut LayerPlan, layer: &Layer) {
+        let config = l.configs.walls[0];
+        l.lines(&layer.open, &config, &Lines::new(Fill::PolyLines));
+    }
+
+    /// `addMeshLayerToGCode_meshSurfaceMode`: only outlines, right where they are
+    fn surface(&self, l: &mut LayerPlan, m: usize, i: usize) {
+        let c = self.c;
+        let Some(layer) = self.layers[m].get(i) else { return };
+        let config = l.configs.walls[0];
+        let rings = Rings {
+            seam: seam_of(c, self.middles[m]),
+            wipe: c.wall_0_wipe_dist,
+            spiral: c.magic_spiralize,
+            own: true,
+            ..Rings::default()
+        };
+        l.rings(&layer.outlines().simplify(&c.simplify()), &config, &rings);
+        self.open_lines(l, layer);
     }
 
     /// `addMeshPartToGCode`

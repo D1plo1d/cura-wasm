@@ -73,8 +73,8 @@ pub fn cuts(n: usize, first: C, step: C, tolerance: Tolerance) -> Vec<C> {
         .collect()
 }
 
-/// Cuts at heights counted from `base`.
-pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> Vec<Shape> {
+/// Cuts at heights counted from `base`. Comes with the lines of each layer that no outline could be made of.
+pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> (Vec<Shape>, Vec<Vec<Poly>>) {
     let at = s.at.clone().unwrap_or_else(|| cuts(n, s.first, s.step, s.tolerance));
     let z: Vec<i32> = at.iter().map(|z| (z + base) as i32).collect();
     // Which triangles touch which cut, counted first and then filled in.
@@ -105,7 +105,7 @@ pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> Vec<Shape> {
     thread_local! {
         static SEGMENT_OF: RefCell<Vec<u32>> = const { RefCell::new(vec![]) };
     }
-    let mut all: Vec<Shape> = (0..z.len())
+    let (mut all, mut open): (Vec<Shape>, Vec<Vec<Poly>>) = (0..z.len())
         .into_par_iter()
         .map(|l| {
             let faces = &faces[start[l] as usize..start[l + 1] as usize];
@@ -117,7 +117,8 @@ pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> Vec<Shape> {
                 layer(m, faces, z[l], &mut of, s)
             })
         })
-        .collect();
+        .unzip();
+    open.resize_with(n, Vec::new);
     match s.tolerance {
         Tolerance::Inclusive => {
             for i in 1..all.len() {
@@ -143,7 +144,7 @@ pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> Vec<Shape> {
             *o = grow_holes(o, s);
         }
     });
-    all
+    (all, open)
 }
 
 fn grow_holes(o: &Shape, s: &Settings) -> Shape {
@@ -181,7 +182,7 @@ fn along(z: C, a: i32, b: i32, p: i32, q: i32) -> C {
     p as C + n / d
 }
 
-fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) -> Shape {
+fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) -> (Shape, Vec<Poly>) {
     let mut segs: Vec<Segment> = Vec::with_capacity(faces.len());
     let mut ids: Vec<u32> = Vec::with_capacity(faces.len());
     let cut = |a: &Point3, b: &Point3| pt(along(z as C, a.z, b.z, a.x, b.x), along(z as C, a.z, b.z, a.y, b.y));
@@ -273,16 +274,18 @@ fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) 
             loops.close_gaps();
         }
     }
-    let Loops { mut closed, open } = loops;
+    let Loops { mut closed, mut open } = loops;
     // These carry their first point again at the end, so nothing is missing.
     let min = s.min_length.max(1);
     closed.retain(|p| length(p, false) >= min);
     if s.keep_open {
-        closed.extend(open.into_iter().filter(|p| !p.is_empty() && length(p, true) >= min));
+        closed.extend(open.iter().filter(|p| !p.is_empty() && length(p, true) >= min).cloned());
     }
+    open.retain(|p| !p.is_empty() && length(p, false) >= min);
+    open.iter_mut().for_each(|p| p.dedup());
     let mut o = Shape(closed).simplify(&s.simplify);
     o.remove_degenerate();
-    o
+    (o, open)
 }
 
 /// Broken meshes leave gaps. Ends that nearly meet are joined, the closest first.
@@ -555,10 +558,10 @@ mod tests {
             hole_offset_max_diameter: 0,
         };
         assert_eq!(layer_count(10_000, 300, 200, Tolerance::Middle), 50);
-        let l = slice(&m, 51, 0, &s);
+        let l = slice(&m, 51, 0, &s).0;
         assert!(l[..50].iter().all(|s| s.area() == 1e8) && l[50].is_empty());
         // One side missing
         let m = Mesh::new(t[..30].iter().copied());
-        assert_eq!(slice(&m, 20, 0, &s)[19].area(), 1e8);
+        assert_eq!(slice(&m, 20, 0, &s).0[19].area(), 1e8);
     }
 }

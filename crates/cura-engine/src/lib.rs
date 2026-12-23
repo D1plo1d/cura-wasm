@@ -162,7 +162,7 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         tolerance,
         simplify: c.simplify_plain(),
         min_length: c.minimum_polygon_circumference,
-        stitch: true,
+        stitch: !c.has_surfaces(),
         stitch_more: c.meshfix_extensive_stitching,
         keep_open: c.meshfix_keep_open_polygons,
         xy_offset: c.xy_offset,
@@ -170,7 +170,8 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         hole_offset: c.hole_xy_offset,
         hole_offset_max_diameter: c.hole_xy_offset_max_diameter,
     };
-    let mut outlines: Vec<Vec<Shape>> = meshes.iter().map(|m| slicer::slice(m, n, base, &cutting)).collect();
+    type Cut = (Vec<Vec<Shape>>, Vec<Vec<Vec<Poly>>>);
+    let (mut outlines, mut open): Cut = meshes.iter().map(|m| slicer::slice(m, n, base, &cutting)).unzip();
     outlines.iter().flat_map(|o| o.iter().enumerate()).for_each(|(i, s)| dump::shape("slice", i, s));
     if let Some(b) = &belt {
         // What reaches through the belt cannot be printed.
@@ -184,7 +185,7 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         }
     }
     if c.mold_enabled {
-        outlines::mold(&mut outlines, &c);
+        outlines::mold(&mut outlines, &mut open, &c);
         // The box around a model grows with it, but only here.
         for m in &mut meshes {
             let w = c.mold_width as i32;
@@ -217,29 +218,31 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     };
     let mut layers: Vec<Vec<Layer>> = outlines
         .iter()
-        .map(|o| {
+        .zip(&open)
+        .map(|(o, open)| {
             o.par_iter()
+                .zip(open)
                 .enumerate()
-                .map(|(i, s)| {
-                    let l = areas::walls_of(s, i, &c);
+                .map(|(i, (s, open))| {
+                    let l = areas::walls_of(s, open, i, &c);
                     step(0.08, 0.45, "Walls", total);
                     l
                 })
                 .collect()
         })
         .collect();
-    drop(outlines);
+    drop((outlines, open));
     lap(&mut timer, "walls");
     if !progress(0.45, "Skin and infill") {
         return stop();
     }
-    for l in &mut layers {
+    for l in layers.iter_mut().filter(|_| c.magic_mesh_surface_mode != "surface") {
         areas::skins(l, &c);
     }
     let mut n = n;
     if c.remove_empty_first_layers && !c.support_enable && belt.is_none() {
         // Slivers too thin to print would leave the rest hanging in the air.
-        let empty = (0..n).take_while(|&i| layers.iter().all(|m| m[i].parts.is_empty())).count();
+        let empty = (0..n).take_while(|&i| layers.iter().all(|m| m[i].is_empty())).count();
         layers.iter_mut().for_each(|m| drop(m.drain(..empty)));
         n -= empty;
         if n == 0 {
@@ -257,9 +260,12 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     let all: Vec<Shape> = (0..n)
         .into_par_iter()
         .map(|i| {
-            let mut s = layers[0][i].outlines();
-            for m in &layers[1..] {
+            let mut s = Shape::new();
+            for m in &layers {
                 s.push_all(&m[i].outlines());
+                if c.has_surfaces() {
+                    s = s.union(&offset_lines(&m[i].open, 100, MITER));
+                }
             }
             s
         })

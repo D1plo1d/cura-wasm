@@ -1203,7 +1203,11 @@ impl Plan<'_> {
         let simple = (0..n).into_par_iter().map(|i| {
             let mut s = Shape::new();
             for l in self.layers {
-                s.push_all(&l[i].outlines().simplify(&c.simplify()));
+                let mut one = l[i].outlines();
+                if c.has_surfaces() {
+                    one = one.union(&offset_lines(&l[i].open, FUDGE * 2, MITER));
+                }
+                s.push_all(&one.simplify(&c.simplify()));
             }
             s.merged()
         });

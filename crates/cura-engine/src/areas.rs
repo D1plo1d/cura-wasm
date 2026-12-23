@@ -50,12 +50,17 @@ impl Part {
 #[derive(Default, Clone)]
 pub struct Layer {
     pub parts: Vec<Part>,
+    /// Lines around nothing, if those are printed
+    pub open: Vec<Poly>,
     /// Areas with nothing right above or below them, if anything asks for those
     pub top: Shape,
     pub bottom: Shape,
 }
 
 impl Layer {
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty() && self.open.is_empty()
+    }
     pub fn outlines(&self) -> Shape {
         Shape(self.parts.iter().flat_map(|p| p.outline.0.iter().cloned()).collect())
     }
@@ -196,14 +201,32 @@ pub fn fuzz(layers: &mut [Layer], cfg: &Cfg, r: &mut Rand) {
 }
 
 /// Outlines to parts with walls, for one layer of one model.
-pub fn walls_of(outline: &Shape, i: usize, cfg: &Cfg) -> Layer {
+pub fn walls_of(outline: &Shape, open: &[Poly], i: usize, cfg: &Cfg) -> Layer {
     crate::dump::at(i, 1);
+    // Lines whose ends are close make outlines after all.
+    let joined;
+    let (mut outline, mut open) = (outline, open.to_vec());
+    if !open.is_empty() {
+        let (lines, rings) = stitch_lines(&open, cfg.wall_line_width_0, 10);
+        open = lines.iter().filter_map(|l| cfg.simplify().run(l, false)).collect();
+        joined = Shape(outline.iter().cloned().chain(rings).collect());
+        outline = &joined;
+    }
+    if !cfg.has_surfaces() {
+        open.clear();
+    }
     let flat = cfg.meshfix_union_all_remove_holes;
     let parts = if flat {
         // Everything turned the same way round, nothing cuts a hole.
         let mut o = outline.clone();
         o.0.iter_mut().filter(|p| area(p) >= 0.0).for_each(|p| p.reverse());
-        o.parts(true)
+        if cfg.magic_mesh_surface_mode == "surface" && !cfg.meshfix_union_all {
+            o.0.into_iter().map(|p| Shape(vec![p])).collect()
+        } else {
+            o.parts(true)
+        }
+    } else if cfg.magic_mesh_surface_mode == "surface" && !cfg.meshfix_union_all {
+        outline.iter().map(|p| Shape(vec![p.clone()])).collect()
     } else {
         outline.parts(cfg.meshfix_union_all)
     };
@@ -240,7 +263,7 @@ pub fn walls_of(outline: &Shape, i: usize, cfg: &Cfg) -> Layer {
             (!bare && !p.outline.is_empty()).then_some(p)
         })
         .collect();
-    Layer { parts, ..Default::default() }
+    Layer { parts, open, ..Default::default() }
 }
 
 /// CuraEngine's `MIN_AREA_SIZE`

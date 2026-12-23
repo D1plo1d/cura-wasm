@@ -311,7 +311,7 @@ settings! {
         machine_shape
         filament_type filament_colour
         machine_name machine_gcode_flavor machine_start_gcode machine_end_gcode
-        slicing_tolerance adhesion_type z_seam_type z_seam_corner inset_direction initial_layer_inset_direction
+        magic_mesh_surface_mode slicing_tolerance adhesion_type z_seam_type z_seam_corner inset_direction initial_layer_inset_direction
         infill_pattern top_bottom_pattern top_bottom_pattern_0 roofing_pattern ironing_pattern
         retraction_combing support_type support_structure support_pattern support_roof_pattern support_bottom_pattern
         support_tree_rest_preference support_interface_priority support_xy_overrides_z brim_location
@@ -366,6 +366,10 @@ impl Cfg {
                 (self.meshfix_fluid_motion_shift_distance, self.meshfix_fluid_motion_small_distance, max)
             }),
         }
+    }
+    /// Whether lines that enclose nothing are printed as well
+    pub fn has_surfaces(&self) -> bool {
+        matches!(self.magic_mesh_surface_mode.as_str(), "surface" | "both")
     }
     pub fn first_width(&self, w: C, layer: usize) -> C {
         if layer == 0 && self.belt.is_none() {
