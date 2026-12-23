@@ -923,7 +923,7 @@ impl Wagyu {
             }
             let (lo, hi) = e.reach(y);
             let (lo, hi) = (lo.max(start.x.min(end.x)), hi.min(start.x.max(end.x)));
-            let mut visit = |s: &mut Self, k: usize| {
+            let visit = |s: &mut Self, k: usize| {
                 let q = s.hot[k];
                 if q.x >= lo && q.x <= hi && (y != end.y || q.x != end.x) {
                     s.push(i, q);

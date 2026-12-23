@@ -35,3 +35,44 @@ pub fn shape(stage: &str, layer: usize, s: &Shape) {
         text(&format!("{all}{stage} {layer} -\n"));
     }
 }
+
+pub fn lines(stage: &str, layer: usize, all: &[Vec<crate::arachne::Line>]) {
+    if on() {
+        let mut t = String::new();
+        for l in all.iter().flatten() {
+            let (o, c) = (if l.odd { "o" } else { "" }, if l.closed { "c" } else { "" });
+            t += &format!("{stage} {layer} {} i{}{o}{c}", l.j.len(), l.inset);
+            l.j.iter().for_each(|j| t += &format!(" {} {} {}", j.p.x, j.p.y, j.w));
+            t.push('\n');
+        }
+        text(&format!("{t}{stage} {layer} -\n"));
+    }
+}
+
+thread_local! {
+    static AT: std::cell::Cell<(usize, u8)> = const { std::cell::Cell::new((0, 1)) };
+}
+/// Which layer this thread is at work on, and on what, by CuraEngine's `SectionType`
+pub fn at(layer: usize, section: u8) {
+    AT.with(|l| l.set((layer, section)));
+}
+pub fn section(section: u8) {
+    AT.with(|l| l.set((l.get().0, section)));
+}
+pub fn here(stage: &str) -> (String, usize) {
+    let (layer, section) = AT.with(|l| l.get());
+    (format!("{stage}{section}"), layer)
+}
+/// The same for lines and shapes made anywhere
+pub fn shape_here(stage: &str, s: &Shape) {
+    if on() {
+        let (stage, layer) = here(stage);
+        shape(&stage, layer, s);
+    }
+}
+pub fn lines_here(stage: &str, all: &[Vec<crate::arachne::Line>]) {
+    if on() {
+        let (stage, layer) = here(stage);
+        lines(&stage, layer, all);
+    }
+}

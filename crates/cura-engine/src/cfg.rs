@@ -1,7 +1,7 @@
 //! The settings the engine reads, looked up once and kept as numbers.
 
 use crate::geo::{Simplify, C};
-use crate::walls::WallSettings;
+use crate::walls::{radians, threshold, WallSettings};
 use serde_json::{Map, Value as Json};
 
 macro_rules! settings {
@@ -15,6 +15,10 @@ macro_rules! settings {
             $(pub $flag: bool,)* $(pub $word: String,)* $(pub $list: Vec<f64>,)*
             /// The angle between a belt and the layers, in degrees, if this printer has a belt
             pub belt: Option<f64>,
+            /// See `WallSettings`
+            pub wall_split_middle: f64,
+            pub wall_add_middle: f64,
+            pub wall_small_area: f64,
         }
         impl Cfg {
             /// The settings that change what comes out
@@ -25,7 +29,7 @@ macro_rules! settings {
             ];
             pub fn new(m: &Map<String, Json>) -> Cfg {
                 Cfg {
-                    $($um: (number(m, stringify!($um)) * 1000.0).round() as C,)*
+                    $($um: crate::mesh::micron(number(m, stringify!($um))),)*
                     $($num: number(m, stringify!($num)),)*
                     $($pct: number(m, stringify!($pct)) / 100.0,)*
                     $($int: number(m, stringify!($int)) as i64,)*
@@ -36,6 +40,15 @@ macro_rules! settings {
                         a if a > 5.0 && a < 85.0 => a,
                         _ => 45.0,
                     }),
+                    wall_split_middle: {
+                        let (e, w) = (number(m, "min_even_wall_line_width"), number(m, "wall_line_width_0"));
+                        threshold(|p| p * (2.0 * e - w) / w)
+                    },
+                    wall_add_middle: {
+                        let (o, w) = (number(m, "min_odd_wall_line_width"), number(m, "wall_line_width_x"));
+                        threshold(|p| p * o / w)
+                    },
+                    wall_small_area: (number(m, "wall_line_width_0") / 2.0).powi(2),
                 }
             }
         }
@@ -89,6 +102,7 @@ settings! {
         xy_offset xy_offset_layer_0 hole_xy_offset hole_xy_offset_max_diameter wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
         min_feature_size min_bead_width wall_transition_length min_even_wall_line_width min_odd_wall_line_width
         min_wall_line_width wall_transition_filter_distance wall_transition_filter_deviation
+        meshfix_fluid_motion_shift_distance meshfix_fluid_motion_small_distance
         meshfix_maximum_resolution meshfix_maximum_deviation meshfix_maximum_travel_resolution
         minimum_polygon_circumference z_seam_x z_seam_y
         top_skin_preshrink bottom_skin_preshrink top_skin_expand_distance bottom_skin_expand_distance
@@ -112,7 +126,7 @@ settings! {
         support_tower_roof_angle
         support_tree_angle support_tree_angle_slow support_tree_branch_diameter_angle support_tree_top_rate
         support_brim_minimum_hole_area
-        wall_transition_angle min_infill_area minimum_support_area minimum_roof_area minimum_bottom_area
+        meshfix_fluid_motion_angle wall_transition_angle min_infill_area minimum_support_area minimum_roof_area minimum_bottom_area
         meshfix_maximum_extrusion_area_deviation support_angle
         material_diameter material_print_temperature material_print_temperature_layer_0
         material_bed_temperature material_bed_temperature_layer_0
@@ -158,7 +172,7 @@ settings! {
         support_tree_limit_branch_reach
         machine_center_is_zero machine_heated_bed relative_extrusion machine_firmware_retract
         material_bed_temp_prepend material_print_temp_prepend material_bed_temp_wait material_print_temp_wait
-        meshfix_union_all meshfix_union_all_remove_holes meshfix_extensive_stitching meshfix_keep_open_polygons
+        meshfix_union_all meshfix_fluid_motion_enabled meshfix_union_all_remove_holes meshfix_extensive_stitching meshfix_keep_open_polygons
         alternate_extra_perimeter fill_outline_gaps optimize_wall_printing_order z_seam_relative z_seam_on_vertex
         infill_before_walls zig_zaggify_infill skin_no_small_gaps_heuristic small_skin_on_surface
         skin_monotonic roofing_monotonic ironing_enabled ironing_only_highest_layer
@@ -211,15 +225,21 @@ impl Cfg {
             thin_walls: self.fill_outline_gaps,
             min_feature: self.min_feature_size,
             min_bead: self.min_bead_width,
-            transition_angle: self.wall_transition_angle.to_radians(),
+            transition_angle: radians(self.wall_transition_angle),
             transition_length: self.wall_transition_length,
-            min_even: self.min_even_wall_line_width,
-            min_odd: self.min_odd_wall_line_width,
-            min_wall: self.min_wall_line_width,
+            split_middle: self.wall_split_middle,
+            add_middle: self.wall_add_middle,
             distribution: self.wall_distribution_count as i32,
             filter_distance: self.wall_transition_filter_distance,
             filter_deviation: self.wall_transition_filter_deviation,
+            stitch: self.wall_line_width_x - 1,
+            min_wall: self.min_wall_line_width,
+            small_area: self.wall_small_area,
             simplify: self.simplify(),
+            fluid: self.meshfix_fluid_motion_enabled.then(|| {
+                let max = radians(self.meshfix_fluid_motion_angle).cos();
+                (self.meshfix_fluid_motion_shift_distance, self.meshfix_fluid_motion_small_distance, max)
+            }),
         }
     }
     pub fn first_width(&self, w: C, layer: usize) -> C {

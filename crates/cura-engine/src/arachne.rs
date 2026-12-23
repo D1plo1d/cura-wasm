@@ -55,6 +55,12 @@ pub struct Line {
     pub j: Vec<Junction>,
 }
 
+impl AsRef<[Junction]> for Line {
+    fn as_ref(&self) -> &[Junction] {
+        &self.j
+    }
+}
+
 impl Line {
     pub fn length(&self) -> C {
         self.j.windows(2).map(|w| dist(w[0].p, w[1].p)).sum()

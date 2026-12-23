@@ -182,6 +182,7 @@ fn fuzz(walls: &mut [Vec<Line>], outline: &Shape, layer: usize, cfg: &Cfg) {
 
 /// Outlines to parts with walls, for one layer of one model.
 pub fn walls_of(outline: &Shape, i: usize, cfg: &Cfg) -> Layer {
+    crate::dump::at(i, 1);
     let flat = cfg.meshfix_union_all_remove_holes;
     let parts = if flat {
         // Everything turned the same way round, nothing cuts a hole.

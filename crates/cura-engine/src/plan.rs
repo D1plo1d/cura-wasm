@@ -1791,6 +1791,7 @@ pub struct Planned {
 
 /// Plans one layer of the model.
 pub fn layer(j: &Job, i: usize) -> Planned {
+    crate::dump::at(i, 3);
     let z = j.heights.top(i) + j.lift;
     let mut p = Planner::new(j, i, i as i32, z, j.heights.thickness(i));
     if j.belt.is_some() {
