@@ -106,6 +106,8 @@ for (const [size, options] of [["phone", phone], ["small phone", small], ["deskt
         await fits(page);
         await page.shot("sliced");
         assert.match(await text(page, "#amounts"), /215 layers/);
+        const kinds = await page.locator("#legend span").allTextContents();
+        assert.deepEqual(kinds, ["Outer wall", "Inner wall", "Top and bottom", "Infill", "Support", "Support interface", "Skirt or brim", "Travel"]);
         const { name, text: g } = await gcode(page);
         assert.equal(name, "Sample vase.gcode");
         assert.match(g, /;LAYER:214\n/);

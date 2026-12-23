@@ -11,7 +11,7 @@ pub enum Feature {
     OuterWall = 1,
     InnerWall = 2,
     Skin = 3,
-    Support = 4,
+    Support = 7,
     Skirt = 5,
     Infill = 6,
     Travel = 8,

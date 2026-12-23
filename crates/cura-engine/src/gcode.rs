@@ -653,7 +653,9 @@ impl<'a> Writer<'a> {
             }
         };
         let (width, speed) = (((width / 10.0).round() as u32).min(4095), (speed.round() as u32).min(4095));
-        let bits = feature as u32 | width << 8 | speed << 20;
+        // The view does not know those that pull filament on the way.
+        let kind = if feature as u32 > 11 { Feature::Retracted } else { feature };
+        let bits = kind as u32 | width << 8 | speed << 20;
         self.out.path.extend([x as f32, y as f32, h as f32, f32::from_bits(bits)]);
     }
     /// Tells the clock where everything is now
