@@ -114,13 +114,21 @@ pub const REACH: C = 400_000;
 pub struct Heights {
     pub first: C,
     pub step: C,
+    /// Where each layer ends and how thick it is, if that differs
+    pub each: Vec<(C, C)>,
 }
 
 impl Heights {
     pub fn top(&self, layer: usize) -> C {
+        if let Some(l) = self.each.get(layer) {
+            return l.0;
+        }
         self.first + self.step * layer as C
     }
     pub fn thickness(&self, layer: usize) -> C {
+        if let Some(l) = self.each.get(layer) {
+            return l.1;
+        }
         if layer == 0 {
             self.first
         } else {

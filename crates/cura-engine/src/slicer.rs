@@ -18,6 +18,8 @@ pub enum Tolerance {
 pub struct Settings {
     pub first: C,
     pub step: C,
+    /// Where to cut, if not at regular distances
+    pub at: Option<Vec<C>>,
     pub tolerance: Tolerance,
     pub simplify: Simplify,
     pub min_length: C,
@@ -73,7 +75,8 @@ pub fn cuts(n: usize, first: C, step: C, tolerance: Tolerance) -> Vec<C> {
 
 /// Cuts at heights counted from `base`.
 pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> Vec<Shape> {
-    let z: Vec<i32> = cuts(n, s.first, s.step, s.tolerance).iter().map(|z| (z + base) as i32).collect();
+    let at = s.at.clone().unwrap_or_else(|| cuts(n, s.first, s.step, s.tolerance));
+    let z: Vec<i32> = at.iter().map(|z| (z + base) as i32).collect();
     // Which triangles touch which cut, counted first and then filled in.
     let span = |f: &[u32; 3]| {
         let h = f.map(|i| m.v[i as usize].z);

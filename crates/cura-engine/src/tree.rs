@@ -355,7 +355,7 @@ mod tests {
             support_tree_top_rate: 10.0,
             ..Default::default()
         };
-        let t = grow(&outlines, &overhang, &keep, &Heights { first: 200, step: 200 }, &c);
+        let t = grow(&outlines, &overhang, &keep, &Heights { first: 200, step: 200, each: vec![] }, &c);
         let tips = t[138].parts(true).len();
         assert!(tips > 60, "{tips} tips");
         assert!((1..20).contains(&t[0].parts(true).len()), "Branches come together.");

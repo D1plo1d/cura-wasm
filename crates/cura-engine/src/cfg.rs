@@ -158,6 +158,8 @@ settings! {
         machine_width machine_depth machine_nozzle_size machine_nozzle_tip_outer_diameter
         layer_height layer_height_0 layer_0_z_overlap wall_line_width_0 wall_line_width_x skin_line_width
         infill_line_width skirt_brim_line_width support_line_width support_roof_line_width support_bottom_line_width
+        mold_width mold_roof_height adaptive_layer_height_variation adaptive_layer_height_variation_step
+        adaptive_layer_height_threshold
         line_width roofing_line_width ironing_line_spacing ironing_inset
         xy_offset xy_offset_layer_0 hole_xy_offset hole_xy_offset_max_diameter wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
         min_feature_size min_bead_width wall_transition_length min_even_wall_line_width min_odd_wall_line_width
@@ -183,6 +185,7 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        mold_angle conical_overhang_angle conical_overhang_hole_size
         build_volume_temperature skin_support_speed skin_support_fan_speed wall_0_acceleration wall_0_deceleration seam_overhang_angle
         cool_min_layer_time_overhang cool_min_temperature material_initial_print_temperature
         material_extrusion_cool_down_speed machine_nozzle_heat_up_speed machine_nozzle_cool_down_speed
@@ -248,6 +251,7 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        mold_enabled conical_overhang_enabled adaptive_layer_height_enabled
         machine_heated_build_volume infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
         machine_start_gcode_first ironing_monotonic support_z_seam_away_from_model support_skip_some_zags
         smooth_spiralized_contours retraction_hop_only_when_collides raft_surface_monotonic

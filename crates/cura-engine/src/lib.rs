@@ -16,6 +16,7 @@ pub mod infill;
 mod layer_plan;
 pub mod mesh;
 mod order;
+mod outlines;
 mod rand;
 pub mod slicer;
 pub mod stl;
@@ -128,14 +129,19 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     }
 
     let first = if belt.is_some() { c.layer_height } else { c.layer_height_0 };
-    let heights = Heights { first, step: c.layer_height };
     let tolerance = match c.slicing_tolerance.as_str() {
         "exclusive" => slicer::Tolerance::Exclusive,
         "inclusive" => slicer::Tolerance::Inclusive,
         _ => slicer::Tolerance::Middle,
     };
     let count = |m: &Mesh| slicer::layer_count(m.max.z as C - base, first, c.layer_height, tolerance);
-    let n = meshes.iter().map(count).max().unwrap();
+    let mut heights = Heights { first, step: c.layer_height, each: vec![] };
+    let mut n = meshes.iter().map(count).max().unwrap();
+    if c.adaptive_layer_height_enabled && belt.is_none() {
+        heights.each = outlines::adaptive(&meshes, &c, tolerance);
+        n = heights.each.len();
+    }
+    let n = n;
     if n == 0 {
         return Err("The model lies below the bed.".into());
     }
@@ -145,6 +151,7 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     let cutting = slicer::Settings {
         first,
         step: c.layer_height,
+        at: (!heights.each.is_empty()).then(|| heights.each.iter().map(|l| l.0).collect()),
         tolerance,
         simplify: c.simplify_plain(),
         min_length: c.minimum_polygon_circumference,
@@ -168,6 +175,17 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
                 }
             });
         }
+    }
+    if c.mold_enabled {
+        outlines::mold(&mut outlines, &c);
+        // The box around a model grows with it, but only here.
+        for m in &mut meshes {
+            let w = c.mold_width as i32;
+            (m.min.x, m.min.y, m.max.x, m.max.y) = (m.min.x - w, m.min.y - w, m.max.x + w, m.max.y + w);
+        }
+    }
+    if c.conical_overhang_enabled {
+        outlines.par_iter_mut().for_each(|o| outlines::conical(o, &c));
     }
     let centers: Vec<(Pt, Box2)> = meshes
         .iter()
