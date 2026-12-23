@@ -16,6 +16,7 @@ pub mod slicer;
 pub mod stl;
 pub mod time;
 mod tree;
+pub mod wagyu;
 pub mod walls;
 
 use areas::{Belt, Heights, Layer};
