@@ -241,7 +241,7 @@ settings! {
         material_shrinkage_percentage_xy material_shrinkage_percentage_z speed_equalize_flow_width_factor
     }
     int {
-        build_volume_fan_nr build_fan_full_layer support_zag_skip_count support_infill_density_multiplier_initial_layer raft_base_wall_count
+        infill_multiplier support_infill_multiplier         build_volume_fan_nr build_fan_full_layer support_zag_skip_count support_infill_density_multiplier_initial_layer raft_base_wall_count
         raft_interface_wall_count raft_surface_wall_count machine_extruder_cooling_fan_number
         gradual_support_infill_steps
         wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count flooring_layer_count
@@ -251,6 +251,7 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        connect_infill_polygons connect_skin_polygons
         mold_enabled conical_overhang_enabled adaptive_layer_height_enabled
         machine_heated_build_volume infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
         machine_start_gcode_first ironing_monotonic support_z_seam_away_from_model support_skip_some_zags

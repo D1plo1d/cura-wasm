@@ -9,6 +9,7 @@ pub mod cfg;
 pub mod clipper;
 mod comb;
 mod config;
+mod connect;
 pub mod dump;
 pub mod gcode;
 pub mod geo;

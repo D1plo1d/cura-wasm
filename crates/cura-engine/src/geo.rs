@@ -655,6 +655,18 @@ impl Shape {
         })
     }
 
+    /// `Shape::intersection` with lines, whose pieces are joined again
+    pub fn keep_lines(&self, lines: &[Poly]) -> Vec<Poly> {
+        let (mut open, closed) = stitch_lines(&self.cut_lines(lines, true), 10, 10);
+        open.extend(closed.into_iter().filter(|l| !l.is_empty()).map(|mut l| {
+            if l.len() > 2 {
+                l.push(l[0]);
+            }
+            l
+        }));
+        open
+    }
+
     /// `OpenLinesSet::difference`: what is left of lines outside
     pub fn cut_away(&self, lines: Vec<Poly>) -> Vec<Poly> {
         if self.is_empty() || lines.is_empty() {

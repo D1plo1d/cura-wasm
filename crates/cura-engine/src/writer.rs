@@ -1,5 +1,6 @@
 //! What is printed on each layer and in which order: CuraEngine's `FffGcodeWriter`, step for step.
 
+use crate::connect::connect;
 use crate::rand::Rand;
 use crate::adhesion::{shield_layers, Adhesion};
 use crate::arachne::Line;
@@ -56,6 +57,8 @@ pub struct Made {
 struct PartFill {
     lines: Vec<Poly>,
     rings: Shape,
+    /// As in `Filled`
+    shut: Vec<bool>,
     /// By density
     walls: Vec<Vec<Vec<Line>>>,
     /// Under skin
@@ -475,6 +478,7 @@ impl<'a> Scene<'a> {
         }
         let ws = c.walls(false);
         let mut away: Option<Shape> = None;
+        let mut spiral = c.magic_spiralize && number > c.initial_bottom_layers;
         for i in order {
             let p = &s.parts[i];
             let config = if p.fractional { fractional } else { normal };
@@ -523,11 +527,19 @@ impl<'a> Scene<'a> {
                         simplify: c.simplify(),
                         connected_zigzags: c.support_connect_zigzags,
                         endpieces: true,
+                        times: c.support_infill_multiplier,
                         skip_zags: if c.support_skip_some_zags { c.support_zag_skip_count as usize } else { 0 },
                         support: true,
             ..Default::default()
                     };
                     f.add(one.generate(&area.simplify(&c.simplify()), &ws, &Shape::new(), 0));
+                }
+                if spiral && !(p.walls.is_empty() && f.polygons.is_empty() && f.lines.is_empty()) {
+                    // Back to where the spiral of the layer below ended
+                    if let Some(Some((m, k))) = self.made.seams.get(number as usize - 1) {
+                        l.travel(self.layers[*m][number as usize - 1].parts[0].spiral.0[0][*k]);
+                        spiral = false;
+                    }
                 }
                 l.set_inside(false);
                 let turned = c.material_alternate_walls && number % 2 == 1;
@@ -888,6 +900,7 @@ impl<'a> Scene<'a> {
             origin: pt(mid.x as C + c.infill_offset_x, mid.y as C + c.infill_offset_y),
             endpieces: true,
             cubes: self.made.cubes.get(m).and_then(Option::as_ref),
+            times: c.infill_multiplier,
             ..Default::default()
         }
     }
@@ -915,6 +928,9 @@ impl<'a> Scene<'a> {
                 let (distance, shift) = self.spacing(d, last);
                 let p = Infill { shift, ..self.infill_pattern(m, config.width, distance, l.z, i) };
                 f.add(p.generate(area, &c.walls(false), &Shape::new(), c.minimum_infill_line_length));
+                if c.connect_infill_polygons {
+                    connect(&mut f.polygons, &mut f.shut, &mut vec![], config.width);
+                }
             }
             if f.lines.is_empty() && f.polygons.is_empty() {
                 continue;
@@ -997,7 +1013,9 @@ impl<'a> Scene<'a> {
             let mut lines = |f: &mut dyn FnMut(Pt, Pt)| {
                 for p in below.into_iter().flatten() {
                     p.lines.iter().for_each(|l| l.windows(2).for_each(|w| f(w[0], w[1])));
-                    p.rings.iter().for_each(|l| (0..l.len()).for_each(|i| f(l[i], l[(i + 1) % l.len()])));
+                    for (l, &shut) in p.rings.iter().zip(&p.shut) {
+                        (0..l.len() - shut as usize).for_each(|i| f(l[i], l[(i + 1) % l.len()]));
+                    }
                 }
             };
             let layer = &self.layers[m][i - 1];
@@ -1017,6 +1035,7 @@ impl<'a> Scene<'a> {
                 let f = Infill {
                     kind: "lines",
                     zigzag: false,
+                    times: 1,
                     overlap: 0,
                     angle: out.under_angle,
                     endpieces: last == 0,
@@ -1030,10 +1049,14 @@ impl<'a> Scene<'a> {
             }
             area.remove_small(0.4 * 0.4 / 40000.0 * area.length() as f64, false);
             let p = Infill { shift, endpieces: last == 0, ..self.infill_pattern(m, width, distance, z, i) };
-            let f = p.generate(&area, &ws, &Shape::new(), c.minimum_infill_line_length);
-            out.walls.push(f.walls);
+            let mut f = p.generate(&area, &ws, &Shape::new(), c.minimum_infill_line_length);
             out.lines.extend(f.lines);
             out.rings.push_all(&f.polygons);
+            out.shut.extend(&f.shut);
+            if c.connect_infill_polygons {
+                connect(&mut out.rings, &mut out.shut, &mut f.walls, width);
+            }
+            out.walls.push(f.walls);
         }
         out.walls.push(part.infill_walls.clone());
         out.under_area = under;
@@ -1365,7 +1388,7 @@ impl<'a> Scene<'a> {
             layer.top.union(&layer.bottom)
         };
         let distance = (w as f64 / density) as C;
-        let f = Infill {
+        let mut f = Infill {
             kind,
             zigzag: kind == "zigzag",
             width: w,
@@ -1380,6 +1403,9 @@ impl<'a> Scene<'a> {
             ..Default::default()
         }
         .generate(area, &c.walls(false), &exposed, 0);
+        if c.connect_skin_polygons {
+            connect(&mut f.polygons, &mut f.shut, &mut f.walls, w);
+        }
         if f.is_empty() {
             return false;
         }
@@ -1565,7 +1591,10 @@ impl<'a> Scene<'a> {
                 ..Default::default()
             };
             for area in if part == 2 { area.parts(false) } else { vec![area] } {
-                let f = p.generate(&area, &ws, &Shape::new(), 0);
+                let mut f = p.generate(&area, &ws, &Shape::new(), 0);
+                if part < 2 {
+                    connect(&mut f.polygons, &mut f.shut, &mut f.walls, config.width);
+                }
                 if !f.walls.is_empty() {
                     let j = self.support_job(&l, &config);
                     l.sort_and_print(&f.walls, &j);

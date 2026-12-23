@@ -33,12 +33,18 @@ pub struct Infill<'a> {
     /// Every so many zigzags the connection is left out, to be easier to break.
     pub skip_zags: usize,
     pub cubes: Option<&'a Cubes>,
+    /// Lines next to each other in place of every one
+    pub times: C,
+    /// Whether what is made of the connections of lines is left out for now
+    pub unconnected: bool,
 }
 
 #[derive(Default, Clone, Debug)]
 pub struct Filled {
     pub walls: Vec<Vec<Line>>,
     pub polygons: Shape,
+    /// Which of them are lines whose ends met, more or less. The gap in those does not count as a side of them.
+    pub shut: Vec<bool>,
     pub lines: Vec<Poly>,
     /// What was left for the pattern
     pub inner: Shape,
@@ -49,6 +55,7 @@ impl Filled {
     pub fn add(&mut self, o: Filled) {
         self.walls.extend(o.walls);
         self.polygons.0.extend(o.polygons.0);
+        self.shut.extend(o.shut);
         self.lines.extend(o.lines);
     }
     pub fn is_empty(&self) -> bool {
@@ -193,24 +200,30 @@ impl Infill<'_> {
             out.walls.extend(walls::generate(&small, count as usize, 0, 0, &own.uniform(w)).lines);
         }
         let along = ["gyroid", "honeycomb", "octagon", "cross", "cross_3d"];
-        if self.kind == "zigzag" || self.connects() || (self.zigzag && along.contains(&self.kind)) {
+        if self.kind == "zigzag" || self.connects() || (self.zigzag && along.contains(&self.kind)) || (self.times > 0 && self.times % 2 == 0) {
             inner = inner.offset(-w / 2).simplify(&plain);
         }
+        let mut made = Filled::default();
+        let island_of = Infill { unconnected: self.times > 0 && self.times % 2 == 0, ..self.clone() };
         for island in inner.parts(false) {
-            let mut f = self.island(&island, ws, &plain);
+            let mut f = island_of.island(&island, ws, &plain);
             if least > 0 {
                 let long = f.walls.iter().flatten().map(Line::length).sum::<C>()
-                    + f.polygons.length()
+                    + f.polygons.iter().zip(&f.shut).map(|(p, &s)| length(p, !s)).sum::<C>()
                     + f.lines.iter().map(|l| length(l, false)).sum::<C>();
                 if long < least {
                     continue;
                 }
             }
             out.walls.append(&mut f.walls);
-            out.polygons.0.append(&mut f.polygons.0);
-            out.lines.append(&mut f.lines);
+            made.polygons.0.append(&mut f.polygons.0);
+            made.shut.append(&mut f.shut);
+            made.lines.append(&mut f.lines);
         }
-        out.inner = inner;
+        if self.times > 1 {
+            self.multiply(&inner, &mut made);
+        }
+        (out.polygons, out.shut, out.lines, out.inner) = (made.polygons, made.shut, made.lines, inner);
         if dump::on() {
             let (stage, layer) = dump::here("fill");
             out.lines.iter().chain(&out.polygons.0).for_each(|l| dump::text_line(&stage, layer, l));
@@ -218,6 +231,41 @@ impl Infill<'_> {
             dump::lines_here("fillwalls", &out.walls);
         }
         out
+    }
+
+    /// `multiplyInfill`: goes around every line instead of along it.
+    fn multiply(&self, inner: &Shape, f: &mut Filled) {
+        if self.kind == "concentric" {
+            f.polygons = f.polygons.even_odd();
+        }
+        let odd = self.times % 2 == 1;
+        let d = if odd { self.width } else { self.width / 2 };
+        let around = f.polygons.offset(d).difference(&f.polygons.offset(-d));
+        let mut near = offset_lines(&f.lines, d, MITER).union(&around);
+        if self.zigzag {
+            near = inner.difference(&near);
+        }
+        let mut all = near.clone();
+        for _ in 1..if self.times > 3 { self.times / 2 } else { 1 } {
+            near = near.offset(if self.zigzag { -self.width } else { self.width });
+            all.push_all(&near);
+        }
+        if self.zigzag {
+            all = all.intersection(inner);
+        }
+        if !odd {
+            *f = Filled::default();
+        }
+        f.polygons.push_all(&all);
+        f.shut.resize(f.polygons.0.len(), false);
+        if !self.zigzag {
+            let shut = |p: &Poly| p.iter().chain(p.first()).copied().collect();
+            let lines: Vec<Poly> = f.polygons.iter().map(shut).collect();
+            let (open, closed) = stitch_lines(&inner.keep_lines(&lines), self.width, 10);
+            f.lines.extend(open);
+            f.shut = vec![true; closed.len()];
+            f.polygons = Shape(closed);
+        }
     }
 
     /// `generateForIsland`
@@ -266,11 +314,13 @@ impl Infill<'_> {
             f.lines = connect_lines(outline, self.width, self.distance, hits);
         }
         f.polygons = f.polygons.simplify(plain);
+        f.shut = vec![false; f.polygons.0.len()];
         let loose = ["cross", "cross_3d", "cubicsubdiv", "gyroid", "honeycomb", "octagon", "zigzag"];
-        if !self.skip_stitching && (self.zigzag || loose.contains(&self.kind)) {
+        if !self.skip_stitching && (self.zigzag && !self.unconnected || loose.contains(&self.kind)) {
             let (open, closed) = stitch_lines(&f.lines, self.width, 10);
             f.lines = open;
             f.polygons.0.extend(closed);
+            f.shut.resize(f.polygons.0.len(), true);
         }
         f.lines = f.lines.iter().filter_map(|l| plain.run(l, false)).collect();
         f
@@ -410,7 +460,7 @@ impl Infill<'_> {
                 lines.push(l);
             }
         }
-        if self.zigzag && !ends.is_empty() {
+        if self.zigzag && !self.unconnected && !ends.is_empty() {
             lines.extend(zig_zaggify(&ends, &own));
         }
         let (mut open, mut closed) = stitch_lines(&lines, self.width, 10);
