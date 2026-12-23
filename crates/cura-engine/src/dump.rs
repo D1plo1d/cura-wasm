@@ -18,6 +18,12 @@ pub fn on() -> bool {
     file().is_some()
 }
 
+/// Whether to write down the skeletons as well, which are large
+pub fn nodes() -> bool {
+    static NODES: OnceLock<bool> = OnceLock::new();
+    on() && *NODES.get_or_init(|| std::env::var_os("CURA_NODES").is_some())
+}
+
 pub fn text(s: &str) {
     if let Some(f) = file() {
         _ = f.lock().unwrap().write_all(s.as_bytes());

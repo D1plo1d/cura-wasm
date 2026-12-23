@@ -273,6 +273,13 @@ impl Graph<'_> {
         // The diagram in plain arrays.
         let verts: Vec<Pt> =
             d.vertices().iter().map(|v| pt(v.x().clamp(-2e9, 2e9) as C, v.y().clamp(-2e9, 2e9) as C)).collect();
+        let mut notes = String::new();
+        if crate::dump::nodes() {
+            notes = format!("seg 0 {}", segs.len());
+            segs.iter().for_each(|s| notes += &format!(" {} {}", s.from.x, s.from.y));
+            notes += &format!("\nvert 0 {}", verts.len());
+            d.vertices().iter().for_each(|v| notes += &format!(" {} {}", v.x(), v.y()));
+        }
         #[derive(Clone, Copy)]
         struct VEdge {
             v0: u32,
@@ -333,8 +340,16 @@ impl Graph<'_> {
             let (mut start, mut end) = (NONE, NONE);
             let (source_a, source_b);
             if let Some((p, reflex)) = corner(cell) {
-                // Only the corners that stick into the part have their cell inside it.
-                if !reflex || infinite(first) {
+                if infinite(first) {
+                    continue;
+                }
+                // The original looks whether one end of the cell's first side is inside the outline. That
+                // is so at the corners that stick into it, and has to be looked at only right by the edge.
+                let mut some = verts[v0(first) as usize];
+                if some == p {
+                    some = verts[v1(first) as usize];
+                }
+                if if shorter(sub(some, p), 4) { !outline.inside(some) } else { !reflex } {
                     continue;
                 }
                 let mut e = first;
@@ -377,7 +392,7 @@ impl Graph<'_> {
                 }
                 (source_a, source_b) = (s.to, s.from);
             }
-            if start == NONE || end == NONE || start == end {
+            if start == NONE || end == NONE {
                 continue;
             }
             // Walk the inside of the cell.
@@ -466,6 +481,11 @@ impl Graph<'_> {
             return false;
         }
 
+        if crate::dump::nodes() {
+            notes += &format!("\nnode 0 {}", self.n.len());
+            self.n.iter().for_each(|n| notes += &format!(" {},{},{}", n.p.x, n.p.y, n.r));
+            crate::dump::text(&(notes + "\n"));
+        }
         // Quads that start in the same pointed corner each get a node of their own.
         self.built = (self.n.len(), self.e.len());
         let mut seen = vec![false; self.n.len()];
