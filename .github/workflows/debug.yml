@@ -12,6 +12,7 @@ jobs:
         run: ["51420232146"]
         stack: [512]
         n: [1]
+        v: [os, os2, flat, noosr, noomg, plain]
     container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble", options: "--privileged" }
     env: { HOME: /root, CHROME: none, BROWSER: webkit }
     steps:
@@ -26,12 +27,22 @@ jobs:
           node web/test/model.mjs
           mkdir -p /tmp/cores; echo '/tmp/cores/core.%e.%p' > /proc/sys/kernel/core_pattern; ulimit -c unlimited; echo 0x33 > /proc/self/coredump_filter
           sed -i 's/ulimit -s 512/ulimit -s ${{ matrix.stack }}/' web/test/browser.mjs
-          bad=0
-          for i in $(seq 1 30); do
+          (cd /tmp && npm install --no-audit --no-fund binaryen@$(grep -o '"binaryen": "[^"]*"' $OLDPWD/web/package.json | grep -o '[0-9][0-9.]*' || echo latest)) > /dev/null 2>&1
+          O=/tmp/node_modules/.bin/wasm-opt; F="--enable-threads --enable-simd --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue"
+          W=web/dist/cura_bg.wasm; ls -la $W
+          strings -n 6 /ms-playwright/webkit-*/minibrowser-wpe/lib/libWPEWebKit-2.0.so.1 | grep -E "^use(Wasm|OMG|BBQ|Concurrent)" | sort -u | tr '\n' ' '
+          case ${{ matrix.v }} in
+            os|os2) $O -Os $F $W -o $W;;
+            flat) $O --flatten --rereloop -Oz $F $W -o $W;;
+            noosr) export JSC_useWasmOSR=0;;
+            noomg) export JSC_useOMGJIT=0;;
+          esac
+          ls -la $W; bad=0
+          for i in $(seq 1 70); do
             timeout 150 node web/test/bench.mjs /tmp/sample.stl creality_ender3 4 > /tmp/out 2>&1 ; code=$?; [ $code = 0 ] || {
               bad=$((bad+1)); echo "NR $i CRASHED, code $code"; grep -E "Error|closed" /tmp/out | head -3
               c=$(ls -t /tmp/cores/* 2>/dev/null | head -1); ls -la /tmp/cores
-              if [ -n "$c" ] && [ $bad -lt 4 ]; then
+              if [ -n "$c" ] && [ $bad -lt 0 ]; then
                 e=$(ls /ms-playwright/webkit-*/minibrowser-wpe/bin/WPEWebProcess)
                 echo "exe $e"
                 gdb -batch -ex "set solib-search-path $(ls -d /ms-playwright/webkit-*/minibrowser-wpe/lib)"  -ex 'p $_siginfo.si_signo' -ex 'p $_siginfo._sifields._sigfault' -ex 'bt 40' -ex 'info registers rip rsp' "$e" "$c" 2>&1 | grep -v "^\[New\|warning" | cut -c1-400 | head -140
