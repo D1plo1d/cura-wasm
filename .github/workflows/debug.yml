@@ -9,9 +9,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: ["51420232146", "51268967595"]
+        run: ["51420232146"]
         stack: [512]
-        n: [1, 2]
+        n: [1]
     container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble", options: "--privileged" }
     env: { HOME: /root, CHROME: none, BROWSER: webkit }
     steps:
@@ -27,14 +27,14 @@ jobs:
           mkdir -p /tmp/cores; echo '/tmp/cores/core.%e.%p' > /proc/sys/kernel/core_pattern; ulimit -c unlimited; echo 0x33 > /proc/self/coredump_filter
           sed -i 's/ulimit -s 512/ulimit -s ${{ matrix.stack }}/' web/test/browser.mjs
           bad=0
-          for i in $(seq 1 70); do
+          for i in $(seq 1 30); do
             timeout 150 node web/test/bench.mjs /tmp/sample.stl creality_ender3 4 > /tmp/out 2>&1 ; code=$?; [ $code = 0 ] || {
               bad=$((bad+1)); echo "NR $i CRASHED, code $code"; grep -E "Error|closed" /tmp/out | head -3
               c=$(ls -t /tmp/cores/* 2>/dev/null | head -1); ls -la /tmp/cores
               if [ -n "$c" ] && [ $bad -lt 4 ]; then
-                e=$(file "$c" 2>/dev/null | grep -o "execfn: '[^']*'" | cut -d"'" -f2); [ -n "$e" ] || e=$(find /ms-playwright/webkit* -name 'WebKitWebProcess' | head -1)
+                e=$(ls /ms-playwright/webkit-*/minibrowser-wpe/bin/WPEWebProcess)
                 echo "exe $e"
-                gdb -batch -ex 'info threads' -ex 'p $_siginfo.si_signo' -ex 'p $_siginfo._sifields._sigfault' -ex 'bt 30' -ex 'info registers' -ex 'x/12i $pc-24' "$e" "$c" 2>&1 | grep -v "^\[New\|warning" | cut -c1-260 | head -140
+                gdb -batch -ex "set solib-search-path $(ls -d /ms-playwright/webkit-*/minibrowser-wpe/lib)"  -ex 'p $_siginfo.si_signo' -ex 'p $_siginfo._sifields._sigfault' -ex 'bt 40' -ex 'info registers rip rsp' "$e" "$c" 2>&1 | grep -v "^\[New\|warning" | cut -c1-400 | head -140
               fi
               rm -f /tmp/cores/*
             }
