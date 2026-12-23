@@ -77,6 +77,14 @@ fn main() {
         }
         (Some("slice"), [data, printer, out, models @ ..]) if !models.is_empty() => {
             let (all, _) = resolve(Path::new(data), printer, &changes);
+            // A model may be moved from the middle: `file@x,y`, or stay where it is: `file@`
+            let (models, moves): (Vec<&str>, Vec<Option<[f64; 2]>>) = models
+                .iter()
+                .map(|m| match m.rsplit_once('@') {
+                    None => (*m, Some([0.0; 2])),
+                    Some((m, at)) => (m, at.split_once(',').map(|(x, y)| [x, y].map(|v| v.parse().expect("file@x,y")))),
+                })
+                .unzip();
             let names: Vec<String> = models
                 .iter()
                 .map(|m| Path::new(m).file_stem().map_or(String::new(), |s| s.to_string_lossy().into()))
@@ -91,14 +99,16 @@ fn main() {
             let placed: Vec<_> = models
                 .iter()
                 .zip(names)
-                .map(|(m, name)| {
+                .zip(moves)
+                .map(|((m, name), by)| {
                     let (a, b) = m.bounds();
                     let mut place = cura_engine::mesh::IDENTITY;
+                    let Some(by) = by else { return cura_engine::Placed { model: m, place, name } };
                     // In the middle of the bed, or at the start of the belt
                     let [a, b] = [a, b].map(|p| p.map(|c| cura_engine::mesh::micron(c as f64)));
                     let middle = |k: usize| (-a[k] - (b[k] - a[k]) / 2) as f64 / 1000.0;
-                    place[9] = middle(0);
-                    place[10] = if belt { -a[1] as f64 / 1000.0 + 5.0 } else { middle(1) };
+                    place[9] = middle(0) + by[0];
+                    place[10] = if belt { -a[1] as f64 / 1000.0 + 5.0 } else { middle(1) } + by[1];
                     place[11] = -a[2] as f64 / 1000.0;
                     cura_engine::Placed { model: m, place, name }
                 })
@@ -117,7 +127,7 @@ fn main() {
             fs::write(out, &o.gcode).unwrap();
         }
         _ => {
-            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>.. [-s key=value]\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>");
+            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>");
             std::process::exit(2);
         }
     }
