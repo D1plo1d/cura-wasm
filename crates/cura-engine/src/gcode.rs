@@ -361,6 +361,8 @@ pub struct Writer<'a> {
     belt: Option<Belt>,
     /// Where the middle of the bed is
     shift: (C, C),
+    /// Where the nozzle is on the head
+    nozzle: [C; 3],
     /// Where the nozzle is, and what was written for it
     at: P3,
     height: C,
@@ -505,6 +507,11 @@ impl<'a> Writer<'a> {
             out: Output::default(),
             clock: Clock::new(c),
             belt,
+            nozzle: if c.machine_use_extruder_offset_to_offset_coords {
+                [c.machine_nozzle_offset_x, c.machine_nozzle_offset_y, 0]
+            } else {
+                [0; 3]
+            },
             shift: if c.machine_center_is_zero { (0, 0) } else { (c.machine_width / 2, c.machine_depth / 2) },
             at: P3::default(),
             height: 20_000,
@@ -636,15 +643,16 @@ impl<'a> Writer<'a> {
         }
         let to = self.machine(p, z);
         for (i, v) in to.iter().enumerate() {
-            self.min[i] = self.min[i].min(*v);
-            self.max[i] = self.max[i].max(*v);
+            let v = v - self.nozzle[i];
+            self.min[i] = self.min[i].min(v);
+            self.max[i] = self.max[i].max(v);
         }
         if to[0] != self.axes[0] || to[1] != self.axes[1] {
             any = true;
             self.put(" X");
-            microns(&mut self.out.gcode, to[0]);
+            microns(&mut self.out.gcode, to[0] - self.nozzle[0]);
             self.put(" Y");
-            microns(&mut self.out.gcode, to[1]);
+            microns(&mut self.out.gcode, to[1] - self.nozzle[1]);
         }
         if to[2] != self.axes[2] {
             any = true;
@@ -666,9 +674,9 @@ impl<'a> Writer<'a> {
         }
         if !any {
             self.put(" X");
-            microns(&mut self.out.gcode, to[0]);
+            microns(&mut self.out.gcode, to[0] - self.nozzle[0]);
             self.put(" Y");
-            microns(&mut self.out.gcode, to[1]);
+            microns(&mut self.out.gcode, to[1] - self.nozzle[1]);
         }
         self.out.gcode.push(b'\n');
         self.axes = to;
@@ -769,9 +777,9 @@ impl<'a> Writer<'a> {
         }
         let to = self.machine(p, z);
         self.put("G1");
-        for (axis, v) in [" X", " Y", " Z"].iter().zip(to) {
+        for (i, axis) in [" X", " Y", " Z"].iter().enumerate() {
             self.put(axis);
-            microns(&mut self.out.gcode, v);
+            microns(&mut self.out.gcode, to[i] - self.nozzle[i]);
         }
         self.put(" F");
         number(&mut self.out.gcode, fast, 1);
@@ -1626,7 +1634,7 @@ impl<'a> Writer<'a> {
                     } else {
                         short(volume / (1000.0 * self.area)) + "m"
                     };
-                    let height = short(c.layer_height as f64 / 1000.0);
+                    let height = short(c.layer_height_mm);
                     head += &format!(";Filament used: {used}\n;Layer height: {height}\n");
                 }
                 _ => {}

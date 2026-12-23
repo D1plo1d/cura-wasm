@@ -4,6 +4,7 @@ use crate::arachne::{Junction, Line};
 use crate::areas::{Belt, Heights, Layer, REACH};
 use crate::cfg::Cfg;
 use crate::clipper;
+use crate::cross::Cross;
 use crate::dump;
 use crate::geo::*;
 use crate::walls;
@@ -19,6 +20,8 @@ pub struct SupportPart {
     pub inset: C,
     /// Right under the model, where it may be printed thinner to get the distance right
     pub fractional: bool,
+    /// How far its lines are apart, if that is not what the settings say
+    pub distance: C,
     pub walls: Vec<Vec<Line>>,
     /// As in `Part::densities`
     pub densities: Vec<Vec<Shape>>,
@@ -78,10 +81,10 @@ fn tan(degrees: f64) -> f64 {
     walls::radians(degrees).min(std::f64::consts::PI / 2.0 - 0.001).tan()
 }
 /// `round_divide` and `round_up_divide`
-fn round_div(a: C, b: C) -> usize {
+pub fn round_div(a: C, b: C) -> usize {
     ((a + b / 2) / b).max(0) as usize
 }
-fn ceil_div(a: C, b: C) -> usize {
+pub fn ceil_div(a: C, b: C) -> usize {
     ((a + b - 1) / b).max(0) as usize
 }
 
@@ -93,8 +96,26 @@ struct Job<'a> {
     belt: Option<Belt>,
 }
 
+/// What cross patterns of supports are made for, around these models
+pub fn cross_box(places: &[Box2], c: &Cfg) -> Box2 {
+    let less = c.support_offset;
+    places.iter().fold(Box2::default(), |mut all, b| {
+        let (a, z) = (b.min, b.max);
+        let inner = [pt(a.x as C + less, a.y as C + less), pt(z.x as C - less, z.y as C - less)];
+        [a, z].into_iter().chain(inner).for_each(|p| all.add(p));
+        all
+    })
+}
+
 /// All supports. `layers` are those of each model.
-pub fn support(layers: &[Vec<Layer>], all: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -> Vec<SupportLayer> {
+pub fn support(
+    layers: &[Vec<Layer>],
+    all: &[Shape],
+    places: &[Box2],
+    h: &Heights,
+    cfg: &Cfg,
+    belt: Option<Belt>,
+) -> Vec<SupportLayer> {
     let n = all.len();
     let mut out = vec![SupportLayer::default(); n];
     let gap = (cfg.support_top_distance / cfg.layer_height.max(1)) as usize + 1;
@@ -114,7 +135,13 @@ pub fn support(layers: &[Vec<Layer>], all: &[Shape], h: &Heights, cfg: &Cfg, bel
     }
     let hangs = hanging.iter().flatten().any(|(b, f)| !b.is_empty() || !f.is_empty());
     if hangs && cfg.support_structure == "tree" && belt.is_none() {
-        j.tree(&hanging, gap, &mut out);
+        let cross = |k: Option<usize>, far: C| {
+            let on = far > 0 && matches!(cfg.support_pattern.as_str(), "cross" | "cross_3d");
+            on.then(|| Cross::new(&cross_box(k.map_or(places, |k| &places[k..=k]), cfg), far, cfg.support_line_width))
+        };
+        let tops = (0..n).map(|i| h.top(i)).collect();
+        let bed = crate::areas::border(cfg);
+        crate::tree::Plan { c: cfg, layers, outlines: all, hanging: &hanging, bed, tops, cross: &cross }.grow(&mut out);
         return out;
     }
     let mut areas = vec![Shape::new(); n];
@@ -542,55 +569,6 @@ impl Job<'_> {
             }
         }
     }
-
-    /// Branches instead of columns
-    fn tree(&self, hanging: &[Vec<(Shape, Shape)>], gap: usize, out: &mut [SupportLayer]) {
-        let (c, all, n) = (self.cfg, self.all, self.n());
-        let over = |i: usize| {
-            let mut s = Shape::new();
-            hanging.iter().for_each(|m| s.push_all(&m[i].1));
-            s
-        };
-        let half = c.min_even_wall_line_width + 10;
-        let keep_off: Vec<Shape> = (0..n)
-            .into_par_iter()
-            .map(|i| {
-                let o = &all[i];
-                if c.support_xy_overrides_z != "z_overrides_xy" || i == 0 {
-                    return o.offset(c.support_xy_distance);
-                }
-                let near = o.offset(c.support_xy_distance_overhang);
-                let hanging = o.difference(&all[i - 1].offset(10)).offset(c.support_xy_distance + 10);
-                near.union(&o.offset(c.support_xy_distance).difference(&hanging))
-            })
-            .collect();
-        // Dense layers right under the model, and the branches below those
-        let roof = if c.support_roof_enable { round_div(c.support_roof_height, c.layer_height) } else { 0 };
-        let mut held = vec![Shape::new(); n];
-        for i in gap..n {
-            let here = over(i);
-            if here.is_empty() {
-                continue;
-            }
-            let low = i - gap;
-            for l in &mut out[(low + 1).saturating_sub(roof)..low + 1] {
-                l.roof.push_all(&here);
-            }
-            if let Some(h) = low.checked_sub(roof) {
-                held[h].push_all(&here);
-            }
-        }
-        held.par_iter_mut().for_each(|h| *h = h.merged());
-        let trunks = crate::tree::grow(all, &held, &keep_off, self.h, c);
-        out.par_iter_mut().zip(trunks).enumerate().for_each(|(i, (l, t))| {
-            if !l.roof.is_empty() {
-                l.roof = l.roof.merged().difference(&keep_off[i]).opened(half);
-                l.roof.remove_small(c.minimum_roof_area, false);
-            }
-            let rest = t.difference(&l.roof);
-            self.split(i, &rest, &Shape::new(), l);
-        });
-    }
 }
 
 /// Supports that get wider or narrower further down
@@ -625,7 +603,7 @@ impl Cone {
 }
 
 /// `std::lerp`
-fn lerp(a: f64, b: f64, t: f64) -> f64 {
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
     if (a <= 0.0 && b >= 0.0) || (a >= 0.0 && b <= 0.0) {
         return t * b + (1.0 - t) * a;
     }

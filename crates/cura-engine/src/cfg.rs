@@ -19,6 +19,8 @@ macro_rules! settings {
             pub wall_split_middle: f64,
             pub wall_add_middle: f64,
             pub wall_small_area: f64,
+            /// Without rounding
+            pub layer_height_mm: f64,
             /// Where on the bed the nozzle must not go, from its middle and with y towards the front
             pub disallowed: Vec<Poly>,
             /// Whether the topmost and the lowest skin are printed in another way than the rest
@@ -53,6 +55,7 @@ macro_rules! settings {
                         let (o, w) = (number(m, "min_odd_wall_line_width"), number(m, "wall_line_width_x"));
                         threshold(|p| p * o / w)
                     },
+                    layer_height_mm: number(m, "layer_height"),
                     disallowed: areas(m, "machine_disallowed_areas"),
                     roofing_differs: differs(m, "roofing"),
                     flooring_differs: differs(m, "flooring"),
@@ -155,7 +158,8 @@ settings! {
         machine_nozzle_offset_x machine_nozzle_offset_y
         support_tower_diameter support_tower_maximum_supported_diameter
         support_tree_tip_diameter support_tree_branch_diameter support_tree_max_diameter support_tree_bp_diameter
-        support_tree_branch_reach_limit
+        support_tree_branch_reach_limit support_tree_min_height_to_model support_enlarged_wall_thickness
+        support_tree_max_diameter_increase_by_merges_when_support_to_model
         machine_width machine_depth machine_nozzle_size machine_nozzle_tip_outer_diameter
         layer_height layer_height_0 layer_0_z_overlap wall_line_width_0 wall_line_width_x skin_line_width
         infill_line_width skirt_brim_line_width support_line_width support_roof_line_width support_bottom_line_width
@@ -254,10 +258,11 @@ settings! {
         skin_outline_count infill_wall_line_count gradual_infill_steps
         wall_distribution_count speed_slowdown_layers retraction_count_max cool_fan_full_layer
         skirt_line_count brim_line_count raft_interface_layers raft_surface_layers skirt_height
-        support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
+        support_tree_smooth_layers support_wall_thickness_bottom_layers support_wall_thickness_top_layers
+        support_wall_thickness_layer_smooth support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
-        coasting_enable gradual_flow_enabled
+        coasting_enable gradual_flow_enabled machine_use_extruder_offset_to_offset_coords
         connect_infill_polygons connect_skin_polygons
         mold_enabled conical_overhang_enabled adaptive_layer_height_enabled
         machine_heated_build_volume infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
@@ -297,7 +302,7 @@ settings! {
         slicing_tolerance adhesion_type z_seam_type z_seam_corner inset_direction initial_layer_inset_direction
         infill_pattern top_bottom_pattern top_bottom_pattern_0 roofing_pattern ironing_pattern
         retraction_combing support_type support_structure support_pattern support_roof_pattern support_bottom_pattern
-        support_xy_overrides_z brim_location
+        support_tree_rest_preference support_interface_priority support_xy_overrides_z brim_location
     }
     list {
         flooring_angles

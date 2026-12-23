@@ -27,9 +27,11 @@ pub mod slicer;
 pub mod stl;
 mod support;
 pub mod time;
+mod tips;
 mod tree;
 pub mod wagyu;
 pub mod walls;
+mod volumes;
 mod writer;
 
 use areas::{Belt, Heights, Layer};
@@ -262,7 +264,8 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
             s
         })
         .collect();
-    let mut support = support::support(&layers, &all, &heights, &c, belt);
+    let boxes: Vec<Box2> = centers.iter().map(|m| m.1).collect();
+    let mut support = support::support(&layers, &all, &boxes, &heights, &c, belt);
     support::base(&mut support, &all, &c);
     let around = if belt.is_none() { adhesion::generate(&layers, &all, &mut support, &c) } else { Default::default() };
     layers.iter_mut().for_each(|l| areas::infills(l, &c));

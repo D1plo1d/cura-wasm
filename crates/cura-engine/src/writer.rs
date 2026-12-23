@@ -200,13 +200,8 @@ impl Made {
         }
         if m.support_top.is_some() && c.support_line_distance > 0 {
             if is_cross(&c.support_pattern) {
-                let less = c.support_offset;
-                let all = places.iter().fold(Box2::default(), |mut all, (_, b)| {
-                    let (a, z) = (b.min, b.max);
-                    let inner = [pt(a.x as C + less, a.y as C + less), pt(z.x as C - less, z.y as C - less)];
-                    [a, z].into_iter().chain(inner).for_each(|p| all.add(p));
-                    all
-                });
+                let boxes: Vec<Box2> = places.iter().map(|p| p.1).collect();
+                let all = crate::support::cross_box(&boxes, c);
                 m.cross_support = Some(Cross::new(&all, c.support_line_distance, c.support_line_width));
             }
             if c.support_pattern == "lightning" {
@@ -544,12 +539,12 @@ impl<'a> Scene<'a> {
                 let mut f = Filled::default();
                 for d in (0..=last).rev() {
                     let Some(area) = p.densities[d].get(k) else { continue };
-                    let mut far = distance * (2 << d);
+                    let mut far = if p.distance > 0 { p.distance } else { distance * (2 << d) };
                     if far != 0 && denser > 1 {
                         far = (far / (1 << (denser - 1))).max(wide);
                     }
                     let shift = far / 2;
-                    if d == last || matches!(kind, "cross" | "cross_3d") {
+                    if p.distance == 0 && (d == last || matches!(kind, "cross" | "cross_3d")) {
                         far /= 2;
                     }
                     let one = Infill {
