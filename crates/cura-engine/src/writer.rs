@@ -476,7 +476,10 @@ impl<'a> Scene<'a> {
         let s = &self.support[i];
         dump::section(4);
         let configs = l.configs.clone();
-        self.support_roof(l, s, &s.fractional_roof, &configs.support_roof_fractional);
+        // A belt cannot go back for part of a layer.
+        if self.belt.is_none() {
+            self.support_roof(l, s, &s.fractional_roof, &configs.support_roof_fractional);
+        }
         self.support_infill(l, s);
         self.support_roof(l, s, &s.roof.difference(&s.fractional_roof), &configs.support_roof);
         self.support_bottom(l, s);

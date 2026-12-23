@@ -105,17 +105,17 @@ for (const [size, options] of [["phone", phone], ["small phone", small], ["deskt
         await stage(page, "done");
         await fits(page);
         await page.shot("sliced");
-        assert.match(await text(page, "#amounts"), /214 layers/);
+        assert.match(await text(page, "#amounts"), /215 layers/);
         const { name, text: g } = await gcode(page);
         assert.equal(name, "Sample vase.gcode");
-        assert.match(g, /;LAYER:213\n/);
+        assert.match(g, /;LAYER:214\n/);
         assert.match(g, /;TYPE:SKIRT/);
-        assert.match(g, /;nozzle_diameter = 0.4\n;filament_type = PLA\n;filament_colour = #\w{6}\n/);
+        assert.doesNotMatch(g, /;nozzle_diameter/);
         assert.match(g, /M104 S|M109 S/);
         // The slider goes through the layers
         const b = await page.locator("#core").boundingBox();
         await page.mouse.click(b.x + 20, b.y + b.height / 2);
-        assert.match(await text(page, "#scrub-label"), /^10[678] of 214$/);
+        assert.match(await text(page, "#scrub-label"), /^10[678] of 215$/);
         await page.shot("layer");
         await page.click("#back");
         await stage(page, "edit");

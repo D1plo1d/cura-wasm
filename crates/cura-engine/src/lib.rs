@@ -249,6 +249,13 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         if n == 0 {
             return Err("There is nothing thick enough to print.".into());
         }
+        if empty > 0 {
+            // With a raft the original takes off the height of the raft too, and would print the model inside of it.
+            // That is the one thing not done as it does: see docs/cura-quirks.md.
+            let (gone, thick) = (heights.top(empty - 1), heights.thickness(0));
+            heights.each = (empty..empty + n).map(|i| (heights.top(i) - gone, heights.thickness(i))).collect();
+            heights.each[0].1 = thick;
+        }
     }
     if c.magic_fuzzy_skin_enabled {
         let mut r = rand::Rand::new(1);

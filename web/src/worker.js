@@ -29,6 +29,8 @@ const calls = {
     printer(json) { slicer.set_printer(json); },
     choose({ variant = "", material = "", quality = "" }) { slicer.choose(variant, material, quality); },
     changes(changes) { slicer.set_changes(JSON.stringify(changes)); },
+    /** Adds comments with the nozzle and the material, for a print queue. Cura's G-code has none. */
+    note(on) { slicer.note_material(!!on); },
     describe() { return JSON.parse(slicer.describe()); },
     add({ name, data }) {
         const id = slicer.add_model(name, new Uint8Array(data));

@@ -1,8 +1,14 @@
 # Oddities of the original that this port repeats
 
-This port aims to write the same G-code as CuraEngine 5.14.0, so it has to repeat its mistakes too. While porting each stage we came across the ones below. All of them are copied on purpose unless the entry says otherwise. **Please don't fix them here**: a fix would move lines away from Cura's.
+This port aims to write the same G-code as CuraEngine 5.14.0, so it has to repeat its mistakes too. While porting each stage we came across the ones below. All of them are copied on purpose, except for one that can damage a printer. **Please don't fix them here**: a fix would move lines away from Cura's.
 
 Names in `code` are those of the original's functions, classes and settings. "µm" is the unit of all of its coordinates. None of this has been reported to UltiMaker by us, and some of it may be intended.
+
+## The one that is not repeated
+
+**With a raft, a model whose first layer is empty is printed inside the raft.** Some models touch the bed only at points too small to print, so their first layer comes out empty and is taken away (`remove_empty_first_layers`, which is on by default). `FffPolygonGenerator::removeEmptyFirstLayers` then lowers the model by the height of the highest empty layer. That height already includes the raft. For a rabbit 40 mm tall on a Creality Ender-3, CuraEngine 5.14.0 finishes the raft at Z 0.94 and goes on with the first layer of the model at Z 0.05, which drives the nozzle into the raft. Without a raft, or with "Remove Empty First Layers" off, all is well.
+
+*Here:* the model is lowered by the height of its own empty layers only, and stays on top of the raft.
 
 ## Where Cura does not agree with itself
 

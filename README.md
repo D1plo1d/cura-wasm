@@ -5,10 +5,33 @@
 ![The app on a desktop and on a phone](docs/app.jpg)
 
 - **Cura's settings.** The 615 printers, 223 materials, quality profiles and formulas of Cura 5.14.0 are read from Cura's own files. The settings of a print are worked out as Cura does.
-- **CuraEngine's paths.** Arachne walls, skins, infill, supports, brims, rafts, bridging, combing, seams and cooling follow CuraEngine 5.14.0. On our test models the plastic comes out within 1% for walls, skin and infill.
-- **Tree supports**, with Cura's settings and branch shapes, but with a simpler way of our own to find each branch's path.
+- **The same G-code as CuraEngine 5.14.0**, down to the byte: walls, seams, skins, infill, supports (trees too), brims, rafts, bridging, travel, speeds, cooling and temperatures. See [below](#the-same-g-code).
 - **Conveyor belt printers**, which Cura does not have: Creality CR-30, IdeaFormer IR3 V2, and a general one to adjust.
 - **Phones and desktops**, light and dark, and without a network once it has been opened.
+
+## The same G-code
+
+Each stage was ported line by line and held against CuraEngine 5.14.0 built from its source:
+
+- All 618 printers with their default settings, on one model. The three belt printers have nothing to compare with, and on one more, the SV02, the original crashes.
+- More than 250 other slices with other settings and models, covering every kind of infill, support and adhesion, broken models, several models at once and all of the G-code dialects.
+
+Every line of every one is the same, apart from the date of the build and the names of the models.
+
+The program that UltiMaker releases doesn't always agree with itself: when it uses more than one core, some loops start at another corner from one run to the next. CI slices six examples with it on every change. This is how many parts of the G-code (the start and each layer) were the same:
+
+| Model | Printer | Changes | ours and CuraEngine's | two runs of CuraEngine |
+|---|---|---|---|---|
+| Sample part | creality_ender3 | | 297 of 301 | 290 |
+| Sample part | ultimaker_s5 | supports | 298 of 301 | 293 |
+| Stanford bunny | prusa_i3 | gyroid infill, brim | 395 of 399 | 388 |
+| Stanford bunny | creality_ender3 | raft, cubic subdivision | 201 of 205 | 196 |
+| Stanford bunny | creality_ender3 | spiral vase | 200 of 200 | 200 |
+| Armadillo | creality_ender3 | supports with an interface | 248 of 251 | 243 |
+
+To get there the port also repeats the original's mistakes, which [docs/cura-quirks.md](docs/cura-quirks.md) lists. One is left out on purpose, because it can drive the nozzle into the raft.
+
+The formulas and profiles are worked out by a port of Cura's own rules, and were not held against the desktop app in the same way. Cura also writes its profiles into comments at the end of a file, which this does not.
 
 ## Speed
 
@@ -49,7 +72,7 @@ node web/serve.mjs                                     # http://localhost:8080
 
 `node web/artifact.mjs` turns that into `web/artifact`, for a Claude artifact. Those are not isolated, so it slices on one core there.
 
-Tests: `cargo test --workspace --release` and, after a build, `node web/test/app.mjs`. `web/test/versus.mjs` compares with a CuraEngine that you give it.
+Tests: `cargo test --workspace --release` and, after a build, `node web/test/app.mjs`. With a CuraEngine that you give them, `web/test/exact.mjs` compares the G-code and `web/test/versus.mjs` the speed.
 
 There is also a command line: `cargo run --release -p cura-cli -- slice web/dist/data creality_ender3 out.gcode model.stl -s infill_sparse_density=30`.
 
@@ -72,7 +95,7 @@ const about = await e.call("slice", [[id, [1, 0, 0,  0, 1, 0,  0, 0, 1,  0, 0, 0
 const gcode = await e.call("gcode");   // Uint8Array
 ```
 
-`about` has the print's `time` in seconds, `grams`, `filament` in mm, `layers`, `warnings`, and the path for a preview. `e.progress` goes from 0 to 1 while it slices, and `e.stop()` stops it. `describe` gives the printer's nozzles, qualities and every setting with its value, limits and whether it applies. `data/printers.json` lists the printers.
+`about` has the print's `time` in seconds, `grams`, `filament` in mm, `layers`, `warnings`, and the path for a preview. `await e.call("note", true)` before slicing adds comments with the nozzle and the material for a print queue, which Cura's own G-code does not have. `e.progress` goes from 0 to 1 while it slices, and `e.stop()` stops it. `describe` gives the printer's nozzles, qualities and every setting with its value, limits and whether it applies. `data/printers.json` lists the printers.
 
 A page that embeds it has to be isolated (the two headers above) for more than one core. The licence of the engine is AGPL-3.0: an app that includes it has to offer its source under compatible terms.
 
@@ -88,11 +111,10 @@ Lifting the nozzle, rafts, skirts and spiral vases make no sense on a belt and a
 
 A setting that is not there yet says so in the app, and again after slicing if it was changed.
 
-- More than one extruder: prime towers, ooze shields, and everything else for them. Printers with several print with the first.
-- Tree supports on a belt (ordinary ones are made instead), support towers, conical supports.
-- Lightning, cross and cubic subdivision infill.
-- Settings for one model only, printing one model after the other, and intent profiles.
-- Scarf seams, coasting, and a separate style for the lowest skins ("flooring").
+- More than one extruder: prime towers, interlocking, and everything else for them. Printers with several print with the first.
+- Settings for one model only, such as support blockers and models that change the infill of others. Painted seams and supports.
+- Printing one model after the other, pictures that set the density of cross infill, and intent profiles.
+- On a belt: tree supports (ordinary ones are made instead), and supports that end between two layers (the gap is rounded up).
 - Output other than G-code, such as UltiMaker's `.ufp`; and Cura's plugins, marketplace and printer connections.
 
 ## How it is made
@@ -105,7 +127,7 @@ A setting that is not there yet says so in the app, and again after slicing if i
 | `tools/cura-cli` | Packs Cura's files for the web, and slices on the command line |
 | `web` | The app: plain JavaScript and WebGL 2, with no dependencies |
 | `printers` | The belt printers and their settings |
-| `vendor/boostvoronoi` | The Voronoi builder, made faster (see its `CHANGES.md`) |
+| `vendor/boostvoronoi` | The Voronoi builder, made faster and to give what Boost's gives (see its `CHANGES.md`) |
 
 ## Licence
 

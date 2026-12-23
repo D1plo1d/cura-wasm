@@ -4,7 +4,8 @@
 //! CuraEngine passes every outline through it before making walls. Only what that takes is
 //! here: the union of outlines, where every other nested one is a hole.
 //!
-//! The original is under a 2-clause BSD licence, copyright 2016 Mapbox.
+//! The original is under the Boost Software License, copyright 2010-2015 Angus Johnson and 2016-2020 Mapbox: see
+//! LICENSE-WAGYU.
 
 use crate::geo::{pt, FxMap, Poly, Pt, C};
 use std::collections::HashSet;

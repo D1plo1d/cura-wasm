@@ -23,7 +23,11 @@ export async function bench(browser, url, model, printer, { threads = 0, changes
         const { id, triangles: t } = await e.call("add", { name: "m.stl", data: bytes.buffer });
         const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
         for (let i = 0; i < t.length; i++) { const k = i % 3; lo[k] = Math.min(lo[k], t[i]); hi[k] = Math.max(hi[k], t[i]); }
-        const place = [1, 0, 0, 0, 1, 0, 0, 0, 1, -(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2]];
+        // In the middle, to the micron as CuraEngine does it
+        const um = (v) => Math.trunc(v * 1000 + 0.5 * Math.sign(v));
+        for (const box of [lo, hi]) box.forEach((v, k) => { box[k] = um(v); });
+        const middle = (k) => (-lo[k] - Math.trunc((hi[k] - lo[k]) / 2)) / 1000;
+        const place = [1, 0, 0, 0, 1, 0, 0, 0, 1, middle(0), middle(1), -lo[2] / 1000];
         const runs = [];
         let s;
         for (let i = 0; i < times; i++) { s = await e.call("slice", [[id, place]]); runs.push(Math.round(s.took)); }

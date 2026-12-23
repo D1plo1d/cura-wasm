@@ -60,13 +60,38 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: app, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: cura-cli, path: cli }
       - run: cd web && npm install --no-audit --no-fund
       - run: SHOTS=shots BROWSER=chromium node web/test/app.mjs
       - if: success() || failure()
         run: SHOTS=shots-webkit BROWSER=webkit node web/test/app.mjs
+      - run: chmod +x cli/cura-cli && node web/test/same.mjs cli/cura-cli
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: "shots*" }
+
+  # The G-code against that of the original, line by line
+  exact:
+    needs: app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: cura-cli, path: cli }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: The original CuraEngine
+        run: |
+          curl -sSfL -o cura.AppImage https://github.com/Ultimaker/Cura/releases/download/$CURA/UltiMaker-Cura-$CURA-linux-X64.AppImage
+          chmod +x cura.AppImage cli/cura-cli && ./cura.AppImage --appimage-extract > /dev/null
+          A=$PWD/squashfs-root
+          printf '#!/bin/bash\nexec /lib64/ld-linux-x86-64.so.2 --library-path %s:%s/runtime/compat:%s/usr/lib/x86_64-linux-gnu %s/CuraEngine "$@"\n' $A $A $A $A > engine
+          chmod +x engine
+      - run: node web/test/exact.mjs ./engine cli/cura-cli
 
   speed:
     needs: app

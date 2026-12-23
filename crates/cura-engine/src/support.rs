@@ -559,7 +559,12 @@ impl Job<'_> {
         if first && c.adhesion_type != "raft" {
             line_width = (line_width as f64 * c.initial_layer_line_width_factor) as C;
         }
+        // Part of a layer would mean to move a belt back, so the gap is rounded up there.
+        let skip = self.belt.is_some() && c.support_top_distance % c.layer_height != 0;
         for (s, fractional) in [(area.intersection(above), true), (area.difference(above), false)] {
+            if fractional && skip {
+                continue;
+            }
             for outline in s.parts(false) {
                 let bounds = outline.bounds();
                 out.parts.push(SupportPart { outline, bounds, line_width, inset, fractional, ..Default::default() });

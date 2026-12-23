@@ -53,6 +53,8 @@ pub struct Slicer {
     changes: Map<String, Json>,
     models: BTreeMap<u32, (Model, String)>,
     next: u32,
+    /// Whether the G-code says what nozzle and material it is for, which Cura's does not
+    note: bool,
     out: Option<Output>,
     error: String,
 }
@@ -99,6 +101,11 @@ impl Slicer {
     pub fn set_changes(&mut self, json: &str) -> Result<(), JsError> {
         self.changes = parse(json)?.as_object().cloned().unwrap_or_default();
         Ok(())
+    }
+
+    /// Whether to add comments for a print queue: the nozzle, and the material with its colour
+    pub fn note_material(&mut self, on: bool) {
+        self.note = on;
     }
 
     /// What to say about changed settings that this port does not know yet
@@ -212,7 +219,7 @@ impl Slicer {
             }
         }
         let (mut settings, _) = self.with_stack(|_, s, _| s.all()).map_err(|e| JsError::new(&e))?;
-        settings.insert("comment_material".into(), true.into());
+        settings.insert("comment_material".into(), self.note.into());
         for (to, from) in [("filament_type", "type"), ("filament_colour", "color")] {
             settings.insert(to.into(), self.material()[from].clone());
         }

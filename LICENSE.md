@@ -15,5 +15,8 @@ Cura and CuraEngine are copyright UltiMaker and their contributors. This port is
 Also included:
 
 - `vendor/boostvoronoi`: [boostvoronoi](https://codeberg.org/eadf/boostvoronoi_rs), under the Boost Software License 1.0.
+- `crates/cura-engine/src/clipper.rs`: ported from [Clipper](http://www.angusj.com/delphi/clipper.php) 6 by Angus Johnson, as changed for
+  CuraEngine, under the Boost Software License 1.0.
+- `crates/cura-engine/src/wagyu.rs`: ported from [Wagyu](https://github.com/mapbox/wagyu) by Mapbox, under the Boost Software License 1.0 ([text](LICENSE-WAGYU)).
 - `web/src/fonts`: Barlow, under the SIL Open Font License 1.1.
 - The libraries named in `Cargo.lock`, under MIT, Apache-2.0 and similar licences.
