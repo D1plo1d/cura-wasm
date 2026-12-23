@@ -316,10 +316,6 @@ fn tidy(c: &mut Cfg, warnings: &mut Vec<String>) {
                 .push(format!("The {} infill pattern is not ported yet. Gyroid is used instead.", c.infill_pattern));
             c.infill_pattern = "gyroid".into();
         }
-        "cubicsubdiv" => {
-            warnings.push("Cubic subdivision infill is not ported yet. Cubic is used instead.".into());
-            c.infill_pattern = "cubic".into();
-        }
         _ => {}
     }
     if c.support_enable && c.support_structure == "tree" && c.belt.is_some() {

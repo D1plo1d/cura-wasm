@@ -12,6 +12,8 @@ pub struct Infill<'a> {
     pub kind: &'a str,
     /// Whether the ends of lines are joined along the edge
     pub zigzag: bool,
+    /// Whether it is a support
+    pub support: bool,
     pub width: C,
     pub distance: C,
     pub overlap: C,
@@ -156,12 +158,14 @@ impl Infill<'_> {
         if outline.is_empty() {
             return out;
         }
+        // Walls of supports are not smoothed, but their concentric lines are.
+        let own = WallSettings { fluid: ws.fluid.filter(|_| !self.support), ..*ws };
         let w = self.width;
         let plain = Simplify { area_deviation: 0, ..self.simplify };
         let mut inner = outline.clone();
         if self.walls > 0 {
             let count = (self.walls as f64 / w as f64).round_ties_even() as C;
-            let g = walls::generate(outline, count as usize, 0, 0, &ws.uniform(self.walls / count.max(1)));
+            let g = walls::generate(outline, count as usize, 0, 0, &own.uniform(self.walls / count.max(1)));
             (out.walls, inner) = (g.lines, g.inner);
         }
         inner = inner.offset(self.overlap);
@@ -186,7 +190,7 @@ impl Infill<'_> {
             }
             inner = inner.merged();
             let count = self.small / w + 1;
-            out.walls.extend(walls::generate(&small, count as usize, 0, 0, &ws.uniform(w)).lines);
+            out.walls.extend(walls::generate(&small, count as usize, 0, 0, &own.uniform(w)).lines);
         }
         let along = ["gyroid", "honeycomb", "octagon", "cross", "cross_3d"];
         if self.kind == "zigzag" || self.connects() || (self.zigzag && along.contains(&self.kind)) {

@@ -281,7 +281,7 @@ impl<'a> Scene<'a> {
             let mut s = if number >= 0 { all[number as usize].clone() } else { Shape::new() };
             if supports {
                 if let Some(l) = support.get(number.max(0) as usize) {
-                    s.push_all(&l.outlines(false));
+                    s.push_all(&l.outlines(true));
                 }
             }
             s
@@ -544,7 +544,8 @@ impl<'a> Scene<'a> {
                         connected_zigzags: c.support_connect_zigzags,
                         endpieces: true,
                         skip_zags: if c.support_skip_some_zags { c.support_zag_skip_count as usize } else { 0 },
-                        ..Default::default()
+                        support: true,
+            ..Default::default()
                     };
                     f.add(one.generate(&area.simplify(&c.simplify()), &ws, &Shape::new(), 0));
                 }
@@ -610,6 +611,7 @@ impl<'a> Scene<'a> {
             walls: c.support_roof_wall_count * config.width,
             small: c.min_even_wall_line_width * 2,
             endpieces: true,
+            support: true,
             ..Default::default()
         }
         .generate(&inner.simplify(&c.simplify()), &c.walls(false), &Shape::new(), 0);
@@ -642,6 +644,7 @@ impl<'a> Scene<'a> {
             walls: c.support_bottom_wall_count * config.width,
             small: c.min_even_wall_line_width * 2,
             endpieces: true,
+            support: true,
             ..Default::default()
         }
         .generate(&s.bottom, &c.walls(false), &Shape::new(), 0);
