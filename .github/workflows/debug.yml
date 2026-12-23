@@ -4,8 +4,8 @@ permissions: { contents: read, actions: read }
 jobs:
   webkit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { threads: [1, 2, 4] } }
+    timeout-minutes: 40
+    strategy: { fail-fast: false, matrix: { threads: [1, 2, 3, 4, 5, 6] } }
     container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble" }
     env: { HOME: /root, CHROME: none, BROWSER: webkit }
     steps:
@@ -24,12 +24,14 @@ jobs:
           writeFileSync("/tmp/sample.stl", Buffer.from(toStl(samplePart())));
           X
           node web/test/model.mjs
-          for i in 1 2 3 4 5 6; do
-            echo "== run $i"
-            DEBUG=pw:browser timeout 120 node web/test/bench.mjs /tmp/sample.stl creality_ender3 ${{ matrix.threads }} > /tmp/out 2>&1 && grep runs /tmp/out || { echo CRASH; tail -40 /tmp/out | cut -c1-400; free -m; }
-          done
-          sed -i 's/ulimit -s 512/ulimit -s 8192/' web/test/browser.mjs
-          for i in 1 2 3 4 5 6; do
-            echo "== large stack, run $i"
-            timeout 120 node web/test/bench.mjs /tmp/sample.stl creality_ender3 ${{ matrix.threads }} > /tmp/out 2>&1 && grep runs /tmp/out || { echo CRASH; tail -5 /tmp/out | cut -c1-400; }
+          mkdir -p /tmp/cm; echo /tmp/core.%p > /proc/sys/kernel/core_pattern || true; ulimit -c unlimited
+          curl -sSfL -o cura.AppImage https://github.com/Ultimaker/Cura/releases/download/5.14.0/UltiMaker-Cura-5.14.0-linux-X64.AppImage
+          chmod +x cura.AppImage cli/cura-cli && ./cura.AppImage --appimage-extract > /dev/null
+          A=$PWD/squashfs-root
+          printf '#!/bin/bash\nexec /lib64/ld-linux-x86-64.so.2 --library-path %s:%s/runtime/compat:%s/usr/lib/x86_64-linux-gnu %s/CuraEngine "$@"\n' $A $A $A $A > engine
+          chmod +x engine
+          sed -i 's/i < times; i++) {$/i < 1; i++) {/' web/test/original.mjs
+          for i in 1 2 3 4 5; do
+            echo "== versus $i"
+            DEBUG=pw:browser timeout 400 node web/test/versus.mjs ./engine cli/cura-cli > /tmp/out 2>&1 && grep '^|' /tmp/out || { echo "IT CRASHED"; grep -vE "accounts.google" /tmp/out | tail -60 | cut -c1-500; free -m; dmesg | tail -5; ls -la /tmp/core* ; }
           done
