@@ -7,7 +7,9 @@ use crate::config::{Config, Configs};
 use crate::geo::*;
 use crate::order::{self, InsetOrder, Order, Path, Seam};
 use crate::support::{Ends, Loose};
+use crate::rand::Rand;
 use smallvec::SmallVec;
+use std::sync::Mutex;
 
 /// `EPSILON`
 const EPS: C = 5;
@@ -322,6 +324,7 @@ struct Bridge {
 
 pub struct LayerPlan<'a> {
     pub c: &'a Cfg,
+    pub chance: Mutex<Rand>,
     pub configs: Configs,
     /// Below zero for a raft
     pub number: C,
@@ -362,6 +365,7 @@ impl<'a> LayerPlan<'a> {
         let combs = c.retraction_combing != "off" && c.retraction_combing_avoid_distance > 0;
         LayerPlan {
             configs: Configs::new(c, number, thickness),
+            chance: Mutex::new(Rand::new(number)),
             c,
             number,
             z,
@@ -795,6 +799,7 @@ impl<'a> LayerPlan<'a> {
             no_seams: j.no_seams,
             overhang: j.overhang,
             longest_first: j.longest_first,
+            chance: Some(&self.chance),
         }
         .sort(paths)
     }

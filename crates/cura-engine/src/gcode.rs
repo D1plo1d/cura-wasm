@@ -178,7 +178,8 @@ impl<'a> Planned<'a> {
         }
         // `processFanSpeedForMinimalLayerTime`
         let all = t.extrude + t.unretracted + t.retracted;
-        let slope = c.cool_min_layer_time_fan_speed_max - least;
+        // Time spans below zero count as none.
+        let slope = (c.cool_min_layer_time_fan_speed_max - least).max(0.0);
         let part = if slope != 0.0 { ((all - least) / slope).clamp(0.0, 1.0) } else { 1.0 };
         t.fan = lerp(max, t.fan, part);
     }
@@ -371,6 +372,8 @@ pub struct Writer<'a> {
     e_offset: f64,
     /// Square millimetres of filament
     area: f64,
+    /// What the filament is called, after a space
+    e_axis: &'static str,
     /// `retraction_e_amount_current_` and `retraction_e_amount_at_e_start_`
     pulled: f64,
     pulled_at_start: f64,
@@ -386,6 +389,7 @@ pub struct Writer<'a> {
     accel: (f64, f64),
     jerk: f64,
     heat: f64,
+    waited: bool,
     initial_heat: f64,
     bed: f64,
     relative: bool,
@@ -446,6 +450,10 @@ fn decimal(out: &mut Vec<u8>, n: u64, decimals: u32) {
 }
 /// `writeInt2mm`
 fn microns(out: &mut Vec<u8>, v: C) {
+    if v == 0 {
+        // Two of the three digits are left, as in the original.
+        return out.extend_from_slice(b"0.00");
+    }
     if v < 0 {
         out.push(b'-');
     }
@@ -458,7 +466,12 @@ fn short(v: f64) -> String {
     }
     let size = v.abs().log10().floor() as i32;
     if !(-5..6).contains(&size) {
-        return format!("{v:e}");
+        // As in C++: at least two digits for the power of ten
+        let s = format!("{v:.5e}");
+        let (digits, power) = s.split_once('e').unwrap();
+        let digits = if digits.contains('.') { digits.trim_end_matches('0').trim_end_matches('.') } else { digits };
+        let (sign, power) = if let Some(p) = power.strip_prefix('-') { ('-', p) } else { ('+', power) };
+        return format!("{digits}e{sign}{power:0>2}");
     }
     let s = format!("{v:.*}", (5 - size).max(0) as usize);
     if s.contains('.') {
@@ -496,6 +509,7 @@ impl<'a> Writer<'a> {
             e: 0.0,
             e_offset: 0.0,
             area: if area > 0.0 { area } else { 1.0 },
+            e_axis: if Flavor::of(&c.machine_gcode_flavor) == Flavor::Mach3 { " A" } else { " E" },
             pulled: 0.0,
             pulled_at_start: 0.0,
             prime_volume: 0.0,
@@ -507,12 +521,13 @@ impl<'a> Writer<'a> {
             accel: (-1.0, -1.0),
             jerk: -1.0,
             heat: 0.0,
+            waited: false,
             initial_heat: 0.0,
             bed: 0.0,
             relative: c.relative_extrusion,
             flavor: Flavor::of(&c.machine_gcode_flavor),
-            min: [C::MAX; 3],
-            max: [C::MIN; 3],
+            min: [i32::MAX as C; 3],
+            max: [i32::MIN as C; 3],
             leftover: None,
             names: vec![],
         }
@@ -640,7 +655,7 @@ impl<'a> Writer<'a> {
         } else if e + self.e_offset != self.e {
             any = true;
             let v = if self.relative { e + self.e_offset - self.e } else { e + self.e_offset };
-            self.put(" E");
+            self.put(self.e_axis);
             number(&mut self.out.gcode, v, 5);
             self.e = e;
         }
@@ -659,7 +674,7 @@ impl<'a> Writer<'a> {
     /// `writeRawRetract`
     fn pull(&mut self, diff: f64, new: f64) {
         self.e += diff;
-        self.put(" E");
+        self.put(self.e_axis);
         let v = if self.relative { diff } else { self.e };
         number(&mut self.out.gcode, v, 5);
         self.pulled = new;
@@ -682,6 +697,9 @@ impl<'a> Writer<'a> {
     /// `writeTravel`. `pull`: how much filament is to be pulled back at the end of it
     fn travel(&mut self, p: Pt, z: C, speed: f64, pull: Option<f64>) {
         let z = z + self.hop;
+        if self.flavor == Flavor::Bfb {
+            return self.go_bfb(p, z, speed, 0.0, Feature::Travel);
+        }
         let pull = pull.map(|d| self.e_of_length(d));
         let still = pull.is_none_or(|new| (self.pulled - new).abs() < 1e-6);
         if self.at.p == p && self.height == z && still {
@@ -695,6 +713,9 @@ impl<'a> Writer<'a> {
 
     /// `writeExtrusion`. `volume`: cubic millimetres per millimetre
     fn extrude(&mut self, p: Pt, z: C, speed: f64, volume: f64, feature: Feature, width: f64, new_offset: bool) {
+        if self.flavor == Flavor::Bfb {
+            return self.go_bfb(p, z, speed, volume, feature);
+        }
         if self.at.p == p && self.height == z {
             return;
         }
@@ -720,6 +741,43 @@ impl<'a> Writer<'a> {
         self.trace(p, z, if volume > 0.0 { feature } else { Feature::Travel }, width, speed);
     }
 
+    /// `writeMoveBFB`: tells how fast the extruder turns instead of how far.
+    fn go_bfb(&mut self, p: Pt, z: C, speed: f64, volume: f64, feature: Feature) {
+        let per_mm = self.e_of_volume(volume);
+        let mut fast = speed * 60.0;
+        let turns = per_mm * speed * 60.0 / 4.0;
+        if turns > 0.0 {
+            if self.pulled != 0.0 {
+                if self.speed != turns {
+                    self.command("M108", &[("S", turns, 1)]);
+                    self.speed = turns;
+                }
+                self.text("M101");
+                self.pulled = 0.0;
+            }
+            fast *= turns / ((turns * 100.0) as f32).round() as f64 * 100.0;
+            let to = |p: Pt, z: C| P3 { p, z: z as i32 };
+            self.e += per_mm * to(self.at.p, self.height).mm(to(p, z));
+        } else if self.pulled == 0.0 {
+            self.text("M103");
+            self.pulled = 1.0;
+        }
+        let to = self.machine(p, z);
+        self.put("G1");
+        for (axis, v) in [" X", " Y", " Z"].iter().zip(to) {
+            self.put(axis);
+            microns(&mut self.out.gcode, v);
+        }
+        self.put(" F");
+        number(&mut self.out.gcode, fast, 1);
+        self.text("");
+        self.axes = to;
+        self.at = p.into();
+        self.height = z;
+        self.tick(self.e, speed, feature);
+        self.trace(p, z, feature, 0.0, speed);
+    }
+
     /// `writeUnretractionAndPrime`
     fn prime(&mut self) {
         let extra = self.e_of_volume(self.prime_volume);
@@ -729,14 +787,14 @@ impl<'a> Writer<'a> {
             self.text("G11");
             if self.prime_volume != 0.0 {
                 let v = if self.relative { extra } else { self.e };
-                self.command("G1", &[("F", speed * 60.0, 1), ("E", v, 5)]);
+                self.command("G1", &[("F", speed * 60.0, 1), (self.e_axis.trim_start(), v, 5)]);
                 self.speed = speed;
             }
             self.tick(self.e, 25.0, Feature::Still);
         } else if self.pulled != 0.0 || self.prime_volume != 0.0 {
             self.e += self.pulled;
             let v = if self.relative { self.pulled + extra } else { self.e };
-            self.command("G1", &[("F", speed * 60.0, 1), ("E", v, 5)]);
+            self.command("G1", &[("F", speed * 60.0, 1), (self.e_axis.trim_start(), v, 5)]);
             self.speed = speed;
             self.tick(self.e, speed, Feature::Still);
         }
@@ -749,7 +807,7 @@ impl<'a> Writer<'a> {
     /// `resetExtrusionValue`
     fn reset_e(&mut self) {
         if !self.relative {
-            self.text("G92 E0");
+            self.text(&format!("G92{}0", self.e_axis));
         }
         let v = self.volume();
         self.before += v;
@@ -760,6 +818,9 @@ impl<'a> Writer<'a> {
 
     /// `writeRetraction`
     fn retract(&mut self, force: bool, by: Option<f64>) -> bool {
+        if self.flavor == Flavor::Bfb {
+            return true;
+        }
         let c = self.c;
         // Grinding the same bit of filament back and forth wears it down.
         let most = c.retraction_count_max.max(0) as usize;
@@ -873,9 +934,10 @@ impl<'a> Writer<'a> {
     }
     /// `writeTemperatureCommand`
     fn heat(&mut self, t: f64, wait: bool, force: bool) {
-        if !self.c.machine_nozzle_temp_enabled || (!wait && !force && self.heat == t) {
+        if !self.c.machine_nozzle_temp_enabled || ((!wait || self.waited) && !force && self.heat == t) {
             return;
         }
+        self.waited = wait && self.flavor != Flavor::MakerBot;
         if wait && self.flavor != Flavor::MakerBot {
             if self.flavor == Flavor::Marlin {
                 self.text("M105");
@@ -883,6 +945,9 @@ impl<'a> Writer<'a> {
             self.command("M109", &[("S", t, 1)]);
         } else {
             self.command("M104", &[("S", t, 1)]);
+            if wait {
+                self.text("M116");
+            }
         }
         self.heat = t;
     }
@@ -976,13 +1041,14 @@ impl<'a> Writer<'a> {
         let coasting = self.coasting(trips);
         let mut last: Option<Feature> = None;
         let mut mesh = None;
-        let mut spent;
+        let mut spent = 0.0;
         let mut i = 0;
         // Everything of a vase that is still ahead is written at once.
         while i < trips.len() {
             let t = &trips[i];
-            spent = 0.0;
+            // This still is the time that the piece before took, as in the original.
             self.inserts(&mut p.inserts, i, spent);
+            spent = 0.0;
             if !t.travels() || t.fan >= 0.0 {
                 let own = t.fan();
                 self.fan(if own != -1.0 { own } else { p.timing.fan });
@@ -1400,7 +1466,10 @@ impl<'a> Writer<'a> {
         self.reset_e();
         self.code(&code.extruder_start);
         self.set_height(self.height + 1);
-        if matches!(self.flavor, Flavor::Griffin | Flavor::Cheetah) {
+        if self.flavor == Flavor::Bfb {
+            let steps = crate::mesh::micron(c.retraction_amount) * 2560 / 1000;
+            self.text(&format!(";enable auto-retraction\nM227 S{steps} P{steps}"));
+        } else if matches!(self.flavor, Flavor::Griffin | Flavor::Cheetah) {
             self.warm_up();
             self.text("G280 S1");
             self.put("G0 Z");
@@ -1505,7 +1574,7 @@ impl<'a> Writer<'a> {
         let t = &self.clock.total;
         self.out.time_by_feature.copy_from_slice(&t[..12]);
         self.out.time_by_feature[Feature::Retracted as usize] += t[12] + t[13] + t[14];
-        let volume = self.before + self.volume();
+        let volume = (self.before + self.volume()) as f32 as f64;
         self.out.filament = volume / self.area;
         // What only now is known goes on top.
         let mut head = String::new();

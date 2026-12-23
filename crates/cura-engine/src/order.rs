@@ -4,6 +4,8 @@
 use crate::arachne::{Junction, Line};
 use crate::comb::{self, Edges, Way};
 use crate::geo::*;
+use crate::rand::Rand;
+use std::sync::Mutex;
 use std::borrow::Cow;
 
 /// `EZSeamType`
@@ -100,6 +102,8 @@ pub struct Order<'a> {
     /// Whether starts that do not depend on where the nozzle is are looked up first. The original does not always.
     pub precompute: bool,
     pub edges: Option<Edges>,
+    /// Decides on random seams
+    pub chance: Option<&'a Mutex<Rand>>,
 }
 
 impl<'a> Order<'a> {
@@ -118,6 +122,7 @@ impl<'a> Order<'a> {
             longest_first: false,
             precompute: true,
             edges: None,
+            chance: None,
         }
     }
 
@@ -387,13 +392,9 @@ impl<'a> Order<'a> {
                 corner_scores(q, p.seam.corner, &mut score);
             }
         } else if p.seam.kind == SeamKind::Random && p.force.is_none() {
-            // Not even the original does the same twice.
-            let mut seed = q.iter().fold(n as u64, |s, p| {
-                (s ^ p.x as u64 ^ (p.y as u64) << 20).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)
-            });
-            for s in &mut score {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *s = (seed >> 11) as f64 / (1u64 << 53) as f64;
+            // Not even the original does the same twice, as its threads share the numbers. Here each layer has its own.
+            if let Some(mut r) = self.chance.and_then(|r| r.lock().ok()) {
+                score.iter_mut().for_each(|s| *s = r.next() as f64 / i32::MAX as f64);
             }
         } else {
             score.iter_mut().zip(q.iter()).for_each(|(s, &a)| *s = near_score(a));
@@ -781,6 +782,7 @@ pub struct InsetOrder<'a> {
     pub no_seams: Option<&'a Shape>,
     pub overhang: Option<&'a Shape>,
     pub longest_first: bool,
+    pub chance: Option<&'a Mutex<Rand>>,
 }
 
 /// A wall, where on it to start and which way to go
@@ -822,6 +824,7 @@ impl InsetOrder<'_> {
             shortest_inner: self.outer_first,
             overhang: self.overhang,
             longest_first: self.longest_first,
+            chance: self.chance,
             ..Order::new(self.from, self.seam)
         };
         let order: Vec<_> =

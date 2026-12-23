@@ -702,7 +702,7 @@ impl<'a> Scene<'a> {
         let Some(layer) = self.layers[m].get(i).filter(|l| !l.parts.is_empty()) else { return };
         l.mesh = Some(m);
         let seam = seam_of(self.c, self.middles[m]);
-        let mut order = Order { precompute: false, ..Order::new(l.at(), seam) };
+        let mut order = Order { precompute: false, chance: Some(&l.chance), ..Order::new(l.at(), seam) };
         let paths = layer.parts.iter().enumerate().map(|(i, p)| Path::new(&p.outline.0[0][..], i, true)).collect();
         for k in order.optimize(paths).into_iter().map(|p| p.id) {
             self.part(l, m, i, k);
