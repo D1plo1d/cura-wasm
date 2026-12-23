@@ -197,7 +197,8 @@ settings! {
         acceleration_flooring acceleration_wall_0_roofing acceleration_wall_x_roofing acceleration_wall_0_flooring
         acceleration_wall_x_flooring jerk_flooring jerk_wall_0_roofing jerk_wall_x_roofing jerk_wall_0_flooring
         jerk_wall_x_flooring raft_base_acceleration raft_interface_acceleration raft_surface_acceleration
-        raft_base_jerk raft_interface_jerk raft_surface_jerk flow_rate_max_extrusion_offset
+        max_flow_acceleration layer_0_max_flow_acceleration gradual_flow_discretisation_step_size
+        reset_flow_duration raft_base_jerk raft_interface_jerk raft_surface_jerk flow_rate_max_extrusion_offset
         support_bottom_stair_step_min_slope support_conical_angle
         support_outside_base_curve_magnitude support_inside_base_curve_magnitude
         infill_support_angle
@@ -256,7 +257,7 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
-        coasting_enable
+        coasting_enable gradual_flow_enabled
         connect_infill_polygons connect_skin_polygons
         mold_enabled conical_overhang_enabled adaptive_layer_height_enabled
         machine_heated_build_volume infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
@@ -330,6 +331,7 @@ impl Cfg {
             width_x: wide(self.wall_line_width_x),
             thin_walls: self.fill_outline_gaps,
             min_feature: self.min_feature_size,
+            mend_feature: self.min_feature_size,
             min_bead: self.min_bead_width,
             transition_angle: radians(self.wall_transition_angle),
             transition_length: self.wall_transition_length,

@@ -2,6 +2,7 @@
 //! `PathOrderOptimizer`, `PathOrderMonotonic` and `InsetOrderOptimizer`, step for step.
 
 use crate::arachne::{Junction, Line};
+use crate::bag::Bag;
 use crate::comb::{self, Edges, Way};
 use crate::geo::*;
 use crate::rand::Rand;
@@ -189,9 +190,9 @@ impl<'a> Order<'a> {
             });
             let best = if near.is_empty() {
                 left.retain(|&i| !used[i as usize]);
-                self.best(at, &mut paths, &left)
+                self.best(at, &mut paths, left.iter().copied())
             } else {
-                self.best(at, &mut paths, &near)
+                self.best(at, &mut paths, near.iter().copied())
             };
             used[best as usize] = true;
             order.push(best);
@@ -218,20 +219,19 @@ impl<'a> Order<'a> {
             w.next[a as usize].insert(0, b);
             w.incoming[b as usize] += 1;
         }
-        // The sets of the original hand out first what went in last.
-        let roots: Vec<u32> = (0..n as u32).rev().filter(|&i| w.incoming[i as usize] == 0).collect();
-        let leaves: Vec<u32> = (0..n as u32).rev().filter(|&i| w.next[i as usize].is_empty()).collect();
+        let (mut roots, mut leaves) = (Bag::from(0..n as u32), Bag::from(0..n as u32));
+        roots.retain(|i| w.incoming[i as usize] == 0);
+        leaves.retain(|i| w.next[i as usize].is_empty());
         let (grouped, reverse) = (self.group_outer, self.reverse);
-        let mut take = |w: &mut Walk<'b>, set: &mut Vec<u32>| {
-            let best = self.best(w.at, &mut w.paths, set);
-            set.retain(|&i| i != best);
+        let mut take = |w: &mut Walk<'b>, set: &mut Bag| {
+            let best = self.best(w.at, &mut w.paths, set.iter());
+            set.remove(best);
             best
         };
         if grouped && reverse {
-            for &i in &leaves {
+            for i in leaves.iter() {
                 w.visited[i as usize] = true;
             }
-            let mut roots = roots;
             while !roots.is_empty() {
                 let r = take(&mut w, &mut roots);
                 w.deep(r, &mut take);
@@ -243,15 +243,13 @@ impl<'a> Order<'a> {
             }
         } else if grouped {
             let mut outer = roots;
-            let mut inner: Vec<u32> = vec![];
+            let mut inner = Bag::default();
             while !outer.is_empty() {
                 let r = take(&mut w, &mut outer);
                 w.handle(r);
                 w.visited[r as usize] = true;
                 for i in w.neighbours(r, &mut take) {
-                    if !inner.contains(&i) {
-                        inner.insert(0, i);
-                    }
+                    inner.insert(i);
                 }
             }
             while !inner.is_empty() {
@@ -259,7 +257,6 @@ impl<'a> Order<'a> {
                 w.deep(r, &mut take);
             }
         } else {
-            let mut roots = roots;
             while !roots.is_empty() {
                 let r = take(&mut w, &mut roots);
                 w.deep(r, &mut take);
@@ -270,10 +267,10 @@ impl<'a> Order<'a> {
     }
 
     /// `findBestPath`
-    fn best(&mut self, at: Pt, paths: &mut [Path], among: &[u32]) -> u32 {
+    fn best(&mut self, at: Pt, paths: &mut [Path], among: impl Iterator<Item = u32> + Clone) -> u32 {
         if std::mem::take(&mut self.longest_first) {
             let mut best = (C::MIN, 0);
-            for &i in among {
+            for i in among.clone() {
                 let p = &paths[i as usize];
                 let l = length(&p.points, true);
                 if l > best.0 {
@@ -283,8 +280,8 @@ impl<'a> Order<'a> {
             return best.1;
         }
         let all = paths.len();
-        let mut best = (C::MAX, among[0]);
-        for &i in among {
+        let mut best = (C::MAX, among.clone().next().unwrap());
+        for i in among {
             let p = &mut paths[i as usize];
             if p.points.is_empty() {
                 if best.0 == C::MAX {
@@ -503,13 +500,8 @@ impl<'b> Walk<'b> {
         }
     }
     /// Those that `i` is the last to hold up, by how the nozzle would get from one to the next
-    fn neighbours(&mut self, i: u32, take: &mut impl FnMut(&mut Walk<'b>, &mut Vec<u32>) -> u32) -> Vec<u32> {
-        let mut set: Vec<u32> = vec![];
-        for &k in &self.next[i as usize] {
-            if self.incoming[k as usize] == 0 && !set.contains(&k) {
-                set.insert(0, k);
-            }
-        }
+    fn neighbours(&mut self, i: u32, take: &mut impl FnMut(&mut Walk<'b>, &mut Bag) -> u32) -> Vec<u32> {
+        let mut set = Bag::from(self.next[i as usize].iter().copied().filter(|&k| self.incoming[k as usize] == 0));
         let at = self.at;
         let mut order = vec![];
         while !set.is_empty() {
@@ -521,7 +513,7 @@ impl<'b> Walk<'b> {
         order
     }
     /// `actions::dfs`
-    fn deep(&mut self, i: u32, take: &mut impl FnMut(&mut Walk<'b>, &mut Vec<u32>) -> u32) {
+    fn deep(&mut self, i: u32, take: &mut impl FnMut(&mut Walk<'b>, &mut Bag) -> u32) {
         if std::mem::replace(&mut self.visited[i as usize], true) {
             return;
         }
@@ -621,43 +613,39 @@ fn row_by_row(paths: &mut [Path], lines: &[u32], v: (f64, f64), adjacent: C, fro
         out
     };
     let mut connected: FxMap<u32, ()> = FxMap::default();
-    let mut starting: Vec<u32> = vec![];
-    let mut starts: FxMap<u32, ()> = FxMap::default();
+    let mut starts = Bag::default();
     let mut then: FxMap<u32, u32> = FxMap::default();
-    let mut add_start = |i: u32, starts: &mut FxMap<u32, ()>| {
-        if starts.insert(i, ()).is_none() {
-            starting.push(i);
-        }
-    };
     for &i in lines {
         if then.contains_key(&i) {
             continue;
         }
         let string = string_of(paths, i, &grid, |p| on(p, v));
         if string.len() > 1 {
-            add_start(string[0], &mut starts);
+            starts.insert(string[0]);
             for w in string.windows(2) {
                 then.insert(w[0], w[1]);
                 connected.insert(w[1], ());
                 for o in beside(w[0]) {
                     if !string.contains(&o) {
-                        add_start(o, &mut starts);
-                        add_start(w[1], &mut starts);
+                        starts.insert(o);
+                        starts.insert(w[1]);
                     }
                 }
             }
         } else {
             if !connected.contains_key(&i) {
-                add_start(i, &mut starts);
+                starts.insert(i);
             }
             let next = beside(i);
             if let [o] = next[..] {
                 then.insert(i, o);
                 if connected.insert(o, ()).is_some() {
-                    add_start(o, &mut starts);
+                    starts.insert(o);
                 }
             } else {
-                next.into_iter().for_each(|o| add_start(o, &mut starts));
+                next.into_iter().for_each(|o| {
+                    starts.insert(o);
+                });
             }
         }
     }
@@ -667,7 +655,7 @@ fn row_by_row(paths: &mut [Path], lines: &[u32], v: (f64, f64), adjacent: C, fro
         let (a, b) = (at(p[0]), at(p[p.len() - 1]));
         (a.min(b), a.max(b))
     };
-    let mut rows: Vec<((C, C), u32)> = starting.iter().rev().map(|&i| (row(i), i)).collect();
+    let mut rows: Vec<((C, C), u32)> = starts.iter().map(|i| (row(i), i)).collect();
     rows.sort_by_key(|r| r.0);
     let mut out = vec![];
     let mut at = from;
@@ -698,7 +686,7 @@ fn row_by_row(paths: &mut [Path], lines: &[u32], v: (f64, f64), adjacent: C, fro
         out.push((i, start, best.2));
         let mut seen: FxMap<u32, u32> = FxMap::default();
         while let Some(&next) = then.get(&i) {
-            if starts.contains_key(&next) || seen.get(&i) == Some(&next) {
+            if starts.has(next) || seen.get(&i) == Some(&next) {
                 break;
             }
             seen.entry(i).or_insert(next);
@@ -900,12 +888,12 @@ impl InsetOrder<'_> {
             .collect();
         by_area.sort_by_key(|a| a.0);
         let mut graph: Vec<Vec<u32>> = vec![vec![]; lines.len()];
-        let mut outermost: Vec<u32> = vec![];
+        let mut outermost = Bag::default();
         for &(_, i) in &by_area {
             let l = &lines[i as usize];
             if l.closed {
                 let p: Vec<Pt> = l.j.iter().map(|j| j.p).collect();
-                outermost.retain(|&k| {
+                outermost.retain(|k| {
                     let inside = inside_poly(&p, lines[k as usize].j[0].p) == 1;
                     if inside {
                         graph[i as usize].insert(0, k);
@@ -914,7 +902,7 @@ impl InsetOrder<'_> {
                     !inside
                 });
             }
-            outermost.insert(0, i);
+            outermost.insert(i);
         }
         let outer: Vec<u32> = (0..lines.len() as u32).filter(|&i| lines[i as usize].inset == 0).collect();
         // For each wall the outer wall that it is the fewest steps away from

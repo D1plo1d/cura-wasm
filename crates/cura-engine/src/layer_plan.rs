@@ -1375,13 +1375,19 @@ impl<'a> LayerPlan<'a> {
         }
     }
 
-    /// What `processLayer` does last: `applyModifyPlugin` and `applyBackPressureCompensation`
+    /// What `processLayer` does last: `applyGradualFlow` and `applyBackPressureCompensation`
     pub fn finish(&mut self) {
         if let Some(t) = self.trips.iter().find(|t| t.travels() && !t.points.is_empty()) {
             self.first_to = Some(t.points[0].p);
         }
         self.trips.retain(|t| !t.points.is_empty());
-        let k = self.c.speed_equalize_flow_width_factor;
+        let c = self.c;
+        if c.gradual_flow_enabled {
+            let most = if self.number == 0 { c.layer_0_max_flow_acceleration } else { c.max_flow_acceleration };
+            let (step, reset) = (c.gradual_flow_discretisation_step_size, c.reset_flow_duration);
+            crate::gradual::limit(&mut self.trips, most, step, reset);
+        }
+        let k = c.speed_equalize_flow_width_factor;
         if k != 0.0 {
             for t in &mut self.trips {
                 let w = t.config.width as f64;

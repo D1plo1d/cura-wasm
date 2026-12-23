@@ -3,6 +3,7 @@
 mod adhesion;
 pub mod arachne;
 pub mod areas;
+mod bag;
 pub mod beading;
 mod bridge;
 pub mod cfg;
@@ -14,6 +15,7 @@ mod cross;
 pub mod dump;
 pub mod gcode;
 pub mod geo;
+mod gradual;
 pub mod infill;
 mod layer_plan;
 pub mod mesh;

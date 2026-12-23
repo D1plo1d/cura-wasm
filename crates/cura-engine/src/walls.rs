@@ -13,6 +13,8 @@ pub struct WallSettings {
     pub width_x: C,
     pub thin_walls: bool,
     pub min_feature: C,
+    /// The same as the setting says, for tidying outlines
+    pub mend_feature: C,
     pub min_bead: C,
     pub transition_angle: f64,
     pub transition_length: C,
@@ -70,7 +72,7 @@ impl WallSettings {
 /// `MendedShape`: makes an outline fit for a Voronoi diagram, with nothing thinner than a line and
 /// no crossings.
 pub fn mend(outline: &Shape, s: &WallSettings) -> Shape {
-    let d = if s.thin_walls { s.min_feature / 2 - 5 } else { s.min_wall / 2 - 5 };
+    let d = if s.thin_walls { s.mend_feature / 2 - 5 } else { s.min_wall / 2 - 5 };
     let epsilon = s.simplify.deviation / 2 - 1;
     let mut o = outline.offset(-d).offset(d * 2).offset(-d);
     o.remove_small(s.small_area, false);
@@ -227,6 +229,7 @@ pub fn generate(outline: &Shape, count: usize, inset_0: C, inset_x: C, s: &WallS
     if count == 0 {
         return Walls { lines: vec![], inner: outline.clone() };
     }
+    dump::shape_here("prem", outline);
     let mended = mend(outline, s);
     dump::shape_here("mend", &mended);
     if mended.area() <= 0.0 {
@@ -295,6 +298,7 @@ fn settings() -> WallSettings {
         width_x: 400,
         thin_walls: false,
         min_feature: 100,
+        mend_feature: 100,
         min_bead: 340,
         transition_angle: 10f64.to_radians(),
         transition_length: 400,
