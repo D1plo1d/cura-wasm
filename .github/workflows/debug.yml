@@ -1,0 +1,35 @@
+name: Debug
+on: { push: { branches: [debug-webkit] } }
+permissions: { contents: read, actions: read }
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { threads: [1, 2, 4] } }
+    container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble" }
+    env: { HOME: /root, CHROME: none, BROWSER: webkit }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: web/dist, run-id: "51420232146", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: cura-cli, path: cli, run-id: "51420232146", github-token: "${{ github.token }}" }
+      - run: cd web && npm install --no-audit --no-fund
+      - shell: bash
+        run: |
+          free -m; ulimit -a | grep -E "stack|virt|core"
+          cat > web/test/model.mjs <<'X'
+          import { samplePart, toStl } from "../src/sample.js";
+          import { writeFileSync } from "node:fs";
+          writeFileSync("/tmp/sample.stl", Buffer.from(toStl(samplePart())));
+          X
+          node web/test/model.mjs
+          for i in 1 2 3 4 5 6; do
+            echo "== run $i"
+            DEBUG=pw:browser timeout 120 node web/test/bench.mjs /tmp/sample.stl creality_ender3 ${{ matrix.threads }} > /tmp/out 2>&1 && grep runs /tmp/out || { echo CRASH; tail -40 /tmp/out | cut -c1-400; free -m; }
+          done
+          sed -i 's/ulimit -s 512/ulimit -s 8192/' web/test/browser.mjs
+          for i in 1 2 3 4 5 6; do
+            echo "== large stack, run $i"
+            timeout 120 node web/test/bench.mjs /tmp/sample.stl creality_ender3 ${{ matrix.threads }} > /tmp/out 2>&1 && grep runs /tmp/out || { echo CRASH; tail -5 /tmp/out | cut -c1-400; }
+          done
