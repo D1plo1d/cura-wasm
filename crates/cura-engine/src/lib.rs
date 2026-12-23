@@ -16,6 +16,7 @@ pub mod infill;
 mod layer_plan;
 pub mod mesh;
 mod order;
+mod rand;
 pub mod slicer;
 pub mod stl;
 mod support;
@@ -219,6 +220,10 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         if n == 0 {
             return Err("There is nothing thick enough to print.".into());
         }
+    }
+    if c.magic_fuzzy_skin_enabled {
+        let mut r = rand::Rand::new(1);
+        layers.iter_mut().for_each(|l| areas::fuzz(l, &c, &mut r));
     }
     lap(&mut timer, "skin");
     if !progress(0.6, "Support") {

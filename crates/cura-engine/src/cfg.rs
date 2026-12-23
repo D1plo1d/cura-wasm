@@ -158,7 +158,7 @@ settings! {
         machine_width machine_depth machine_nozzle_size machine_nozzle_tip_outer_diameter
         layer_height layer_height_0 layer_0_z_overlap wall_line_width_0 wall_line_width_x skin_line_width
         infill_line_width skirt_brim_line_width support_line_width support_roof_line_width support_bottom_line_width
-        roofing_line_width ironing_line_spacing ironing_inset
+        line_width roofing_line_width ironing_line_spacing ironing_inset
         xy_offset xy_offset_layer_0 hole_xy_offset hole_xy_offset_max_diameter wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
         min_feature_size min_bead_width wall_transition_length min_even_wall_line_width min_odd_wall_line_width
         min_wall_line_width wall_transition_filter_distance wall_transition_filter_deviation

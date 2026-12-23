@@ -1,5 +1,6 @@
 //! What is printed on each layer and in which order: CuraEngine's `FffGcodeWriter`, step for step.
 
+use crate::rand::Rand;
 use crate::adhesion::{shield_layers, Adhesion};
 use crate::arachne::Line;
 use crate::areas::{self, Belt, Heights, Layer, Part, REACH};
@@ -235,27 +236,6 @@ fn inward_of(p: &[Pt], i: usize) -> Pt {
     }
     let (a, b) = (turn(p[last], p[i]), turn(p[i], p[next]));
     add(p[i], V { x: a.x + b.x, y: a.y + b.y }.normal(10_000))
-}
-
-/// glibc's `rand`, as `srand` leaves it
-struct Rand(Vec<i32>, usize);
-impl Rand {
-    fn new(seed: C) -> Rand {
-        let mut r = vec![if seed == 0 { 1 } else { seed as i32 }];
-        for i in 1..31 {
-            let w = (16807 * r[i - 1] as i64) % 2147483647;
-            r.push(if w < 0 { w + 2147483647 } else { w } as i32);
-        }
-        (31..34).for_each(|i| r.push(r[i - 31]));
-        (34..344).for_each(|i| r.push(r[i - 31].wrapping_add(r[i - 3])));
-        Rand(r, 344)
-    }
-    fn next(&mut self) -> usize {
-        let i = self.1;
-        self.0.push(self.0[i - 31].wrapping_add(self.0[i - 3]));
-        self.1 += 1;
-        (self.0[i] as u32 >> 1) as usize
-    }
 }
 
 impl<'a> Scene<'a> {
@@ -1458,7 +1438,7 @@ impl<'a> Scene<'a> {
         if layer.top.is_empty() {
             return;
         }
-        dump::section(5);
+        dump::section(6);
         let kind = c.ironing_pattern.as_str();
         let config = l.configs.ironing;
         let angles = skin_angles(if c.roofing_layer_count.min(c.top_layers) > 0 { &c.roofing_angles } else { &c.skin_angles });
@@ -1483,7 +1463,6 @@ impl<'a> Scene<'a> {
             z: l.z - 10,
             simplify: c.simplify(),
             skip_stitching: c.ironing_monotonic,
-            endpieces: true,
             ..Default::default()
         }
         .generate(&area, &c.walls(false), &Shape::new(), 0);
