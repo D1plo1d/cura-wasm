@@ -35,27 +35,18 @@ The formulas and profiles are worked out by a port of Cura's own rules, and were
 
 ## Speed
 
-CuraEngine is Cura's own engine, running natively. The app ran on the same machine, and both used all four cores (AMD EPYC 9V45). More than 100% means that the browser is faster.
+CuraEngine is Cura's own engine, running natively. The app ran on the same machine, and both used all four cores (Intel Xeon Platinum 8573C). More than 100% means that the browser is faster.
 
 | Model | CuraEngine 5.14.0 | Chrome | speed | WebKit (Safari's engine) | speed |
 |---|---|---|---|---|---|
-| Sample part | 2.06 s | 0.83 s (first 1.24 s) | 249% | 0.82 s (first 1.22 s) | 250% |
-| Stanford bunny, 90 mm | 3.31 s | 1.65 s (first 2.15 s) | 200% | 1.66 s (first 2.62 s) | 200% |
-| Armadillo, 120 mm | 5.20 s | 2.58 s (first 3.01 s) | 202% | 2.62 s (first 2.96 s) | 199% |
-| Armadillo, supports | 17.18 s | 6.24 s (first 6.59 s) | 275% | 6.17 s (first 6.67 s) | 279% |
-
-On a Mac with an Apple M1, limited to three cores:
-
-| Model | CuraEngine 5.14.0 | Chrome | speed | WebKit (Safari's engine) | speed |
-|---|---|---|---|---|---|
-| Sample part | 1.80 s | 0.87 s (first 1.27 s) | 208% | 0.83 s (first 1.27 s) | 217% |
-| Stanford bunny, 90 mm | 3.62 s | 1.73 s (first 2.83 s) | 209% | 1.67 s (first 2.07 s) | 217% |
-| Armadillo, 120 mm | 5.56 s | 2.80 s (first 3.22 s) | 199% | 2.72 s (first 3.12 s) | 205% |
-| Armadillo, supports | 17.93 s | 7.61 s (first 8.08 s) | 236% | 6.82 s (first 7.43 s) | 263% |
+| Sample part | 2.64 s | 1.52 s (first 2.37 s) | 173% | 1.62 s (first 3.35 s) | 163% |
+| Stanford bunny, 90 mm | 5.47 s | 3.22 s (first 4.20 s) | 170% | 3.32 s (first 5.43 s) | 165% |
+| Armadillo, 120 mm | 8.51 s | 5.14 s (first 6.08 s) | 166% | 5.36 s (first 7.35 s) | 159% |
+| Armadillo, supports | 27.69 s | 19.71 s (first 20.79 s) | 140% | 19.27 s (first 21.55 s) | 144% |
 
 The first time a page slices, the browser is still compiling. In Safari that takes longer with several threads, because each gets a copy of the slicer of its own: its compiler crashes now and then when they share one. Every change is timed like this in CI, on Linux and on an Apple M1; the tables are in the summaries of the "Check" runs.
 
-The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. An iPhone 16e slices the part in 1.7 s on one core, which is 121% of that server's speed. With all of its cores it has not been measured.
+The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. Before the G-code was made the same as Cura's, an iPhone 16e sliced the part in 1.7 s on one core, 121% of that server's speed. One core takes about 13% longer since then. With all of its cores it has not been measured.
 
 ## Build and run
 
