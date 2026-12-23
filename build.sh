@@ -8,6 +8,7 @@ OUT=web/dist
 mkdir -p $OUT
 export RUSTC_BOOTSTRAP=1
 OPT=${WASM_OPT:-$(command -v wasm-opt || true)}
+[ -n "$OPT" ] || echo "No wasm-opt: the slicer comes out half as large again."
 one() { # name, features, linker flags, std features
     echo "== $1"
     CARGO_TARGET_DIR=target/$1 RUSTFLAGS="--cfg getrandom_backend=\"custom\" -C target-feature=$2 $3" \

@@ -19,6 +19,10 @@ export class Engine {
         // makes some hosts' pages isolated, Safari keeps workers from loading anything themselves.
         const load = () => fetch(at(`${name}_bg.wasm`));
         const module = await WebAssembly.compileStreaming(load()).catch(async () => WebAssembly.compile(await (await load()).arrayBuffer()));
+        // Safari's compiler goes on improving a module while it runs, and now and then crashes the page when several
+        // workers share one. With a copy each it does not, but the first slice takes longer.
+        const apart = this.threads > 1 && /^Apple/.test(navigator.vendor);
+        const own = apart ? await (await load()).arrayBuffer() : module;
         this.#worker = new Worker(at(`${name}.worker.js`));
         this.#worker.onmessage = ({ data }) => this.#answer(data);
         this.#worker.onerror = (e) => this.#fail(e.message || "The slicer could not start.");
@@ -35,7 +39,7 @@ export class Engine {
                     // Whoever waits for this thread would wait for ever.
                     this.#fail(why);
                 };
-                t.postMessage({ module, memory });
+                t.postMessage({ module: own, memory });
                 this.#threads.push(t);
             })));
             this.#memory = memory;

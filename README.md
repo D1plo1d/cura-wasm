@@ -53,7 +53,7 @@ On a Mac with an Apple M1, limited to three cores:
 | Armadillo, 120 mm | 5.56 s | 2.80 s (first 3.22 s) | 199% | 2.72 s (first 3.12 s) | 205% |
 | Armadillo, supports | 17.93 s | 7.61 s (first 8.08 s) | 236% | 6.82 s (first 7.43 s) | 263% |
 
-The first time a page slices, the browser is still compiling. Every change is timed like this in CI, on Linux and on an Apple M1; the tables are in the summaries of the "Check" runs.
+The first time a page slices, the browser is still compiling. In Safari that takes longer with several threads, because each gets a copy of the slicer of its own: its compiler crashes now and then when they share one. Every change is timed like this in CI, on Linux and on an Apple M1; the tables are in the summaries of the "Check" runs.
 
 The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. An iPhone 16e slices the part in 1.7 s on one core, which is 121% of that server's speed. With all of its cores it has not been measured.
 
