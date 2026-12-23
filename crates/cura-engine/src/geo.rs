@@ -897,11 +897,7 @@ pub fn stitch<L: AsRef<[J]>, J: Copy>(
 
 /// 1 inside, 0 on the border, -1 outside.
 pub fn inside_poly(poly: &[Pt], p: Pt) -> i32 {
-    match clipper::point_in(p, poly) {
-        1 => 1,
-        0 => -1,
-        _ => 0,
-    }
+    clipper::point_in(p, poly)
 }
 
 /// Something with a place that `Simplify` can thin out.

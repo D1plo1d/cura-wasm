@@ -295,6 +295,9 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         extruder_end: fill(&c.machine_extruder_end_code),
     };
     w.begin(&codes, count as usize);
+    if let Some(p) = plans.first() {
+        w.first_heat(p);
+    }
     for p in &mut plans {
         w.layer(p);
     }

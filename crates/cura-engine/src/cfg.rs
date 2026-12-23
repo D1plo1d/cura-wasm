@@ -183,7 +183,7 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
-        skin_support_speed skin_support_fan_speed wall_0_acceleration wall_0_deceleration seam_overhang_angle
+        build_volume_temperature skin_support_speed skin_support_fan_speed wall_0_acceleration wall_0_deceleration seam_overhang_angle
         cool_min_layer_time_overhang cool_min_temperature material_initial_print_temperature
         material_extrusion_cool_down_speed machine_nozzle_heat_up_speed machine_nozzle_cool_down_speed
         speed_flooring speed_wall_0_roofing speed_wall_x_roofing speed_wall_0_flooring speed_wall_x_flooring
@@ -221,7 +221,7 @@ settings! {
         wall_overhang_angle bridge_skin_support_threshold machine_belt_advance_after
     }
     pct {
-        skin_support_density skin_support_material_flow wall_0_start_speed_ratio wall_0_end_speed_ratio
+        build_volume_fan_speed build_volume_fan_speed_0 skin_support_density skin_support_material_flow wall_0_start_speed_ratio wall_0_end_speed_ratio
         small_feature_speed_factor small_feature_speed_factor_0 scarf_joint_seam_start_height_ratio
         wall_0_material_flow_roofing wall_x_material_flow_roofing wall_0_material_flow_flooring
         wall_x_material_flow_flooring flooring_material_flow retraction_during_travel_ratio prime_during_travel_ratio
@@ -238,7 +238,7 @@ settings! {
         material_shrinkage_percentage_xy material_shrinkage_percentage_z speed_equalize_flow_width_factor
     }
     int {
-        support_zag_skip_count support_infill_density_multiplier_initial_layer raft_base_wall_count
+        build_volume_fan_nr build_fan_full_layer support_zag_skip_count support_infill_density_multiplier_initial_layer raft_base_wall_count
         raft_interface_wall_count raft_surface_wall_count machine_extruder_cooling_fan_number
         gradual_support_infill_steps
         wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count flooring_layer_count
@@ -248,7 +248,7 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
-        infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
+        machine_heated_build_volume infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
         machine_start_gcode_first ironing_monotonic support_z_seam_away_from_model support_skip_some_zags
         smooth_spiralized_contours retraction_hop_only_when_collides raft_surface_monotonic
         machine_scale_fan_speed_zero_to_one machine_nozzle_temp_enabled machine_extruders_share_heater
@@ -276,7 +276,7 @@ settings! {
         skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
-        infill_start_end_preference travel_retract_before_outer_wall machine_extruder_prestart_code
+        material_guid machine_nozzle_id infill_start_end_preference travel_retract_before_outer_wall machine_extruder_prestart_code
         machine_extruder_start_code machine_extruder_end_code flooring_pattern
         draft_shield_height_limitation
         machine_shape

@@ -101,16 +101,15 @@ fn divide(a: C, b: C) -> C {
 fn seam_of(c: &Cfg, middle: Pt) -> Seam {
     let kind = match c.z_seam_type.as_str() {
         "random" => SeamKind::Random,
-        "shortest" => SeamKind::Shortest,
         "sharpest_corner" => SeamKind::Corner,
-        _ => SeamKind::Spot,
+        "back" => SeamKind::Spot,
+        _ => SeamKind::Shortest,
     };
     let corner = match c.z_seam_corner.as_str() {
-        "z_seam_corner_inner" => Corner::Inner,
         "z_seam_corner_outer" => Corner::Outer,
+        "z_seam_corner_any" => Corner::Any,
         "z_seam_corner_weighted" => Corner::Weighted,
-        "z_seam_corner_none" => Corner::None,
-        _ => Corner::Any,
+        _ => Corner::Inner,
     };
     Seam { kind, corner, at: seam_hint(c, middle) }
 }
@@ -194,7 +193,7 @@ impl Made {
                 let wall = &p.spiral.0[0];
                 let k = match last {
                     None => {
-                        let at = if matches!(c.z_seam_type.as_str(), "back" | "") {
+                        let at = if c.z_seam_type == "back" {
                             seam_hint(c, middles[m])
                         } else {
                             pt(0, 0)

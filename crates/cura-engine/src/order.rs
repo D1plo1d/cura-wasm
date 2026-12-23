@@ -77,6 +77,9 @@ impl<'a> Path<'a> {
     }
 }
 
+/// How many millimetres halve the score of a spot
+const DIVIDER: f64 = 20.0;
+
 /// `PathOrderOptimizer`
 pub struct Order<'a> {
     pub from: Pt,
@@ -357,9 +360,10 @@ impl<'a> Order<'a> {
             Some(i) => q[i],
             None => to,
         };
+        let divider = if p.force.is_some() { 1.0 } else { DIVIDER };
         let near_score = |a: Pt| {
             let (x, y) = ((a.x as C - target.x as C) as f64 / 1000.0, (a.y as C - target.y as C) as f64 / 1000.0);
-            1.0 / (1.0 + (x * x + y * y).sqrt() / 1.0)
+            1.0 / (1.0 + (x * x + y * y).sqrt() / divider)
         };
         let over = |a: Pt| match self.overhang {
             Some(o) => 2.0 * if o.inside_or(a, true) { 0.0 } else { 1.0 },
@@ -418,7 +422,7 @@ impl<'a> Order<'a> {
         }
         // Of those that are as good, one at the back, and to the right
         let max = Box2::of(q.iter()).max;
-        let by = |a: i32, b: i32| 1.0 / (1.0 + ((a as C - b as C).abs() as f64 / 1000.0) / 1.0);
+        let by = |a: i32, b: i32| 1.0 / (1.0 + ((a as C - b as C).abs() as f64 / 1000.0) / DIVIDER);
         let back = |i: usize| by(q[i].y, max.y);
         let b = best(&left, &back);
         left.retain(|&i| b.0 - back(i) <= 0.01 + f64::EPSILON);

@@ -285,6 +285,9 @@ pub fn heat(c: &Cfg, all: &mut [Planned]) {
     }
 }
 
+/// Whose G-code this is, to the byte
+const VERSION: &str = "5.14.0";
+
 /// `EGCodeFlavor`
 #[derive(Clone, Copy, PartialEq)]
 enum Flavor {
@@ -369,10 +372,12 @@ pub struct Writer<'a> {
     /// Volume extruded before the last reset
     before: f64,
     speed: f64,
-    fan: Option<(f64, String)>,
+    /// Of each fan, by its number
+    fans: Vec<(i64, f64, String)>,
     accel: (f64, f64),
     jerk: f64,
     heat: f64,
+    initial_heat: f64,
     bed: f64,
     relative: bool,
     flavor: Flavor,
@@ -489,10 +494,11 @@ impl<'a> Writer<'a> {
             recent: VecDeque::new(),
             before: 0.0,
             speed: 1.0,
-            fan: None,
+            fans: vec![],
             accel: (-1.0, -1.0),
             jerk: -1.0,
             heat: 0.0,
+            initial_heat: 0.0,
             bed: 0.0,
             relative: c.relative_extrusion,
             flavor: Flavor::of(&c.machine_gcode_flavor),
@@ -825,29 +831,36 @@ impl<'a> Writer<'a> {
 
     /// `writeFanCommand`
     fn fan(&mut self, percent: f64) {
+        self.fan_of(self.c.machine_extruder_cooling_fan_number, percent);
+    }
+    /// `writeSpecificFanCommand`
+    fn fan_of(&mut self, n: i64, percent: f64) {
+        let old = self.fans.iter().position(|f| f.0 == n);
+        let was = old.map(|i| self.fans.swap_remove(i));
+        let mut s = vec![];
         if self.flavor == Flavor::MakerBot {
             let on = percent >= 50.0;
-            if self.fan.as_ref().is_none_or(|f| (f.0 >= 50.0) != on) {
+            if was.is_none_or(|f| (f.1 >= 50.0) != on) {
                 self.text(if on { "M126 T0" } else { "M127 T0" });
             }
-            self.fan = Some((percent, String::new()));
-            return;
-        }
-        let whole = self.c.machine_scale_fan_speed_zero_to_one;
-        let v = if whole { percent } else { percent * 255.0 } / 100.0;
-        let mut s = vec![];
-        number(&mut s, v, if whole { 2 } else { 1 });
-        let s = String::from_utf8(s).unwrap();
-        if self.fan.as_ref().is_none_or(|f| f.1 != s) {
-            let n = self.c.machine_extruder_cooling_fan_number;
-            let to = if n != 0 { format!(" P{n}") } else { String::new() };
-            if v.abs() * if whole { 100.0 } else { 10.0 } < 1.0 {
-                self.text(&format!("M107{to}"));
-            } else {
-                self.text(&format!("M106 S{s}{to}"));
+        } else {
+            let whole = self.c.machine_scale_fan_speed_zero_to_one;
+            let v = if whole { percent } else { percent * 255.0 } / 100.0;
+            number(&mut s, v, if whole { 2 } else { 1 });
+            if was.is_none_or(|f| f.2.as_bytes() != s) {
+                if v.abs() * if whole { 100.0 } else { 10.0 } < 1.0 {
+                    self.put("M107");
+                } else {
+                    self.put("M106 S");
+                    self.out.gcode.extend_from_slice(&s);
+                }
+                if n != 0 {
+                    self.put(&format!(" P{n}"));
+                }
+                self.text("");
             }
         }
-        self.fan = Some((percent, s));
+        self.fans.push((n, percent, String::from_utf8(s).unwrap()));
     }
     /// `writeTemperatureCommand`
     fn heat(&mut self, t: f64, wait: bool, force: bool) {
@@ -875,6 +888,19 @@ impl<'a> Writer<'a> {
         }
         self.command(if wait { "M190" } else { "M140" }, &[("S", t, 1)]);
         self.bed = t;
+    }
+    /// `writeBuildVolumeTemperatureCommand`
+    fn heat_volume(&mut self, t: f64) {
+        if !matches!(self.flavor, Flavor::Ulti | Flavor::Griffin | Flavor::Cheetah) {
+            self.command("M141", &[("S", t, 1)]);
+        }
+    }
+    /// `setInitialTemp`: what the first layer is printed at
+    pub fn first_heat(&mut self, p: &Planned) {
+        self.initial_heat = p.heat.unwrap_or(p.start_heat);
+        if matches!(self.flavor, Flavor::Ulti | Flavor::Griffin | Flavor::Cheetah) {
+            self.heat = self.initial_heat;
+        }
     }
     /// `writePrintAcceleration`
     fn accel(&mut self, a: f64) {
@@ -926,6 +952,9 @@ impl<'a> Writer<'a> {
         let second = 1 - Raft::of(c).map_or(0, |r| r.layers());
         if l.number == second && c.machine_heated_bed {
             self.heat_bed(c.material_bed_temperature, false);
+        }
+        if c.build_volume_fan_nr != 0 && l.number == c.build_fan_full_layer {
+            self.fan_of(c.build_volume_fan_nr, c.build_volume_fan_speed * 100.0);
         }
         self.z = l.z;
         if l.number != 0 && c.retract_at_layer_change && !c.magic_spiralize {
@@ -1263,7 +1292,6 @@ impl<'a> Writer<'a> {
     /// Everything before the first layer
     pub fn begin(&mut self, code: &Codes, layers: usize) {
         let c = self.c;
-        let heats = |codes: &[&str]| codes.iter().any(|k| code.start.contains(k));
         if !c.material_bed_temp_prepend {
             self.bed = c.material_bed_temperature_layer_0;
         }
@@ -1276,19 +1304,21 @@ impl<'a> Writer<'a> {
             if self.flavor == Flavor::RepRap {
                 self.text("T0");
             }
-            let bed = c.material_bed_temp_prepend && !heats(&["M140", "M190"]);
-            self.warm_up(bed, c.material_print_temp_prepend && !heats(&["M104", "M109"]));
+            self.warm_up();
         }
         if !c.machine_start_gcode_first {
             self.code(&code.start);
         }
         self.text("M82 ;absolute extrusion mode");
+        if c.machine_heated_build_volume {
+            self.heat_volume(c.build_volume_temperature);
+        }
         self.code(&code.extruder_prestart);
         self.reset_e();
         self.code(&code.extruder_start);
         self.set_height(self.height + 1);
         if matches!(self.flavor, Flavor::Griffin | Flavor::Cheetah) {
-            self.warm_up(c.material_bed_temp_prepend, c.material_print_temp_prepend);
+            self.warm_up();
             self.text("G280 S1");
             self.put("G0 Z");
             microns(&mut self.out.gcode, self.height);
@@ -1325,12 +1355,15 @@ impl<'a> Writer<'a> {
         }
     }
     /// `processInitialLayerTemperature`
-    fn warm_up(&mut self, bed: bool, nozzle: bool) {
+    fn warm_up(&mut self) {
         let c = self.c;
-        if bed && c.machine_heated_bed && c.material_bed_temperature_layer_0 != 0.0 {
+        if c.build_volume_fan_nr != 0 {
+            self.fan_of(c.build_volume_fan_nr, c.build_volume_fan_speed_0 * 100.0);
+        }
+        if c.machine_heated_bed && c.material_bed_temperature_layer_0 != 0.0 {
             self.heat_bed(c.material_bed_temperature_layer_0, c.material_bed_temp_wait);
         }
-        if nozzle {
+        if c.material_print_temp_prepend {
             let t = if c.material_print_temperature_layer_0 != 0.0 {
                 c.material_print_temperature_layer_0
             } else {
@@ -1363,6 +1396,9 @@ impl<'a> Writer<'a> {
         if c.machine_heated_bed {
             self.heat_bed(0.0, false);
         }
+        if c.machine_heated_build_volume && c.build_volume_temperature != 0.0 {
+            self.heat_volume(0.0);
+        }
         if c.acceleration_enabled {
             self.accel(c.machine_acceleration);
             self.accel_travel(c.machine_acceleration);
@@ -1389,28 +1425,58 @@ impl<'a> Writer<'a> {
         let volume = self.before + self.volume();
         self.out.filament = volume / self.area;
         // What only now is known goes on top.
-        let mut head = format!(";FLAVOR:{}\n;TIME:{}\n", self.flavor.name(), self.out.time as i64);
+        let mut head = String::new();
         let nozzle = short(c.machine_nozzle_size as f64 / 1000.0);
-        match self.flavor {
-            Flavor::Ulti => {
-                head += &format!(";MATERIAL:{}\n;MATERIAL2:0\n;NOZZLE_DIAMETER:{nozzle}\n", volume as i64);
+        let corners: Vec<(&str, &str, String)> = [("MIN", self.min), ("MAX", self.max)]
+            .iter()
+            .flat_map(|(n, v)| [("X", v[0]), ("Y", v[1]), ("Z", v[2])].map(|(a, v)| (*n, a, short(v as f64 / 1000.0))))
+            .collect();
+        let name: String = name.chars().map(|c| if c.is_ascii() { c.into() } else { "?".repeat(c.len_utf8()) }).collect();
+        if matches!(self.flavor, Flavor::Griffin | Flavor::Cheetah) {
+            head += ";START_OF_HEADER\n;HEADER_VERSION:0.1\n";
+            head += &format!(";FLAVOR:{}\n;GENERATOR.NAME:Cura_SteamEngine\n", self.flavor.name());
+            head += &format!(";GENERATOR.VERSION:{VERSION}\n;GENERATOR.BUILD_DATE:2026-11-05\n");
+            head += &format!(";TARGET_MACHINE.NAME:{name}\n");
+            let one = ";EXTRUDER_TRAIN.0";
+            head += &format!("{one}.INITIAL_TEMPERATURE:{}\n", short(self.initial_heat));
+            head += &format!("{one}.MATERIAL.VOLUME_USED:{}\n", volume as i64);
+            if !c.material_guid.is_empty() {
+                head += &format!("{one}.MATERIAL.GUID:{}\n", c.material_guid);
             }
-            Flavor::RepRap | Flavor::Marlin | Flavor::Volumetric => {
-                let used = if self.flavor == Flavor::Volumetric {
-                    short(volume) + "mm3"
-                } else {
-                    short(volume / (1000.0 * self.area)) + "m"
-                };
-                head += &format!(";Filament used: {used}\n;Layer height: {}\n", short(c.layer_height as f64 / 1000.0));
+            head += &format!("{one}.NOZZLE.DIAMETER:{nozzle}\n{one}.NOZZLE.NAME:{}\n", c.machine_nozzle_id);
+            head += &format!(";BUILD_PLATE.INITIAL_TEMPERATURE:{}\n", short(c.material_bed_temperature_layer_0));
+            if c.machine_heated_build_volume {
+                head += &format!(";BUILD_VOLUME.TEMPERATURE:{}\n", short(c.build_volume_temperature));
             }
-            _ => {}
+            head += &format!(";PRINT.TIME:{}\n;PRINT.GROUPS:1\n", self.out.time as i64);
+            corners.iter().for_each(|(n, a, v)| head += &format!(";PRINT.SIZE.{n}.{a}:{v}\n"));
+            // Any number will do, as long as it is another one for another print.
+            let id = self.out.gcode.iter().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58du128, |h, b| {
+                (h ^ *b as u128).wrapping_mul(0x0100_0000_0000_0000_013b)
+            });
+            let id = format!("{:032x}", id & !(0xf000 << 64 | 0xc << 60) | 0x4000 << 64 | 0x8 << 60);
+            let id = [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]].join("-");
+            head += &format!(";SLICE_UUID:{id}\n;END_OF_HEADER\n");
+        } else {
+            head += &format!(";FLAVOR:{}\n;TIME:{}\n", self.flavor.name(), self.out.time as i64);
+            match self.flavor {
+                Flavor::Ulti => {
+                    head += &format!(";MATERIAL:{}\n;MATERIAL2:0\n;NOZZLE_DIAMETER:{nozzle}\n", volume as i64);
+                }
+                Flavor::RepRap | Flavor::Marlin | Flavor::Volumetric => {
+                    let used = if self.flavor == Flavor::Volumetric {
+                        short(volume) + "mm3"
+                    } else {
+                        short(volume / (1000.0 * self.area)) + "m"
+                    };
+                    let height = short(c.layer_height as f64 / 1000.0);
+                    head += &format!(";Filament used: {used}\n;Layer height: {height}\n");
+                }
+                _ => {}
+            }
+            corners.iter().for_each(|(n, a, v)| head += &format!(";{n}{a}:{v}\n"));
+            head += &format!(";TARGET_MACHINE.NAME:{name}\n");
         }
-        for (name, v) in [("MIN", self.min), ("MAX", self.max)] {
-            for (axis, v) in ["X", "Y", "Z"].iter().zip(v) {
-                head += &format!(";{name}{axis}:{}\n", short(v as f64 / 1000.0));
-            }
-        }
-        head += &format!(";TARGET_MACHINE.NAME:{name}\n");
         if c.comment_material {
             // For print queues, which match a file with a printer that can make it, as other slicers write it
             head += &format!(";nozzle_diameter = {nozzle}\n");
@@ -1420,7 +1486,7 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        head += ";Generated with Cura_SteamEngine 5.14.0\n";
+        head += &format!(";Generated with Cura_SteamEngine {VERSION}\n");
         let mut g = head.into_bytes();
         g.append(&mut self.out.gcode);
         self.out.gcode = g;
