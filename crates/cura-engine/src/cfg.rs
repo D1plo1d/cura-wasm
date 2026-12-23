@@ -185,6 +185,7 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        coasting_volume coasting_min_volume
         mold_angle conical_overhang_angle conical_overhang_hole_size
         build_volume_temperature skin_support_speed skin_support_fan_speed wall_0_acceleration wall_0_deceleration seam_overhang_angle
         cool_min_layer_time_overhang cool_min_temperature material_initial_print_temperature
@@ -224,6 +225,7 @@ settings! {
         wall_overhang_angle bridge_skin_support_threshold machine_belt_advance_after
     }
     pct {
+        coasting_speed
         build_volume_fan_speed build_volume_fan_speed_0 skin_support_density skin_support_material_flow wall_0_start_speed_ratio wall_0_end_speed_ratio
         small_feature_speed_factor small_feature_speed_factor_0 scarf_joint_seam_start_height_ratio
         wall_0_material_flow_roofing wall_x_material_flow_roofing wall_0_material_flow_flooring
@@ -251,6 +253,7 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        coasting_enable
         connect_infill_polygons connect_skin_polygons
         mold_enabled conical_overhang_enabled adaptive_layer_height_enabled
         machine_heated_build_volume infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls

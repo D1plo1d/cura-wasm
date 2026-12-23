@@ -73,7 +73,7 @@ fn mix(a: i32, b: i32, t: f64) -> i32 {
 pub fn lerp_pt(a: Pt, b: Pt, t: f64) -> Pt {
     Pt { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t) }
 }
-fn lerp_3(a: P3, b: P3, t: f64) -> P3 {
+pub fn lerp_3(a: P3, b: P3, t: f64) -> P3 {
     P3 { p: lerp_pt(a.p, b.p, t), z: mix(a.z, b.z, t) }
 }
 

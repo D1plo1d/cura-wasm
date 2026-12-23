@@ -5,7 +5,7 @@ use crate::areas::Belt;
 use crate::cfg::Cfg;
 use crate::config::Feature;
 use crate::geo::*;
-use crate::layer_plan::{lerp, lerp_pt, LayerPlan, Retract, Trip, P3};
+use crate::layer_plan::{lerp, lerp_3, lerp_pt, LayerPlan, Retract, Trip, P3};
 use crate::time::Clock;
 use crate::writer::Raft;
 use cura_settings::formula::{eval, parse, Scope};
@@ -287,6 +287,15 @@ pub fn heat(c: &Cfg, all: &mut [Planned]) {
 
 /// Whose G-code this is, to the byte
 const VERSION: &str = "5.14.0";
+
+/// `PathCoasting`
+#[derive(Clone, Copy, PartialEq)]
+enum Coast {
+    No,
+    All,
+    /// From somewhere before a corner
+    From(usize, P3),
+}
 
 /// `EGCodeFlavor`
 #[derive(Clone, Copy, PartialEq)]
@@ -964,6 +973,7 @@ impl<'a> Writer<'a> {
         if trips.first().is_some_and(|t| t.fan == -1.0) {
             self.fan(p.timing.fan);
         }
+        let coasting = self.coasting(trips);
         let mut last: Option<Feature> = None;
         let mut mesh = None;
         let mut spent;
@@ -1061,6 +1071,26 @@ impl<'a> Writer<'a> {
             if !t.spiral {
                 // The height is taken as it is written, but for the first line only, as in the original.
                 let mut at = P3 { p: self.at.p, z: self.height as i32 };
+                let coast = coasting.get(i).copied().unwrap_or(Coast::No);
+                let from = if let Coast::From(k, _) = coast { k } else { 0 };
+                if coast != Coast::No {
+                    // What is still in the nozzle is enough for the rest.
+                    for (k, &q) in t.points.iter().enumerate() {
+                        if let (true, Coast::From(_, p)) = (k == from, coast) {
+                            self.line(l, p, fast(t), t.z, t.volume(), t.config.feature, wide(t), false);
+                        }
+                        spent += at.mm(q) / (t.config.speed * t.speed);
+                        self.inserts(&mut p.inserts, i, spent);
+                        if k < from {
+                            self.line(l, q, fast(t), t.z, t.volume(), t.config.feature, wide(t), false);
+                        } else {
+                            self.travel(q.p, l.z + q.z as C + t.z, c.coasting_speed * t.config.speed, None);
+                        }
+                        at = q;
+                    }
+                    i += 1;
+                    continue;
+                }
                 for &q in &t.points {
                     spent += at.mm(q) / (t.config.speed * t.speed);
                     self.inserts(&mut p.inserts, i, spent);
@@ -1110,6 +1140,59 @@ impl<'a> Writer<'a> {
         }
         let t = self.clock.finish();
         self.text(&format!(";TIME_ELAPSED:{t:.6}"));
+    }
+
+    /// `calculatePathsCoasting`: where walls are printed without pushing out more, as much comes out by itself.
+    fn coasting(&self, trips: &[Trip]) -> Vec<Coast> {
+        let c = self.c;
+        if !c.coasting_enable {
+            return vec![];
+        }
+        let mut out = vec![Coast::No; trips.len()];
+        let mut end = trips.len();
+        while end > 0 {
+            // Backwards over what is printed in one go, with the travel before it
+            let mut from = end - 1;
+            while from > 0 && (!trips[from].travels() || trips[from - 1].travels()) {
+                from -= 1;
+            }
+            let (chunk, last) = (from..end, end - 1);
+            end = from;
+            if !matches!(trips[last].config.feature, Feature::OuterWall | Feature::InnerWall) {
+                continue;
+            }
+            let (mut sum, mut found, mut enough) = (0.0, false, false);
+            'all: for i in chunk.clone().rev().filter(|&i| !trips[i].travels()) {
+                let t = &trips[i];
+                let per_mm = t.config.volume * t.flow;
+                for k in (0..t.points.len()).rev() {
+                    let b = t.points[k];
+                    let a = match (k, i) {
+                        (0, 0) => P3 { p: self.at.p, z: self.height as i32 },
+                        (0, _) => *trips[i - 1].points.last().unwrap(),
+                        _ => t.points[k - 1],
+                    };
+                    let volume = a.dist(b) as f64 / 1000.0 * per_mm;
+                    sum += volume;
+                    if !found && out[i] == Coast::No {
+                        if sum >= c.coasting_volume {
+                            out[i] = Coast::From(k, lerp_3(a, b, (sum - c.coasting_volume) / volume));
+                            found = true;
+                        } else if k == 0 {
+                            out[i] = Coast::All;
+                        }
+                    }
+                    enough |= sum >= c.coasting_min_volume;
+                    if enough && found {
+                        break 'all;
+                    }
+                }
+            }
+            if !enough {
+                out[chunk].fill(Coast::No);
+            }
+        }
+        out
     }
 
     /// `handleInserts`
