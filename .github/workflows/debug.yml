@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         run: ["51420232146", "51268967595"]
-        stack: [512, 16384]
+        stack: [512]
         n: [1, 2]
     container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble", options: "--privileged" }
     env: { HOME: /root, CHROME: none, BROWSER: webkit }
@@ -21,14 +21,15 @@ jobs:
       - run: cd web && npm install --no-audit --no-fund && apt-get update -qq && apt-get install -qqy gdb binutils > /dev/null
       - shell: bash
         run: |
+          set +e +o pipefail
           printf 'import { samplePart, toStl } from "../src/sample.js"; import { writeFileSync } from "node:fs"; writeFileSync("/tmp/sample.stl", Buffer.from(toStl(samplePart())));' > web/test/model.mjs
           node web/test/model.mjs
           mkdir -p /tmp/cores; echo '/tmp/cores/core.%e.%p' > /proc/sys/kernel/core_pattern; ulimit -c unlimited; echo 0x33 > /proc/self/coredump_filter
           sed -i 's/ulimit -s 512/ulimit -s ${{ matrix.stack }}/' web/test/browser.mjs
           bad=0
           for i in $(seq 1 70); do
-            timeout 150 node web/test/bench.mjs /tmp/sample.stl creality_ender3 4 > /tmp/out 2>&1 || {
-              bad=$((bad+1)); echo "NR $i CRASHED"; grep Error /tmp/out | head -3
+            timeout 150 node web/test/bench.mjs /tmp/sample.stl creality_ender3 4 > /tmp/out 2>&1 ; code=$?; [ $code = 0 ] || {
+              bad=$((bad+1)); echo "NR $i CRASHED, code $code"; grep -E "Error|closed" /tmp/out | head -3
               c=$(ls -t /tmp/cores/* 2>/dev/null | head -1); ls -la /tmp/cores
               if [ -n "$c" ] && [ $bad -lt 4 ]; then
                 e=$(file "$c" 2>/dev/null | grep -o "execfn: '[^']*'" | cut -d"'" -f2); [ -n "$e" ] || e=$(find /ms-playwright/webkit* -name 'WebKitWebProcess' | head -1)
