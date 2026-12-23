@@ -140,6 +140,11 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
+        flooring_line_width support_z_seam_min_distance small_feature_max_length scarf_joint_seam_length scarf_split_distance
+        wall_0_speed_split_distance cool_min_layer_time_overhang_min_segment_length bridge_wall_max_deviation
+        raft_interface_z_offset raft_surface_z_offset raft_base_infill_overlap_mm raft_interface_infill_overlap_mm
+        raft_surface_infill_overlap_mm machine_height sub_div_rad_add machine_extruder_start_pos_x
+        machine_extruder_start_pos_y
         draft_shield_dist draft_shield_height brim_inside_margin
         raft_base_smoothing raft_interface_smoothing raft_surface_smoothing
         support_bottom_stair_step_width support_conical_min_width support_wall_thickness
@@ -178,6 +183,14 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        skin_support_speed skin_support_fan_speed wall_0_acceleration wall_0_deceleration seam_overhang_angle
+        cool_min_layer_time_overhang cool_min_temperature material_initial_print_temperature
+        material_extrusion_cool_down_speed machine_nozzle_heat_up_speed machine_nozzle_cool_down_speed
+        speed_flooring speed_wall_0_roofing speed_wall_x_roofing speed_wall_0_flooring speed_wall_x_flooring
+        acceleration_flooring acceleration_wall_0_roofing acceleration_wall_x_roofing acceleration_wall_0_flooring
+        acceleration_wall_x_flooring jerk_flooring jerk_wall_0_roofing jerk_wall_x_roofing jerk_wall_0_flooring
+        jerk_wall_x_flooring raft_base_acceleration raft_interface_acceleration raft_surface_acceleration
+        raft_base_jerk raft_interface_jerk raft_surface_jerk flow_rate_max_extrusion_offset
         support_bottom_stair_step_min_slope support_conical_angle
         support_outside_base_curve_magnitude support_inside_base_curve_magnitude
         infill_support_angle
@@ -208,6 +221,12 @@ settings! {
         wall_overhang_angle bridge_skin_support_threshold machine_belt_advance_after
     }
     pct {
+        skin_support_density skin_support_material_flow wall_0_start_speed_ratio wall_0_end_speed_ratio
+        small_feature_speed_factor small_feature_speed_factor_0 scarf_joint_seam_start_height_ratio
+        wall_0_material_flow_roofing wall_x_material_flow_roofing wall_0_material_flow_flooring
+        wall_x_material_flow_flooring flooring_material_flow retraction_during_travel_ratio prime_during_travel_ratio
+        raft_base_fan_speed raft_interface_fan_speed raft_surface_fan_speed flow_rate_extrusion_offset_factor
+        bridge_wall_coast
         initial_layer_line_width_factor material_flow_layer_0 wall_0_material_flow wall_x_material_flow
         wall_0_material_flow_layer_0 wall_x_material_flow_layer_0 skin_material_flow_layer_0
         skin_material_flow roofing_material_flow infill_material_flow
@@ -219,6 +238,8 @@ settings! {
         material_shrinkage_percentage_xy material_shrinkage_percentage_z speed_equalize_flow_width_factor
     }
     int {
+        support_zag_skip_count support_infill_density_multiplier_initial_layer raft_base_wall_count
+        raft_interface_wall_count raft_surface_wall_count machine_extruder_cooling_fan_number
         gradual_support_infill_steps
         wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count flooring_layer_count
         skin_outline_count infill_wall_line_count gradual_infill_steps
@@ -227,6 +248,12 @@ settings! {
         support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
+        machine_start_gcode_first ironing_monotonic support_z_seam_away_from_model support_skip_some_zags
+        smooth_spiralized_contours retraction_hop_only_when_collides raft_surface_monotonic
+        machine_scale_fan_speed_zero_to_one machine_nozzle_temp_enabled machine_extruders_share_heater
+        keep_retracting_during_travel group_outer_walls flooring_monotonic comment_material brim_smart_ordering
+        bridge_interlace_lines
         draft_shield_enabled brim_replaces_support
         raft_base_remove_inside_corners raft_interface_remove_inside_corners raft_surface_remove_inside_corners
         support_conical_enabled support_outer_brim_enable
@@ -249,6 +276,8 @@ settings! {
         skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
+        infill_start_end_preference travel_retract_before_outer_wall machine_extruder_prestart_code
+        machine_extruder_start_code machine_extruder_end_code flooring_pattern
         draft_shield_height_limitation
         machine_shape
         filament_type filament_colour
@@ -259,6 +288,7 @@ settings! {
         support_xy_overrides_z brim_location
     }
     list {
+        flooring_angles
         wall_overhang_speed_factors
         infill_angles skin_angles roofing_angles support_infill_angles support_roof_angles
         support_bottom_angles

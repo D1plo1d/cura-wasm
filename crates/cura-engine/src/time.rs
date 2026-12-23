@@ -2,7 +2,7 @@
 //! motion planner of Marlin.
 
 use crate::cfg::Cfg;
-use crate::plan::Feature;
+use crate::config::Feature;
 
 const SLOWEST: f64 = 0.05;
 

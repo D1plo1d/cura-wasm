@@ -63,6 +63,11 @@ impl V {
     pub fn times(self, t: f64) -> V {
         V { x: near(self.x as f64 * t), y: near(self.y as f64 * t) }
     }
+    /// The same with a `float`
+    #[inline(always)]
+    pub fn times_f32(self, t: f32) -> V {
+        V { x: (self.x as f32 * t).round_ties_even() as C, y: (self.y as f32 * t).round_ties_even() as C }
+    }
     /// The same direction with another length.
     #[inline(always)]
     pub fn normal(self, len: C) -> V {
@@ -189,6 +194,21 @@ pub fn line_line_at(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<(f32, f32)> {
     let (t, u) = (x13 * y34 - y13 * x34, x13 * y12 - y13 * x12);
     let div = x12 * y34 - y12 * x34;
     (div != 0.0).then(|| (t / div, u / div))
+}
+
+/// `line_line` for places that may be far away
+pub fn line_line_v(a: V, b: V, c: V, d: V) -> Option<Pt> {
+    let f = |p: C, q: C| (p - q) as f32;
+    let (x12, x13, x34) = (f(a.x, b.x), f(a.x, c.x), f(c.x, d.x));
+    let (y12, y13, y34) = (f(a.y, b.y), f(a.y, c.y), f(c.y, d.y));
+    let div = x12 * y34 - y12 * x34;
+    if div == 0.0 {
+        return None;
+    }
+    let t = (x13 * y34 - y13 * x34) / div;
+    let near = |x: C| (x as f32 * t).round_ties_even() as C;
+    let (x, y) = (a.x + near(b.x - a.x), a.y + near(b.y - a.y));
+    (x.abs() <= i32::MAX as C && y.abs() <= i32::MAX as C).then(|| pt(x, y))
 }
 
 /// `lineLineIntersection`: where two endless lines meet.
@@ -457,6 +477,25 @@ impl Shape {
         go(&mut t, 0, &mut out);
         out
     }
+    /// `splitIntoPartsView`: the same outlines in another order, and which of them make up each part
+    pub fn parts_view(&self) -> (Shape, Vec<Vec<u32>>) {
+        let mut t = self.tree(Fill::EvenOdd);
+        fn go(t: &mut Tree, i: usize, s: &mut Shape, parts: &mut Vec<Vec<u32>>) {
+            for c in std::mem::take(&mut t.nodes[i].children) {
+                let at = parts.len();
+                parts.push(vec![s.0.len() as u32]);
+                s.0.push(std::mem::take(&mut t.nodes[c as usize].contour));
+                for h in std::mem::take(&mut t.nodes[c as usize].children) {
+                    parts[at].push(s.0.len() as u32);
+                    s.0.push(std::mem::take(&mut t.nodes[h as usize].contour));
+                    go(t, h as usize, s, parts);
+                }
+            }
+        }
+        let (mut s, mut parts) = (Shape::new(), vec![]);
+        go(&mut t, 0, &mut s, &mut parts);
+        (s, parts)
+    }
     /// `sortByNesting`: outlines, their holes, islands in those and so on.
     pub fn by_nesting(&self) -> Vec<Shape> {
         let mut t = self.tree(Fill::EvenOdd);
@@ -613,6 +652,20 @@ impl Shape {
             }
             c.add_paths(&self.0, Kind::Clip, true);
             c.execute_tree(Op::Intersection, Fill::EvenOdd, Fill::EvenOdd).open_paths()
+        })
+    }
+
+    /// `OpenLinesSet::difference`: what is left of lines outside
+    pub fn cut_away(&self, lines: Vec<Poly>) -> Vec<Poly> {
+        if self.is_empty() || lines.is_empty() {
+            return lines;
+        }
+        clipper::with(|c| {
+            for l in &lines {
+                c.add_path(l, Kind::Subject, false);
+            }
+            c.add_paths(&self.0, Kind::Clip, true);
+            c.execute_tree(Op::Difference, Fill::EvenOdd, Fill::EvenOdd).open_paths()
         })
     }
 
@@ -871,7 +924,7 @@ impl Vertex for Pt {
 }
 
 /// Drops points that hardly change a line, the least important first.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Simplify {
     pub resolution: C,
     pub deviation: C,

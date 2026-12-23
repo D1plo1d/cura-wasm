@@ -4,15 +4,18 @@ mod adhesion;
 pub mod arachne;
 pub mod areas;
 pub mod beading;
+mod bridge;
 pub mod cfg;
 pub mod clipper;
+mod comb;
+mod config;
 pub mod dump;
 pub mod gcode;
 pub mod geo;
 pub mod infill;
+mod layer_plan;
 pub mod mesh;
-pub mod plan;
-pub mod route;
+mod order;
 pub mod slicer;
 pub mod stl;
 mod support;
@@ -20,6 +23,7 @@ pub mod time;
 mod tree;
 pub mod wagyu;
 pub mod walls;
+mod writer;
 
 use areas::{Belt, Heights, Layer};
 use cfg::Cfg;
@@ -34,6 +38,7 @@ use serde_json::{Map, Value as Json};
 pub struct Placed<'a> {
     pub model: &'a Model,
     pub place: Transform,
+    pub name: String,
 }
 
 /// Tells how far along the work is, from 0 to 1. Returning false stops it.
@@ -163,8 +168,13 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
             });
         }
     }
-    let centers: Vec<Pt> =
-        meshes.iter().map(|m| pt((m.min.x as C + m.max.x as C) / 2, (m.min.y as C + m.max.y as C) / 2)).collect();
+    let centers: Vec<(Pt, Box2)> = meshes
+        .iter()
+        .map(|m| {
+            let (a, b) = (pt(m.min.x as C, m.min.y as C), pt(m.max.x as C, m.max.y as C));
+            (pt((a.x as C + b.x as C) / 2, (a.y as C + b.y as C) / 2), Box2::of([&a, &b]))
+        })
+        .collect();
     drop(meshes);
     lap(&mut timer, "slice");
     if !progress(0.08, "Walls") {
@@ -234,44 +244,61 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         return stop();
     }
 
-    let on_raft = c.adhesion_type == "raft" && belt.is_none();
-    let lift = if on_raft { plan::raft_height(&c) + c.raft_airgap - c.layer_0_z_overlap } else { 0 };
-    let job = plan::Job {
-        cfg: &c,
+    let whole = centers.iter().fold(Box2::default(), |mut b, m| {
+        b.join(&m.1);
+        b
+    });
+    let middles: Vec<Pt> = centers.iter().map(|m| m.0).collect();
+    let mut scene = writer::Scene {
+        c: &c,
         layers: &layers,
         outlines: &all,
         support: &support,
-        centers: &centers,
+        around: &around,
         heights,
         belt,
-        lift,
-        on_raft,
+        middles: &middles,
+        middle: whole.middle(),
+        made: writer::Made::new(&c, &layers, &support, &middles),
     };
+    scene.prepare();
+    lap(&mut timer, "bridges");
+    let raft = scene.raft();
+    let count = scene.layer_count() as C;
+    // Between a raft and the model there is only support.
+    let fillers = writer::Raft::of(&c).filter(|_| support.iter().any(|s| !s.is_empty())).map_or(0, |r| r.filler);
     done.store(0, std::sync::atomic::Ordering::Relaxed);
-    let mut plans: Vec<plan::Planned> = if on_raft { plan::raft(&job) } else { vec![] };
-    plans.par_extend((0..n).into_par_iter().map(|i| {
-        let l = plan::layer(&job, i);
+    let mut plans: Vec<layer_plan::LayerPlan> = raft;
+    plans.par_extend((-fillers..count).into_par_iter().map(|i| {
+        let l = scene.layer(i);
         step(0.65, 0.95, "Paths", n);
         l
     }));
-    plans.retain(|p| !p.plan.paths.is_empty());
-    let starts: Vec<Option<(Pt, bool)>> =
-        plans.iter().skip(1).map(|p| p.plan.first().map(|f| (f, p.plan.first_inside()))).collect();
-    plans.par_iter_mut().zip(starts).for_each(|(p, next)| {
-        if let Some((to, inside)) = next {
-            plan::join(&job, p, to, inside);
-        }
-    });
+    let ends: Vec<Pt> = std::iter::once(pt(0, 0)).chain(plans.iter().map(|p| p.at())).collect();
+    let mut plans: Vec<gcode::Planned> =
+        plans.into_par_iter().zip(&ends[..ends.len() - 1]).map(|(p, &from)| gcode::Planned::new(p, from)).collect();
+    let starts: Vec<gcode::Next> = plans.iter().skip(1).map(|p| p.begins()).collect();
+    plans.par_iter_mut().zip(&starts).for_each(|(p, next)| p.join(next));
+    gcode::heat(&c, &mut plans);
     lap(&mut timer, "paths");
     if !progress(0.95, "G-code") {
         return stop();
     }
     let mut w = Writer::new(&c, belt);
-    w.begin(&gcode::template(&c.machine_start_gcode, settings), plans.len());
-    for p in &plans {
-        w.layer(&p.plan);
+    w.names = models.iter().map(|m| m.name.clone()).collect();
+    let fill = |s: &str| gcode::template(s, settings);
+    let codes = gcode::Codes {
+        start: fill(&c.machine_start_gcode),
+        end: fill(&c.machine_end_gcode),
+        extruder_prestart: fill(&c.machine_extruder_prestart_code),
+        extruder_start: fill(&c.machine_extruder_start_code),
+        extruder_end: fill(&c.machine_extruder_end_code),
+    };
+    w.begin(&codes, count as usize);
+    for p in &mut plans {
+        w.layer(p);
     }
-    let mut out = w.finish(&gcode::template(&c.machine_end_gcode, settings), &c.machine_name);
+    let mut out = w.finish(&codes, &c.machine_name);
     out.warnings = warnings;
     lap(&mut timer, "gcode");
     progress(1.0, "Done");

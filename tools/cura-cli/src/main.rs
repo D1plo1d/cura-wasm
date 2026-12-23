@@ -77,6 +77,10 @@ fn main() {
         }
         (Some("slice"), [data, printer, out, models @ ..]) if !models.is_empty() => {
             let (all, _) = resolve(Path::new(data), printer, &changes);
+            let names: Vec<String> = models
+                .iter()
+                .map(|m| Path::new(m).file_stem().map_or(String::new(), |s| s.to_string_lossy().into()))
+                .collect();
             let models: Vec<cura_engine::mesh::Model> = models
                 .iter()
                 .map(|m| {
@@ -86,7 +90,8 @@ fn main() {
             let belt = all.get("machine_belt") == Some(&json!(true));
             let placed: Vec<_> = models
                 .iter()
-                .map(|m| {
+                .zip(names)
+                .map(|(m, name)| {
                     let (a, b) = m.bounds();
                     let mut place = cura_engine::mesh::IDENTITY;
                     // In the middle of the bed, or at the start of the belt
@@ -95,7 +100,7 @@ fn main() {
                     place[9] = middle(0);
                     place[10] = if belt { -a[1] as f64 / 1000.0 + 5.0 } else { middle(1) };
                     place[11] = -a[2] as f64 / 1000.0;
-                    cura_engine::Placed { model: m, place }
+                    cura_engine::Placed { model: m, place, name }
                 })
                 .collect();
             let t = std::time::Instant::now();

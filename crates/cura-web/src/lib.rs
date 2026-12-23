@@ -51,7 +51,7 @@ pub struct Slicer {
     works: Vec<bool>,
     choice: Choice,
     changes: Map<String, Json>,
-    models: BTreeMap<u32, Model>,
+    models: BTreeMap<u32, (Model, String)>,
     next: u32,
     out: Option<Output>,
     error: String,
@@ -184,7 +184,7 @@ impl Slicer {
         let m = Model::load(name, data).map_err(|e| JsError::new(&e))?;
         let id = self.next;
         self.next += 1;
-        self.models.insert(id, m);
+        self.models.insert(id, (m, name.into()));
         Ok(id)
     }
     pub fn remove_model(&mut self, id: u32) {
@@ -192,7 +192,7 @@ impl Slicer {
     }
     /// A model's triangles, nine numbers each
     pub fn triangles(&self, id: u32) -> Vec<f32> {
-        self.models.get(&id).map_or(vec![], |m| m.corners.iter().flatten().copied().collect())
+        self.models.get(&id).map_or(vec![], |m| m.0.corners.iter().flatten().copied().collect())
     }
 
     /// Slices `placed`, `[[model, 12 numbers of its transform], ..]`. Returns a summary as JSON.
@@ -207,11 +207,12 @@ impl Slicer {
             for (i, v) in place.iter_mut().enumerate() {
                 *v = p[1][i].as_f64().unwrap_or(0.0);
             }
-            if let Some(model) = self.models.get(&id) {
-                models.push(Placed { model, place });
+            if let Some((model, name)) = self.models.get(&id) {
+                models.push(Placed { model, place, name: name.clone() });
             }
         }
         let (mut settings, _) = self.with_stack(|_, s, _| s.all()).map_err(|e| JsError::new(&e))?;
+        settings.insert("comment_material".into(), true.into());
         for (to, from) in [("filament_type", "type"), ("filament_colour", "color")] {
             settings.insert(to.into(), self.material()[from].clone());
         }
