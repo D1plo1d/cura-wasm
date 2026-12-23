@@ -14,7 +14,7 @@
 //! Utilities for big integers. Supports next set of arithmetic operations: +, -, *.
 //!
 //! Rewritten for cura-wasm: the numbers live in the value itself, use the machine's own word, and
-//! are converted to floating point with correct rounding, on every machine with the same result.
+//! are converted to floating point in the same steps as Boost's, on every machine.
 
 use crate::cast;
 use num_traits::PrimInt as InputType;
@@ -100,42 +100,38 @@ impl Zero for ExtendedInt {
 }
 
 impl ExtendedInt {
-    /// The `i`th 64 bits, whatever the size of the limbs
+    /// The `i`th 32 bits, whatever the size of the limbs
     #[inline(always)]
-    fn word(&self, i: usize) -> u64 {
-        if BITS == 64 {
-            self.limbs[i] as u64
+    fn chunk(&self, i: usize) -> f64 {
+        (if BITS == 64 {
+            (self.limbs[i / 2] as u64 >> (32 * (i % 2))) as u32
         } else {
-            self.limbs[2 * i] as u64 | (self.limbs[2 * i + 1] as u64) << 32
-        }
+            self.limbs[i] as u32
+        }) as f64
     }
 
     /// Return the mantissa and exponent components of this integer.
     /// `value` ≈ `mantissa` * 2^`exponent`
+    ///
+    /// Rounded as Boost does it, which is not always to the nearest.
     #[inline]
     pub fn p(&self) -> (f64, i32) {
+        const HIGH: f64 = 4294967296.0;
         if self.len == 0 {
             return (0.0, 0);
         }
-        let top = (self.len as usize * BITS - 1) / 64;
-        let mut m = self.word(top);
-        let mut exponent = 0;
-        if top > 0 {
-            // The highest 64 bits, with the last of them set if any bit was cut off, so that the
-            // conversion rounds correctly.
-            let shift = m.leading_zeros();
-            let next = self.word(top - 1);
-            let mut rest = next;
-            if shift > 0 {
-                m = m << shift | next >> (64 - shift);
-                rest = next << shift;
-            }
-            if rest != 0 || (0..top - 1).any(|i| self.word(i) != 0) {
-                m |= 1;
-            }
-            exponent = 64 * top as i32 - shift as i32;
+        let mut n = self.len as usize * (BITS / 32);
+        if BITS == 64 && self.limbs[self.len as usize - 1] as u64 >> 32 == 0 {
+            n -= 1;
         }
-        let m = m as f64;
+        let (m, exponent) = match n {
+            1 => (self.chunk(0), 0),
+            2 => (self.chunk(1) * HIGH + self.chunk(0), 0),
+            _ => (
+                (self.chunk(n - 1) * HIGH + self.chunk(n - 2)) * HIGH + self.chunk(n - 3),
+                32 * (n as i32 - 3),
+            ),
+        };
         (if self.neg { -m } else { m }, exponent)
     }
 

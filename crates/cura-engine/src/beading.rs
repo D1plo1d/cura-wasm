@@ -35,7 +35,7 @@ impl Strategy {
     }
     fn d_transition(&self, lower: C) -> C {
         let (a, b) = (self.d_thickness(lower), self.d_thickness(lower + 1));
-        a + (if lower % 2 == 1 { self.split_middle } else { self.add_middle } * (b - a) as f64) as C
+        (a as f64 + if lower % 2 == 1 { self.split_middle } else { self.add_middle } * (b - a) as f64) as C
     }
     fn d_count(&self, t: C) -> C {
         let n = t / self.inner;
@@ -59,10 +59,13 @@ impl Strategy {
                 let spare = (t - n * self.inner) as f64;
                 let middle = (n - 1) as f64 / 2.0;
                 let k = match self.distribution_radius {
-                    d if d >= 2 => 1.0 / ((d - 1) as f64 * (d - 1) as f64),
+                    d if d >= 2 => (1.0 / (d - 1) as f32 / (d - 1) as f32) as f64,
                     _ => 1.0,
                 };
-                let weight = |i: C| (1.0 - k * (i as f64 - middle).powi(2)).max(0.0);
+                let weight = |i: C| {
+                    let off = i as f64 - middle;
+                    (1.0 - k * off * off).max(0.0)
+                };
                 let total: f64 = (0..n).map(weight).sum();
                 for i in 0..n {
                     let w = self.inner + (spare * (weight(i) / total)) as C;
@@ -222,7 +225,13 @@ impl Strategy {
         }
     }
     pub fn anchor(&self, lower: C) -> f64 {
-        let (a, b) = (self.d_thickness(lower), self.d_thickness(lower + 1));
-        1.0 - (self.d_transition(lower) - a) as f64 / (b - a) as f64
+        // The original forgets to pass this question on where walls are inset.
+        let inset = self.outer_inset > 0 || self.inner_inset != 0;
+        let (a, b, t) = if inset {
+            (self.r_thickness(lower), self.r_thickness(lower + 1), self.w_transition(lower))
+        } else {
+            (self.d_thickness(lower), self.d_thickness(lower + 1), self.d_transition(lower))
+        };
+        1.0 - (t - a) as f64 / (b - a) as f64
     }
 }

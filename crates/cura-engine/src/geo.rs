@@ -1,21 +1,21 @@
-//! Points and polygons in whole microns, after CuraEngine's `Shape`, `Simplify` and `LinearAlg2D`.
+//! Points and polygons in whole microns: CuraEngine's `Point2LL`, `LinearAlg2D`, `Shape`,
+//! `Simplify` and its grids.
 //!
-//! Clipping is done by `i_overlay`; growing and shrinking builds the same corners as Clipper 6,
-//! which CuraEngine uses, so that outlines come out alike.
+//! Where the original divides whole numbers, rounds to even or drops to single precision, so
+//! does this: those last microns end up in the G-code.
 
-use i_overlay::core::fill_rule::FillRule;
-use i_overlay::core::overlay::{Overlay, ShapeType};
-use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::i_float::int::point::IntPoint;
-use i_overlay::string::clip::ClipRule;
-use i_overlay::string::overlay::StringOverlay;
-use std::cell::RefCell;
+use crate::clipper::{self, Corner, End, Fill, Kind, Offset, Op, Tree};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 /// A length, or a product of lengths, in microns.
 pub type C = i64;
-pub type Pt = IntPoint<i32>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug, PartialOrd, Ord)]
+pub struct Pt {
+    pub x: i32,
+    pub y: i32,
+}
 pub type Poly = Vec<Pt>;
 
 #[inline(always)]
@@ -23,8 +23,14 @@ pub fn pt(x: C, y: C) -> Pt {
     Pt { x: x as i32, y: y as i32 }
 }
 
+/// `llrint`: to the nearest whole number, halves to the even one.
+#[inline(always)]
+pub fn near(v: f64) -> C {
+    v.round_ties_even() as C
+}
+
 /// A difference of two points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct V {
     pub x: C,
     pub y: C,
@@ -43,13 +49,24 @@ impl V {
     pub fn len2(self) -> C {
         self.dot(self)
     }
+    /// `vSize`
     #[inline(always)]
     pub fn len(self) -> C {
-        (self.len2() as f64).sqrt() as C
+        near((self.len2() as f64).sqrt())
     }
     #[inline(always)]
     pub fn mul(self, n: C, d: C) -> V {
         V { x: self.x * n / d, y: self.y * n / d }
+    }
+    /// Times a fraction, as `Point2LL` does it with a `double`.
+    #[inline(always)]
+    pub fn times(self, t: f64) -> V {
+        V { x: near(self.x as f64 * t), y: near(self.y as f64 * t) }
+    }
+    /// The same with a `float`
+    #[inline(always)]
+    pub fn times_f32(self, t: f32) -> V {
+        V { x: (self.x as f32 * t).round_ties_even() as C, y: (self.y as f32 * t).round_ties_even() as C }
     }
     /// The same direction with another length.
     #[inline(always)]
@@ -64,6 +81,21 @@ impl V {
     #[inline(always)]
     pub fn left(self) -> V {
         V { x: -self.y, y: self.x }
+    }
+}
+
+impl std::ops::Neg for V {
+    type Output = V;
+    #[inline(always)]
+    fn neg(self) -> V {
+        V { x: -self.x, y: -self.y }
+    }
+}
+impl std::ops::Add for V {
+    type Output = V;
+    #[inline(always)]
+    fn add(self, o: V) -> V {
+        V { x: self.x + o.x, y: self.y + o.y }
     }
 }
 
@@ -83,24 +115,24 @@ pub fn dist2(a: Pt, b: Pt) -> C {
 pub fn dist(a: Pt, b: Pt) -> C {
     sub(a, b).len()
 }
+/// `shorterThen`: no longer than `len`
 #[inline(always)]
 pub fn shorter(v: V, len: C) -> bool {
     v.len2() <= len * len
 }
 
-/// The closest point to `p` on the endless line through `a` and `b`.
+/// `getClosestOnLine`: the closest point to `p` on the endless line through `a` and `b`.
 #[inline]
 pub fn closest_on_line(p: Pt, a: Pt, b: Pt) -> Pt {
     let (d, v) = (sub(b, a), sub(p, a));
-    let l = d.len2();
+    let l = d.len();
     if l == 0 {
         return a;
     }
-    // A product of three lengths does not fit 64 bits for long lines.
-    let t = v.dot(d) as f64 / l as f64;
-    pt(a.x as C + (d.x as f64 * t).round() as C, a.y as C + (d.y as f64 * t).round() as C)
+    add(a, d.mul(v.dot(d) / l, l))
 }
 
+/// `getClosestOnLineSegment`
 #[inline]
 pub fn closest_on_segment(p: Pt, a: Pt, b: Pt) -> Pt {
     let (d, v) = (sub(b, a), sub(p, a));
@@ -110,37 +142,112 @@ pub fn closest_on_segment(p: Pt, a: Pt, b: Pt) -> Pt {
     } else if t >= l {
         b
     } else {
-        closest_on_line(p, a, b)
+        add(a, d.mul(t, l))
     }
 }
 
-/// The square of the distance from `p` to the endless line through `a` and `b`.
+/// `getDistFromLine`: from `p` to the endless line through `a` and `b`.
+#[inline]
+pub fn dist_line(p: Pt, a: Pt, b: Pt) -> C {
+    let ab = sub(b, a);
+    let l = ab.len();
+    if l == 0 {
+        return sub(p, a).len();
+    }
+    ab.cross(sub(p, a)).abs() / l
+}
 #[inline]
 pub fn dist2_line(p: Pt, a: Pt, b: Pt) -> C {
-    let (ab, ap) = (sub(b, a), sub(p, a));
-    let l = ab.len2();
-    if l == 0 {
-        return ap.len2();
-    }
-    let c = ab.cross(ap) as f64;
-    (c * c / l as f64) as C
+    let d = dist_line(p, a, b);
+    d * d
 }
 
+/// `getDist2FromLineSegment`, and whether `p` lies past `a` (-1) or `b` (1).
+#[inline]
+pub fn dist2_segment_side(p: Pt, a: Pt, b: Pt) -> (C, i32) {
+    let (ac, ab) = (sub(b, a), sub(p, a));
+    let l = ac.len();
+    if l == 0 {
+        return (ab.len2(), 0);
+    }
+    let x = ab.dot(ac) / l;
+    if x < 0 {
+        return (ab.len2(), -1);
+    }
+    if x > l {
+        return (dist2(p, b), 1);
+    }
+    let ax = ac.mul(x, l);
+    (V { x: ab.x - ax.x, y: ab.y - ax.y }.len2(), 0)
+}
 #[inline]
 pub fn dist2_segment(p: Pt, a: Pt, b: Pt) -> C {
-    dist2(p, closest_on_segment(p, a, b))
+    dist2_segment_side(p, a, b).0
 }
 
-/// Where two endless lines meet.
-pub fn line_line(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
-    let (ab, cd, ac) = (sub(b, a), sub(d, c), sub(c, a));
-    let det = ab.cross(cd);
-    if det == 0 {
+/// How far along each of two endless lines they meet, in single precision like the original.
+#[inline]
+pub fn line_line_at(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<(f32, f32)> {
+    let f = |p: i32, q: i32| (p as C - q as C) as f32;
+    let (x12, x13, x34) = (f(a.x, b.x), f(a.x, c.x), f(c.x, d.x));
+    let (y12, y13, y34) = (f(a.y, b.y), f(a.y, c.y), f(c.y, d.y));
+    let (t, u) = (x13 * y34 - y13 * x34, x13 * y12 - y13 * x12);
+    let div = x12 * y34 - y12 * x34;
+    (div != 0.0).then(|| (t / div, u / div))
+}
+
+/// `line_line` for places that may be far away
+pub fn line_line_v(a: V, b: V, c: V, d: V) -> Option<Pt> {
+    let f = |p: C, q: C| (p - q) as f32;
+    let (x12, x13, x34) = (f(a.x, b.x), f(a.x, c.x), f(c.x, d.x));
+    let (y12, y13, y34) = (f(a.y, b.y), f(a.y, c.y), f(c.y, d.y));
+    let div = x12 * y34 - y12 * x34;
+    if div == 0.0 {
         return None;
     }
-    let t = ac.cross(cd) as f64 / det as f64;
-    let (x, y) = (a.x as f64 + ab.x as f64 * t, a.y as f64 + ab.y as f64 * t);
-    (x.abs() < 1e9 && y.abs() < 1e9).then(|| pt(x as C, y as C))
+    let t = (x13 * y34 - y13 * x34) / div;
+    let near = |x: C| (x as f32 * t).round_ties_even() as C;
+    let (x, y) = (a.x + near(b.x - a.x), a.y + near(b.y - a.y));
+    (x.abs() <= i32::MAX as C && y.abs() <= i32::MAX as C).then(|| pt(x, y))
+}
+
+/// `lineLineIntersection`: where two endless lines meet.
+pub fn line_line(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
+    let (t, _) = line_line_at(a, b, c, d)?;
+    let v = sub(b, a);
+    let near = |x: C| (x as f32 * t).round_ties_even() as C;
+    let (x, y) = (a.x as C + near(v.x), a.y as C + near(v.y));
+    (x.abs() <= i32::MAX as C && y.abs() <= i32::MAX as C).then(|| pt(x, y))
+}
+
+/// Whether two pieces of line cross, and how far along each.
+pub fn segments_cross(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<(f32, f32)> {
+    line_line_at(a, b, c, d).filter(|&(t, u)| t >= 0.0 && u >= 0.0 && t <= 1.0 && u <= 1.0)
+}
+
+/// `pointIsLeftOfLine`: above zero if so.
+#[inline(always)]
+pub fn left_of(p: Pt, a: Pt, b: Pt) -> C {
+    sub(b, a).cross(sub(p, a))
+}
+
+/// `getAngleLeft`: the angle from `a` over `b` to `c` on the left side, 0 to 2 pi.
+pub fn angle_left(a: Pt, b: Pt, c: Pt) -> f64 {
+    let (ba, bc) = (sub(a, b), sub(c, b));
+    let (dot, det) = (ba.dot(bc), ba.cross(bc));
+    if det == 0 {
+        return if (ba.x != 0 && (ba.x > 0) == (bc.x > 0)) || (ba.x == 0 && (ba.y > 0) == (bc.y > 0)) {
+            0.0
+        } else {
+            std::f64::consts::PI
+        };
+    }
+    let angle = -(det as f64).atan2(dot as f64);
+    if angle >= 0.0 {
+        angle
+    } else {
+        std::f64::consts::PI * 2.0 + angle
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -203,14 +310,10 @@ impl Box2 {
     }
 }
 
-/// Twice the area is exact; outlines are positive and holes negative.
+/// Outlines are positive and holes negative.
+#[inline]
 pub fn area(p: &[Pt]) -> f64 {
-    let Some(&o) = p.first() else { return 0.0 };
-    let mut a = 0i64;
-    for w in p.windows(2) {
-        a += sub(w[0], o).cross(sub(w[1], o));
-    }
-    a as f64 / 2.0
+    clipper::area(p)
 }
 
 pub fn length(p: &[Pt], closed: bool) -> C {
@@ -232,23 +335,52 @@ pub enum Join {
 
 /// What CuraEngine passes when it says nothing.
 pub const MITER: Join = Join::Miter(1.2);
+/// How far an arc may stray from round, in microns
+pub const ARC: f64 = 10.0;
+
+impl Join {
+    fn parts(self) -> (Corner, f64) {
+        match self {
+            Join::Miter(m) => (Corner::Miter, m),
+            Join::Square => (Corner::Square, 1.2),
+            Join::Round => (Corner::Round, 1.2),
+        }
+    }
+}
 
 /// Polygons with holes: outlines run counterclockwise, holes clockwise.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shape(pub Vec<Poly>);
 
-thread_local! {
-    static OVERLAY: RefCell<Overlay<i32>> = RefCell::new(Overlay::new(256));
+/// `LinesSet<OpenPolyline>::offset`: the area within `d` of open lines.
+pub fn offset_lines(lines: &[Poly], d: C, join: Join) -> Shape {
+    if lines.is_empty() || d == 0 {
+        return Shape::new();
+    }
+    let (corner, miter) = join.parts();
+    let mut o = Offset::new(miter, ARC);
+    o.add_paths(lines, corner, if corner == Corner::Miter { End::OpenSquare } else { End::OpenRound });
+    Shape(o.execute(d as f64))
 }
-
-fn with_overlay<T>(f: impl FnOnce(&mut Overlay<i32>) -> T) -> T {
-    OVERLAY.with(|o| {
-        let mut o = o.borrow_mut();
-        o.clear();
-        // Sorting inside one clip is never worth a thread: the layers already use them all.
-        o.solver.multithreading = None;
-        f(&mut o)
-    })
+/// `LinesSet<ClosedPolyline>::offset`: the area within `d` of closed lines.
+pub fn offset_rings(lines: &[Poly], d: C, join: Join) -> Shape {
+    if d == 0 || lines.is_empty() {
+        return Shape(lines.to_vec());
+    }
+    let (corner, miter) = join.parts();
+    let mut o = Offset::new(miter, ARC);
+    o.add_paths(lines, corner, End::Line);
+    Shape(o.execute(d as f64))
+}
+/// `Polygon::offset`: a single outline, not cleaned up first.
+pub fn offset_poly(p: &[Pt], d: C, join: Join) -> Shape {
+    if d == 0 {
+        return Shape(vec![p.to_vec()]);
+    }
+    let (corner, miter) = join.parts();
+    let mut o = Offset::new(miter, ARC);
+    o.add_path(p, corner, End::Polygon);
+    Shape(o.execute(d as f64))
 }
 
 impl Shape {
@@ -268,7 +400,7 @@ impl Shape {
         Box2::of(self.0.iter().flatten())
     }
     pub fn area(&self) -> f64 {
-        self.0.iter().map(|p| area(p)).sum()
+        self.0.iter().fold(0.0, |a, p| a + area(p))
     }
     pub fn length(&self) -> C {
         self.0.iter().map(|p| length(p, true)).sum()
@@ -277,57 +409,136 @@ impl Shape {
         self.0.iter().map(Vec::len).sum()
     }
 
-    fn run(&self, o: &Shape, rule: OverlayRule, fill: FillRule) -> Vec<Vec<Poly>> {
-        with_overlay(|v| {
-            v.add_source(&self.0, ShapeType::Subject);
-            v.add_source(&o.0, ShapeType::Clip);
-            v.overlay(rule, fill)
+    fn run(&self, o: &Shape, kind: Kind, op: Op, fill: Fill) -> Shape {
+        Shape(clipper::with(|c| {
+            c.add_paths(&self.0, Kind::Subject, true);
+            c.add_paths(&o.0, kind, true);
+            c.execute(op, fill, fill)
+        }))
+    }
+    pub fn tree(&self, fill: Fill) -> Tree {
+        clipper::with(|c| {
+            c.add_paths(&self.0, Kind::Subject, true);
+            c.execute_tree(Op::Union, fill, fill)
         })
     }
-    fn op(&self, o: &Shape, rule: OverlayRule) -> Shape {
-        Shape(self.run(o, rule, FillRule::NonZero).into_iter().flatten().collect())
-    }
 
+    /// `unionPolygons`
     pub fn union(&self, o: &Shape) -> Shape {
-        if o.is_empty() && self.0.len() < 2 {
-            return self.clone();
+        self.union_with(o, Fill::NonZero)
+    }
+    pub fn union_with(&self, o: &Shape, fill: Fill) -> Shape {
+        if self.is_empty() && o.is_empty() {
+            return Shape::new();
         }
-        self.op(o, OverlayRule::Union)
+        self.run(o, Kind::Subject, Op::Union, fill)
     }
     /// Joins what overlaps among its own polygons.
     pub fn merged(&self) -> Shape {
+        self.union(&Shape::new())
+    }
+    pub fn difference(&self, o: &Shape) -> Shape {
+        if self.is_empty() || o.is_empty() {
+            return self.clone();
+        }
+        self.run(o, Kind::Clip, Op::Difference, Fill::EvenOdd)
+    }
+    pub fn intersection(&self, o: &Shape) -> Shape {
+        if self.is_empty() || o.is_empty() {
+            return Shape::new();
+        }
+        self.run(o, Kind::Clip, Op::Intersection, Fill::EvenOdd)
+    }
+    pub fn xor(&self, o: &Shape) -> Shape {
+        if self.is_empty() || o.is_empty() {
+            return if self.is_empty() { o.clone() } else { self.clone() };
+        }
+        self.run(o, Kind::Clip, Op::Xor, Fill::EvenOdd)
+    }
+    /// `execute`
+    pub fn execute(&self) -> Shape {
+        self.run(&Shape::new(), Kind::Clip, Op::Xor, Fill::EvenOdd)
+    }
+    /// `splitIntoParts`: outlines with their own holes. Every other nested outline is a hole
+    /// unless `all` is set.
+    pub fn parts(&self, all: bool) -> Vec<Shape> {
+        let mut t = self.tree(if all { Fill::NonZero } else { Fill::EvenOdd });
+        fn go(t: &mut Tree, i: usize, out: &mut Vec<Shape>) {
+            for c in std::mem::take(&mut t.nodes[i].children) {
+                let mut part = Shape(vec![std::mem::take(&mut t.nodes[c as usize].contour)]);
+                for h in std::mem::take(&mut t.nodes[c as usize].children) {
+                    part.0.push(std::mem::take(&mut t.nodes[h as usize].contour));
+                    go(t, h as usize, out);
+                }
+                out.push(part);
+            }
+        }
+        let mut out = vec![];
+        go(&mut t, 0, &mut out);
+        out
+    }
+    /// `splitIntoPartsView`: the same outlines in another order, and which of them make up each part
+    pub fn parts_view(&self) -> (Shape, Vec<Vec<u32>>) {
+        let mut t = self.tree(Fill::EvenOdd);
+        fn go(t: &mut Tree, i: usize, s: &mut Shape, parts: &mut Vec<Vec<u32>>) {
+            for c in std::mem::take(&mut t.nodes[i].children) {
+                let at = parts.len();
+                parts.push(vec![s.0.len() as u32]);
+                s.0.push(std::mem::take(&mut t.nodes[c as usize].contour));
+                for h in std::mem::take(&mut t.nodes[c as usize].children) {
+                    parts[at].push(s.0.len() as u32);
+                    s.0.push(std::mem::take(&mut t.nodes[h as usize].contour));
+                    go(t, h as usize, s, parts);
+                }
+            }
+        }
+        let (mut s, mut parts) = (Shape::new(), vec![]);
+        go(&mut t, 0, &mut s, &mut parts);
+        (s, parts)
+    }
+    /// `sortByNesting`: outlines, their holes, islands in those and so on.
+    pub fn by_nesting(&self) -> Vec<Shape> {
+        let mut t = self.tree(Fill::EvenOdd);
+        fn go(t: &mut Tree, i: usize, depth: usize, out: &mut Vec<Shape>) {
+            for c in std::mem::take(&mut t.nodes[i].children) {
+                if depth >= out.len() {
+                    out.resize_with(depth + 1, Shape::new);
+                }
+                out[depth].0.push(std::mem::take(&mut t.nodes[c as usize].contour));
+                go(t, c as usize, depth + 1, out);
+            }
+        }
+        let mut out = vec![];
+        go(&mut t, 0, 0, &mut out);
+        out
+    }
+    /// `getOutsidePolygons`
+    pub fn outside(&self) -> Shape {
         if self.0.len() < 2 {
             return self.clone();
         }
-        self.op(&Shape::new(), OverlayRule::Subject)
+        let mut t = self.tree(Fill::EvenOdd);
+        let top = std::mem::take(&mut t.nodes[0].children);
+        Shape(top.into_iter().map(|i| std::mem::take(&mut t.nodes[i as usize].contour)).collect())
     }
-    pub fn difference(&self, o: &Shape) -> Shape {
-        if self.is_empty() || o.is_empty() || !self.bounds().hit(&o.bounds()) {
-            return self.clone();
-        }
-        self.op(o, OverlayRule::Difference)
+    /// `removeEmptyHoles` keeps holes with something in them; the other way round it keeps
+    /// outlines and the holes that hold nothing.
+    pub fn even_odd(&self) -> Shape {
+        self.run(&Shape::new(), Kind::Clip, Op::Union, Fill::EvenOdd)
     }
-    pub fn intersection(&self, o: &Shape) -> Shape {
-        if self.is_empty() || o.is_empty() || !self.bounds().hit(&o.bounds()) {
+    pub fn process_fill(&self, fill: Fill) -> Shape {
+        self.run(&Shape::new(), Kind::Clip, Op::Union, fill)
+    }
+    /// `Shape::simplify`: splits outlines that touch themselves.
+    pub fn strictly_simple(&self) -> Shape {
+        if self.is_empty() {
             return Shape::new();
         }
-        self.op(o, OverlayRule::Intersect)
-    }
-    /// Outlines with their own holes. Every other nested outline is a hole unless `all` is set.
-    pub fn parts(&self, all: bool) -> Vec<Shape> {
-        if self.is_empty() {
-            return vec![];
-        }
-        if self.0.len() == 1 && all {
-            // One simple outline is by far the most common case.
-            let fill = FillRule::NonZero;
-            return self.run(&Shape::new(), OverlayRule::Subject, fill).into_iter().map(Shape).collect();
-        }
-        let fill = if all { FillRule::NonZero } else { FillRule::EvenOdd };
-        self.run(&Shape::new(), OverlayRule::Subject, fill).into_iter().map(Shape).collect()
-    }
-    pub fn even_odd(&self) -> Shape {
-        Shape(self.parts(false).into_iter().flat_map(|s| s.0).collect())
+        Shape(clipper::with(|c| {
+            c.strict = true;
+            c.add_paths(&self.0, Kind::Subject, true);
+            c.execute(Op::Union, Fill::EvenOdd, Fill::EvenOdd)
+        }))
     }
 
     pub fn offset(&self, d: C) -> Shape {
@@ -335,32 +546,13 @@ impl Shape {
     }
 
     pub fn offset_with(&self, d: C, join: Join) -> Shape {
-        if d == 0 {
-            return self.merged();
+        if d == 0 || self.is_empty() {
+            return self.clone();
         }
-        if self.is_empty() {
-            return Shape::new();
-        }
-        let mut raw = Vec::with_capacity(self.0.len());
-        for p in &self.0 {
-            // A hole or island that the offset closes up entirely leaves nothing to clip.
-            let a = area(p);
-            if (a > 0.0) == (d < 0) {
-                let b = Box2::of(p);
-                let w = (b.max.x as C - b.min.x as C).min(b.max.y as C - b.min.y as C);
-                if w <= 2 * d.abs() {
-                    continue;
-                }
-            }
-            offset_contour(p, d as f64, join, &mut raw);
-        }
-        if raw.is_empty() {
-            return Shape::new();
-        }
-        with_overlay(|v| {
-            v.add_source(&raw, ShapeType::Subject);
-            Shape(v.overlay(OverlayRule::Subject, FillRule::Positive).into_iter().flatten().collect())
-        })
+        let (corner, miter) = join.parts();
+        let mut o = Offset::new(miter, ARC);
+        o.add_paths(&self.merged().0, corner, End::Polygon);
+        Shape(o.execute(d as f64))
     }
 
     /// Shrinks and grows back, which drops everything narrower than `2 * d`.
@@ -368,51 +560,125 @@ impl Shape {
         self.offset(-d).offset(d)
     }
 
+    /// `removeSmallAreas`. What goes is replaced by the last one, so the order changes.
     pub fn remove_small(&mut self, min_mm2: f64, remove_holes: bool) {
-        let min = min_mm2 * 1e6;
+        let mm2 = |p: &Poly| area(p) / 1e6;
+        let v = &mut self.0;
+        let mut end = v.len();
+        let mut i = 0;
         if remove_holes {
-            self.0.retain(|p| area(p).abs() >= min);
-            return;
-        }
-        // Holes go only along with the outline around them.
-        let mut dropped = vec![];
-        self.0.retain(|p| {
-            let a = area(p);
-            if a >= 0.0 && a < min {
-                dropped.push(p.clone());
-                return false;
+            while i < end {
+                if mm2(&v[i]).abs() < min_mm2 {
+                    end -= 1;
+                    v.swap(i, end);
+                } else {
+                    i += 1;
+                }
             }
-            true
-        });
-        if !dropped.is_empty() {
-            self.0.retain(|p| area(p) >= 0.0 || !dropped.iter().any(|d| inside_poly(d, p[0]) > 0));
+        } else {
+            let mut holes = vec![];
+            while i < end {
+                let a = mm2(&v[i]);
+                if a.abs() < min_mm2 {
+                    if a >= 0.0 {
+                        end -= 1;
+                        if i < end {
+                            v.swap(i, end);
+                            continue;
+                        }
+                        break;
+                    }
+                    holes.push(i);
+                }
+                i += 1;
+            }
+            // Small holes go only along with the outline around them.
+            let gone = end;
+            for h in holes.into_iter().rev() {
+                if (gone..v.len()).any(|o| clipper::point_in(v[h][0], &v[o]) == 1) {
+                    end -= 1;
+                    v[h] = std::mem::take(&mut v[end]);
+                }
+            }
         }
+        v.truncate(end);
     }
 
+    /// `inside`: not on the border.
     pub fn inside(&self, p: Pt) -> bool {
+        self.inside_or(p, false)
+    }
+    pub fn inside_or(&self, p: Pt, border: bool) -> bool {
         let mut n = 0;
         for poly in &self.0 {
-            match inside_poly(poly, p) {
-                0 => return true,
-                1 => n += 1,
-                _ => {}
+            match clipper::point_in(p, poly) {
+                -1 => return border,
+                k => n += k,
             }
         }
         n % 2 == 1
     }
 
-    /// The parts of open lines that lie inside.
+    /// `intersection` with open lines: the pieces inside, joined where they still meet.
     pub fn clip_lines(&self, lines: &[Poly]) -> Vec<Poly> {
-        self.cut_lines(lines, false)
-    }
-    pub fn cut_lines(&self, lines: &[Poly], outside: bool) -> Vec<Poly> {
         if self.is_empty() || lines.is_empty() {
-            return if outside { lines.to_vec() } else { vec![] };
+            return vec![];
         }
-        let mut o = StringOverlay::<i32>::new(self.points() + lines.len() * 4);
-        o.add_shape_source(&self.0);
-        o.add_string_source(lines);
-        o.clip_string_lines(FillRule::NonZero, ClipRule { invert: outside, boundary_included: false })
+        let cut = self.cut(lines, true);
+        let (mut open, closed) = stitch_lines(&cut, 10, 10);
+        for mut c in closed {
+            if c.len() > 2 {
+                c.push(c[0]);
+            }
+            open.push(c);
+        }
+        open
+    }
+    /// The same without joining pieces again, or splitting lines at their corners first.
+    pub fn cut_lines(&self, lines: &[Poly], split: bool) -> Vec<Poly> {
+        if self.is_empty() || lines.is_empty() {
+            return vec![];
+        }
+        self.cut(lines, split)
+    }
+    fn cut(&self, lines: &[Poly], split: bool) -> Vec<Poly> {
+        clipper::with(|c| {
+            for l in lines {
+                if split {
+                    l.windows(2).for_each(|w| _ = c.add_path(w, Kind::Subject, false));
+                } else {
+                    c.add_path(l, Kind::Subject, false);
+                }
+            }
+            c.add_paths(&self.0, Kind::Clip, true);
+            c.execute_tree(Op::Intersection, Fill::EvenOdd, Fill::EvenOdd).open_paths()
+        })
+    }
+
+    /// `Shape::intersection` with lines, whose pieces are joined again
+    pub fn keep_lines(&self, lines: &[Poly]) -> Vec<Poly> {
+        let (mut open, closed) = stitch_lines(&self.cut_lines(lines, true), 10, 10);
+        open.extend(closed.into_iter().filter(|l| !l.is_empty()).map(|mut l| {
+            if l.len() > 2 {
+                l.push(l[0]);
+            }
+            l
+        }));
+        open
+    }
+
+    /// `OpenLinesSet::difference`: what is left of lines outside
+    pub fn cut_away(&self, lines: Vec<Poly>) -> Vec<Poly> {
+        if self.is_empty() || lines.is_empty() {
+            return lines;
+        }
+        clipper::with(|c| {
+            for l in &lines {
+                c.add_path(l, Kind::Subject, false);
+            }
+            c.add_paths(&self.0, Kind::Clip, true);
+            c.execute_tree(Op::Difference, Fill::EvenOdd, Fill::EvenOdd).open_paths()
+        })
     }
 
     pub fn simplify(&self, s: &Simplify) -> Shape {
@@ -423,165 +689,235 @@ impl Shape {
         self.0.iter_mut().flatten().for_each(|p| *p = add(*p, v));
     }
 
-    /// Drops points where the outline turns straight back.
-    pub fn remove_degenerate(&mut self) {
-        self.0.retain_mut(|p| loop {
-            let n = p.len();
-            if n < 3 {
-                return false;
-            }
-            let mut keep = Vec::with_capacity(n);
-            for i in 0..n {
-                let last = *keep.last().unwrap_or(&p[n - 1]);
-                let (a, b) = (sub(p[i], last), sub(p[(i + 1) % n], p[i]));
-                let back = a.len2() == 0
-                    || (a.cross(b) == 0 && a.dot(b) < 0)
-                    || (a.dot(b) < 0 && (a.dot(b) as f64).powi(2) >= a.len2() as f64 * b.len2() as f64 * 0.99999999);
-                if !back {
-                    keep.push(p[i]);
-                }
-            }
-            let done = keep.len() == n;
-            *p = keep;
-            if done {
-                return true;
-            }
-        });
+    /// The last one takes its place.
+    pub fn remove_at(&mut self, i: usize) {
+        self.0.swap_remove(i);
     }
 
-    /// Drops corners that turn by less than `angle` radians.
-    pub fn remove_colinear(&mut self, angle: f64) {
-        let max = angle.sin();
-        self.0.retain_mut(|p| {
-            loop {
-                let n = p.len();
-                if n < 3 {
-                    return false;
+    /// `removeDegenerateVerts`: drops points where the outline turns straight back.
+    pub fn remove_degenerate(&mut self) {
+        let back = |a: Pt, b: Pt, c: Pt| {
+            let (l, n) = (sub(b, a), sub(c, b));
+            l.dot(n) == -(l.len() * n.len())
+        };
+        let mut i = 0;
+        while i < self.0.len() {
+            let p = &self.0[i];
+            let n = p.len();
+            let mut r: Poly = Vec::with_capacity(n);
+            let mut changed = false;
+            for k in 0..n {
+                let last = *r.last().unwrap_or(&p[n - 1]);
+                if k + 1 >= n && r.is_empty() {
+                    break;
                 }
-                let mut keep: Poly = Vec::with_capacity(n);
-                let mut skipped = false;
-                for i in 0..n {
-                    let last = *keep.last().unwrap_or(&p[n - 1]);
-                    let (a, b) = (sub(p[i], last), sub(p[(i + 1) % n], p[i]));
-                    let l = (a.len2() as f64 * b.len2() as f64).sqrt();
-                    // Never two in a row, or a gentle curve would vanish.
-                    if !skipped && a.dot(b) > 0 && (a.cross(b) as f64).abs() < max * l {
-                        skipped = true;
-                    } else {
-                        keep.push(p[i]);
-                        skipped = false;
+                let next = if k + 1 >= n { r[0] } else { p[k + 1] };
+                if back(last, p[k], next) {
+                    changed = true;
+                    while r.len() > 1 && back(r[r.len() - 2], r[r.len() - 1], next) {
+                        r.pop();
                     }
-                }
-                let done = keep.len() == n;
-                *p = keep;
-                if done {
-                    return true;
+                } else {
+                    r.push(p[k]);
                 }
             }
-        });
+            if changed {
+                if r.len() <= 2 {
+                    self.remove_at(i);
+                    continue;
+                }
+                self.0[i] = r;
+            }
+            i += 1;
+        }
+    }
+
+    /// `removeColinearEdges`: drops corners that turn by less than `angle` radians.
+    pub fn remove_colinear(&mut self, angle: f64) {
+        let mut i = 0;
+        while i < self.0.len() {
+            remove_colinear(&mut self.0[i], angle);
+            if self.0[i].len() < 3 {
+                self.remove_at(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+fn remove_colinear(p: &mut Poly, max: f64) {
+    use std::f64::consts::PI;
+    loop {
+        let mut removed = 0;
+        let mut look = vec![true; p.len()];
+        let mut go = true;
+        while go {
+            go = false;
+            let n = p.len();
+            if n <= 3 {
+                return;
+            }
+            let mut skip = vec![false; n];
+            let mut new: Poly = Vec::with_capacity(n);
+            let mut i = 0;
+            while i < n {
+                if !look[i] {
+                    new.push(p[i]);
+                    i += 1;
+                    continue;
+                }
+                if i == n - 1 && skip[0] {
+                    skip[new.len()] = true;
+                    go = true;
+                    new.push(p[i]);
+                    break;
+                }
+                let next = p[(i + 1) % n];
+                let mut a = angle_left(p[(i + n - 1) % n], p[i], next);
+                if a >= PI {
+                    a -= PI;
+                }
+                if a > max && a < PI - max {
+                    new.push(p[i]);
+                } else if i != n - 1 {
+                    skip[new.len()] = true;
+                    go = true;
+                    new.push(next);
+                    i += 1;
+                }
+                i += 1;
+            }
+            *p = new;
+            removed += n - p.len();
+            look = skip;
+        }
+        if removed == 0 {
+            return;
+        }
+    }
+}
+
+/// `OpenPolylineStitcher`: joins lines whose ends are at most `max` apart, and returns those
+/// that stay open and those that close.
+pub fn stitch_lines(lines: &[Poly], max: C, snap: C) -> (Vec<Poly>, Vec<Poly>) {
+    let ends = |l: &Poly| (l[0], l[l.len() - 1]);
+    let (mut open, mut closed) = (vec![], vec![]);
+    stitch(
+        lines,
+        max,
+        snap,
+        ends,
+        |p| *p,
+        |_| (false, true),
+        |i, l, c| {
+            _ = i;
+            if c {
+                closed.push(l)
+            } else {
+                open.push(l)
+            }
+        },
+    );
+    (open, closed)
+}
+
+/// `PolylineStitcher`. `about` tells whether a line is odd and whether it may be turned round.
+pub fn stitch<L: AsRef<[J]>, J: Copy>(
+    lines: &[L],
+    max: C,
+    snap: C,
+    ends: impl Fn(&L) -> (Pt, Pt),
+    at: impl Fn(&J) -> Pt,
+    about: impl Fn(usize) -> (bool, bool),
+    mut out: impl FnMut(usize, Vec<J>, bool),
+) {
+    if lines.is_empty() {
+        return;
+    }
+    let mut grid: Grid<(u32, bool)> = Grid::new(max);
+    for (i, l) in lines.iter().enumerate() {
+        let (a, b) = ends(l);
+        grid.insert(a, (i as u32, true));
+        grid.insert(b, (i as u32, l.as_ref().len() == 1));
+    }
+    let mut used = vec![false; lines.len()];
+    for i in 0..lines.len() {
+        if std::mem::replace(&mut used[i], true) {
+            continue;
+        }
+        let odd = about(i).0;
+        let mut should_close = odd;
+        let mut chain = lines[i].as_ref().to_vec();
+        let mut close = false;
+        for reverse in [false, true] {
+            if reverse {
+                chain.reverse();
+            }
+            let mut len: C = chain.windows(2).map(|w| dist(at(&w[0]), at(&w[1]))).sum();
+            loop {
+                let (from, start) = (at(&chain[chain.len() - 1]), at(&chain[0]));
+                let mut best: Option<(C, u32, bool, Pt)> = None;
+                grid.near(from, max, |p, (k, first)| {
+                    let mut d = dist(p, from);
+                    if d > max {
+                        return true;
+                    }
+                    let mut closing = false;
+                    if dist2(p, start) < snap * snap {
+                        if len + d < 3 * max || chain.len() <= 2 {
+                            return true;
+                        }
+                        closing = true;
+                        d += if should_close { -10 } else { 10 };
+                    } else if used[k as usize] {
+                        return true;
+                    }
+                    let (o, may) = about(k as usize);
+                    // The first line of a chain decides what may join it.
+                    if (!may && first == reverse) || o != odd {
+                        return true;
+                    }
+                    if best.is_none_or(|b| d < b.0) {
+                        best = Some((d, k, first, p));
+                        close = closing;
+                    }
+                    d >= snap
+                });
+                let Some((_, k, first, p)) = best.filter(|_| !close) else {
+                    break;
+                };
+                let old = chain.len();
+                let l = lines[k as usize].as_ref();
+                let skip = (dist(from, p) < snap) as usize;
+                if first {
+                    chain.extend_from_slice(&l[skip..]);
+                } else {
+                    chain.extend(l.iter().rev().skip(skip));
+                }
+                for i in old..chain.len() {
+                    len += dist(at(&chain[i - 1]), at(&chain[i]));
+                }
+                should_close &= !about(k as usize).0;
+                used[k as usize] = true;
+            }
+            if close {
+                if reverse {
+                    chain.reverse();
+                }
+                break;
+            }
+        }
+        if !close && !about(i).1 {
+            chain.reverse();
+        }
+        out(i, chain, close);
     }
 }
 
 /// 1 inside, 0 on the border, -1 outside.
 pub fn inside_poly(poly: &[Pt], p: Pt) -> i32 {
-    let mut odd = false;
-    let Some(mut a) = poly.last().copied() else {
-        return -1;
-    };
-    for &b in poly {
-        if (a.y > p.y) != (b.y > p.y) {
-            let c = sub(b, a).cross(sub(p, a));
-            if c == 0 {
-                return 0;
-            }
-            if (c > 0) == (b.y > a.y) {
-                odd = !odd;
-            }
-        } else if a.y == p.y && b.y == p.y && a.x.min(b.x) <= p.x && p.x <= a.x.max(b.x) || p == b {
-            return 0;
-        }
-        a = b;
-    }
-    if odd {
-        1
-    } else {
-        -1
-    }
-}
-
-/// `ClipperOffset::DoOffset` for a closed polygon.
-fn offset_contour(src: &[Pt], d: f64, join: Join, out: &mut Vec<Poly>) {
-    let n = src.len();
-    if n < 3 {
-        return;
-    }
-    let normal = |a: Pt, b: Pt| {
-        let (x, y) = ((b.x as f64) - a.x as f64, b.y as f64 - a.y as f64);
-        let l = (x * x + y * y).sqrt();
-        if l == 0.0 {
-            (0.0, 0.0)
-        } else {
-            (y / l, -x / l)
-        }
-    };
-    let limit = match join {
-        Join::Miter(l) if l > 2.0 => 2.0 / (l * l),
-        _ => 0.5,
-    };
-    // An arc may stray 10 microns, as CuraEngine asks for, or a quarter of the distance.
-    let stray = 10f64.min(d.abs() * 0.25);
-    let steps = std::f64::consts::PI / (1.0 - stray / d.abs()).acos() / std::f64::consts::TAU;
-    let mut p = Vec::with_capacity(n * 2);
-    let mut push = |x: f64, y: f64| p.push(Pt { x: x.round() as i32, y: y.round() as i32 });
-    let mut nk = normal(src[n - 1], src[0]);
-    for j in 0..n {
-        let c = (src[j].x as f64, src[j].y as f64);
-        let nj = normal(src[j], src[(j + 1) % n]);
-        if nj == (0.0, 0.0) {
-            continue;
-        }
-        let mut sin = nk.0 * nj.1 - nj.0 * nk.1;
-        let cos = nk.0 * nj.0 + nk.1 * nj.1;
-        if (sin * d).abs() < 1.0 && cos > 0.0 {
-            push(c.0 + nk.0 * d, c.1 + nk.1 * d);
-            nk = nj;
-            continue;
-        }
-        sin = sin.clamp(-1.0, 1.0);
-        if sin * d < 0.0 {
-            push(c.0 + nk.0 * d, c.1 + nk.1 * d);
-            push(c.0, c.1);
-            push(c.0 + nj.0 * d, c.1 + nj.1 * d);
-        } else {
-            let r = 1.0 + cos;
-            match join {
-                Join::Miter(_) if r >= limit => {
-                    let q = d / r;
-                    push(c.0 + (nk.0 + nj.0) * q, c.1 + (nk.1 + nj.1) * q);
-                }
-                Join::Round => {
-                    let a = sin.atan2(cos);
-                    let count = ((steps * a.abs()).round() as i32).max(1);
-                    let (s, co) = (a / count as f64).sin_cos();
-                    let (mut x, mut y) = nk;
-                    for _ in 0..count {
-                        push(c.0 + x * d, c.1 + y * d);
-                        (x, y) = (x * co - s * y, x * s + y * co);
-                    }
-                    push(c.0 + nj.0 * d, c.1 + nj.1 * d);
-                }
-                _ => {
-                    let t = (sin.atan2(cos) / 4.0).tan();
-                    push(c.0 + d * (nk.0 - nk.1 * t), c.1 + d * (nk.1 + nk.0 * t));
-                    push(c.0 + d * (nj.0 + nj.1 * t), c.1 + d * (nj.1 - nj.0 * t));
-                }
-            }
-        }
-        nk = nj;
-    }
-    if p.len() > 2 {
-        out.push(p);
-    }
+    clipper::point_in(p, poly)
 }
 
 /// Something with a place that `Simplify` can thin out.
@@ -604,7 +940,7 @@ impl Vertex for Pt {
 }
 
 /// Drops points that hardly change a line, the least important first.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Simplify {
     pub resolution: C,
     pub deviation: C,
@@ -650,41 +986,38 @@ impl Simplify {
             next: (0..n as u32).map(|i| (i + 1) % n as u32).collect(),
             prev: (0..n as u32).map(|i| (i + n as u32 - 1) % n as u32).collect(),
         };
-        let mut left = n;
+        let mut any = false;
         let max = self.deviation * self.deviation;
         let mut heap: BinaryHeap<Reverse<(C, u32)>> = BinaryHeap::with_capacity(n);
         loop {
-            let before = left;
-            for i in 0..n {
-                if l.next[i] != u32::MAX {
-                    let v = self.importance(&p, &l, i, closed);
-                    // Points that must stay need not be looked at again until a neighbour goes.
-                    if v <= max {
-                        heap.push(Reverse((v, i as u32)));
-                    }
-                }
+            // The original counts from the full number of points again each time around.
+            let mut gone = 0;
+            heap.extend((0..n).filter(|&i| l.next[i] != u32::MAX).map(|i| {
+                let v = self.importance(&p, &l, i, closed);
+                Reverse((v, i as u32))
+            }));
+            if heap.peek().is_none_or(|Reverse(t)| t.0 > max) {
+                break;
             }
-            while left > min {
+            while n - gone > min {
                 let Some(Reverse((v, i))) = heap.pop() else {
                     break;
                 };
                 let now = self.importance(&p, &l, i as usize, closed);
                 if now != v {
-                    if now <= max {
-                        heap.push(Reverse((now, i)));
-                    }
+                    heap.push(Reverse((now, i)));
                     continue;
                 }
-                if self.remove(&mut p, &mut l, i as usize, now, closed) {
-                    left -= 1;
+                if now <= max && self.remove(&mut p, &mut l, i as usize, now, closed) {
+                    gone += 1;
                 }
             }
-            heap.clear();
-            if left == before || left <= min {
+            any |= gone > 0;
+            if gone == 0 || n - gone <= min {
                 break;
             }
         }
-        if left < n {
+        if any {
             let mut i = 0;
             p.retain(|_| {
                 i += 1;
@@ -777,36 +1110,110 @@ impl std::hash::Hasher for Fx {
 
 pub type FxMap<K, T> = std::collections::HashMap<K, T, std::hash::BuildHasherDefault<Fx>>;
 
-/// Items by place, to find those nearby.
-pub struct Grid<T> {
-    cell: C,
-    map: FxMap<(i32, i32), smallvec::SmallVec<[(Pt, T); 4]>>,
+/// The cell of a grid. Dividing drops the remainder, so the cells around zero are twice as wide.
+#[inline(always)]
+pub fn cell(p: Pt, size: C) -> (i32, i32) {
+    ((p.x as C / size) as i32, (p.y as C / size) as i32)
 }
 
-impl<T: Copy> Grid<T> {
-    pub fn new(cell: C) -> Grid<T> {
-        Grid { cell: cell.max(1), map: FxMap::default() }
-    }
-    #[inline]
-    fn key(&self, p: Pt) -> (i32, i32) {
-        ((p.x as C).div_euclid(self.cell) as i32, (p.y as C).div_euclid(self.cell) as i32)
+/// `SparseGrid`: items by place, to find those nearby. The last one put in comes out first, as
+/// from GNU's `unordered_multimap`.
+pub struct Cells<T> {
+    size: C,
+    map: FxMap<(i32, i32), smallvec::SmallVec<[T; 4]>>,
+}
+
+impl<T: Copy> Cells<T> {
+    pub fn new(size: C) -> Cells<T> {
+        Cells { size: size.max(1), map: FxMap::default() }
     }
     pub fn insert(&mut self, p: Pt, t: T) {
-        let k = self.key(p);
-        self.map.entry(k).or_default().push((p, t));
+        self.map.entry(cell(p, self.size)).or_default().push(t);
+    }
+    /// `SparseLineGrid::insert`: into every cell the line passes through
+    pub fn insert_line(&mut self, a: Pt, b: Pt, t: T) {
+        let map = &mut self.map;
+        line_cells(a, b, self.size, |c| {
+            map.entry(c).or_default().push(t);
+            true
+        });
     }
     /// Calls `f` with everything in the cells within `r`, until it returns false.
-    pub fn near(&self, p: Pt, r: C, mut f: impl FnMut(Pt, T) -> bool) {
-        let (a, b) = (self.key(pt(p.x as C - r, p.y as C - r)), self.key(pt(p.x as C + r, p.y as C + r)));
-        for x in a.0..=b.0 {
-            for y in a.1..=b.1 {
-                for &(q, t) in self.map.get(&(x, y)).into_iter().flatten() {
-                    if !f(q, t) {
-                        return;
+    #[inline]
+    pub fn near(&self, p: Pt, r: C, mut f: impl FnMut(T) -> bool) -> bool {
+        let a = cell(pt(p.x as C - r, p.y as C - r), self.size);
+        let b = cell(pt(p.x as C + r, p.y as C + r), self.size);
+        for y in a.1..=b.1 {
+            for x in a.0..=b.0 {
+                if let Some(l) = self.map.get(&(x, y)) {
+                    for t in l.iter().rev() {
+                        if !f(*t) {
+                            return false;
+                        }
                     }
                 }
             }
         }
+        true
+    }
+    /// Everything in the cells along a line
+    pub fn along(&self, a: Pt, b: Pt, mut f: impl FnMut(T) -> bool) {
+        line_cells(a, b, self.size, |c| {
+            self.map.get(&c).is_none_or(|l| {
+                for t in l.iter().rev() {
+                    if !f(*t) {
+                        return false;
+                    }
+                }
+                true
+            })
+        });
+    }
+}
+
+/// `processLineCells`: the cells a line passes through, from left to right.
+pub fn line_cells(a: Pt, b: Pt, size: C, mut f: impl FnMut((i32, i32)) -> bool) {
+    let (a, b) = if b.x < a.x { (b, a) } else { (a, b) };
+    let (first, last) = (cell(a, size), cell(b, size));
+    let dy = b.y as C - a.y as C;
+    let sign = |z: C| if z >= 0 { 1 } else { -1 };
+    let dir = sign(dy);
+    let mut from = first.0;
+    let mut y = first.1;
+    while y * dir <= last.1 * dir {
+        let next = (y + if sign(y as C) == dir || y == 0 { dir } else { 0 }) as C * size;
+        let mut to = last.0;
+        if dy != 0 {
+            let area = (b.x as C - a.x as C) * (next - a.y as C);
+            let x = a.x as C + area / dy;
+            to = ((x + (x < 0 && area % dy != 0) as C) / size) as i32;
+            if to < first.0 {
+                to = from;
+            }
+        }
+        for x in from..=to {
+            if !f((x, y)) || (x, y) == last {
+                return;
+            }
+        }
+        from = to;
+        y += dir;
+    }
+}
+
+/// `SparsePointGrid`: `Cells` that hand back where each item is.
+pub struct Grid<T>(Cells<(Pt, T)>);
+
+impl<T: Copy> Grid<T> {
+    pub fn new(size: C) -> Grid<T> {
+        Grid(Cells::new(size))
+    }
+    pub fn insert(&mut self, p: Pt, t: T) {
+        self.0.insert(p, (p, t));
+    }
+    #[inline]
+    pub fn near(&self, p: Pt, r: C, mut f: impl FnMut(Pt, T) -> bool) {
+        self.0.near(p, r, |(q, t)| f(q, t));
     }
 }
 

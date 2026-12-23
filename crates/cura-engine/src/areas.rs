@@ -1,15 +1,17 @@
-//! What goes where on each layer: walls, skin, sparse fill and supports.
-//! CuraEngine's `FffPolygonGenerator`, `WallsComputation`, `SkinInfillAreaComputation` and
-//! `AreaSupport`.
+//! What goes where on each layer: walls, skin and sparse fill.
+//! CuraEngine's `FffPolygonGenerator`, `WallsComputation` and `SkinInfillAreaComputation`.
 
 use crate::arachne::{Junction, Line};
 use crate::cfg::Cfg;
+use crate::clipper::Fill;
 use crate::geo::*;
+use crate::rand::Rand;
 use crate::walls;
 use rayon::prelude::*;
 
 #[derive(Default, Clone)]
 pub struct Skin {
+    pub outline: Shape,
     pub fill: Shape,
     /// The topmost layers, which may have settings of their own
     pub roofing: Shape,
@@ -24,44 +26,43 @@ pub struct Part {
     /// Inside the walls
     pub inner: Shape,
     pub infill: Shape,
-    /// The sparse area cut up by density: the densest first, each next half as dense
-    pub densities: Vec<Shape>,
+    /// What is left of it for this model, if not all of it
+    pub own: Option<Shape>,
+    /// The sparse area cut up by density, the densest first, each next half as dense, and then by how many
+    /// layers it is thick
+    pub densities: Vec<Vec<Shape>>,
     pub infill_walls: Vec<Vec<Line>>,
     pub skins: Vec<Skin>,
     /// The single outline of a vase
     pub spiral: Shape,
+    /// Not covered by the layer above
+    pub topmost: Shape,
+    /// CuraEngine means what does not rest on the layer below, but looks at the layer above again.
+    pub bottommost: Shape,
+}
+
+impl Part {
+    pub fn own_infill(&self) -> &Shape {
+        self.own.as_ref().unwrap_or(&self.infill)
+    }
 }
 
 #[derive(Default, Clone)]
 pub struct Layer {
     pub parts: Vec<Part>,
-    /// Areas with nothing right above or below them
+    /// Lines around nothing, if those are printed
+    pub open: Vec<Poly>,
+    /// Areas with nothing right above or below them, if anything asks for those
     pub top: Shape,
     pub bottom: Shape,
 }
 
 impl Layer {
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty() && self.open.is_empty()
+    }
     pub fn outlines(&self) -> Shape {
         Shape(self.parts.iter().flat_map(|p| p.outline.0.iter().cloned()).collect())
-    }
-}
-
-#[derive(Default, Clone)]
-pub struct SupportLayer {
-    pub infill: Shape,
-    pub roof: Shape,
-    pub bottom: Shape,
-}
-
-impl SupportLayer {
-    pub fn is_empty(&self) -> bool {
-        self.infill.is_empty() && self.roof.is_empty() && self.bottom.is_empty()
-    }
-    pub fn outlines(&self) -> Shape {
-        let mut s = self.infill.clone();
-        s.push_all(&self.roof);
-        s.push_all(&self.bottom);
-        s
     }
 }
 
@@ -118,13 +119,21 @@ pub const REACH: C = 400_000;
 pub struct Heights {
     pub first: C,
     pub step: C,
+    /// Where each layer ends and how thick it is, if that differs
+    pub each: Vec<(C, C)>,
 }
 
 impl Heights {
     pub fn top(&self, layer: usize) -> C {
+        if let Some(l) = self.each.get(layer) {
+            return l.0;
+        }
         self.first + self.step * layer as C
     }
     pub fn thickness(&self, layer: usize) -> C {
+        if let Some(l) = self.each.get(layer) {
+            return l.1;
+        }
         if layer == 0 {
             self.first
         } else {
@@ -133,68 +142,95 @@ impl Heights {
     }
 }
 
-/// Makes the outer walls rough: points at uneven distances, each moved in or out by chance.
-fn fuzz(walls: &mut [Vec<Line>], outline: &Shape, layer: usize, cfg: &Cfg) {
+/// `processFuzzyWalls`. Layers go one after the other, because each goes on with the random numbers of the one below.
+pub fn fuzz(layers: &mut [Layer], cfg: &Cfg, r: &mut Rand) {
     let (thick, apart) = (cfg.magic_fuzzy_skin_thickness, cfg.magic_fuzzy_skin_point_dist);
-    if thick <= 0 || apart < 20 {
+    if cfg.wall_line_count <= 0 {
         return;
     }
-    // The same print every time, but another for each layer and part
-    let mut seed = outline.bounds().min.x as u64 ^ (layer as u64) << 32 ^ 0x9E37_79B9_7F4A_7C15;
-    let mut chance = |n: C| {
-        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let s = (seed ^ (seed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        let s = (s ^ (s >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((s >> 33) % n.max(1) as u64) as C
-    };
     let least = apart * 3 / 4;
-    let core = cfg.magic_fuzzy_skin_outside_only.then(|| {
-        let outside = outline.0.iter().filter(|p| area(p) > 0.0).cloned().collect();
-        Shape(outside).offset(-cfg.wall_line_width_0)
-    });
-    for l in walls.iter_mut().flatten().filter(|l| l.inset == 0 && l.j.len() > 1) {
-        if core.as_ref().is_some_and(|c| l.j.iter().any(|j| c.inside(j.p))) {
-            continue;
-        }
-        let mut out: Vec<Junction> = vec![];
-        let mut to = least / 4 + chance(least / 4);
-        for w in l.j.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let ab = sub(b.p, a.p);
-            let len = ab.len();
-            while to < len {
-                let side = V { x: -ab.y, y: ab.x }.normal(chance(thick * 2) - thick);
-                let w = a.w as C + (b.w - a.w) as C * to / len;
-                out.push(Junction { p: add(add(a.p, ab.normal(to)), side), w: w as i32, inset: a.inset });
-                to += least + chance(apart / 2);
+    let from = (cfg.adhesion_type == "brim" && cfg.belt.is_none()) as usize;
+    for p in layers.iter_mut().skip(from).flat_map(|l| &mut l.parts) {
+        let core = cfg.magic_fuzzy_skin_outside_only.then(|| p.outline.outside().offset(-cfg.line_width));
+        for l in p.walls.iter_mut().flatten().filter(|l| l.inset == 0 && !l.j.is_empty()) {
+            if core.as_ref().is_some_and(|c| l.j.iter().any(|j| c.inside(j.p))) {
+                continue;
             }
-            to -= len;
+            let mut out: Vec<Junction> = Vec::with_capacity(l.j.len());
+            let mut left = least / 4 + r.below(least / 4);
+            let mut a = l.j[0];
+            for &b in &l.j {
+                if a.p == b.p {
+                    out.push(b);
+                    continue;
+                }
+                let ab = sub(b.p, a.p);
+                let len = ab.len();
+                let wide = |p: Pt| ((b.w as C * dist(b.p, p) + a.w as C * dist(a.p, p)) / len.max(1)) as i32;
+                let mut to = left;
+                if to >= len {
+                    let p = sub(b.p, pt(ab.x / 2, ab.y / 2));
+                    let p = pt(p.x, p.y);
+                    out.push(Junction { p, w: wide(p), inset: b.inset });
+                }
+                while to < len {
+                    let side = ab.left().normal(r.below(thick * 2) - thick);
+                    let p = add(a.p, ab.normal(to));
+                    out.push(Junction { p: add(p, side), w: wide(p), inset: b.inset });
+                    to += least + r.below(apart / 2);
+                }
+                left = to - len;
+                a = b;
+            }
+            while out.len() < 3 && l.j.len() > 1 {
+                out.push(l.j[l.j.len() - 2]);
+                if l.j.len() == 2 {
+                    break;
+                }
+            }
+            if out.len() < 3 {
+                out.clone_from(&l.j);
+            }
+            if l.j[0].p == l.j[l.j.len() - 1].p {
+                let first = out[0].p;
+                out.last_mut().unwrap().p = first;
+            }
+            l.j = out;
         }
-        if out.len() < 3 {
-            continue;
-        }
-        if l.closed {
-            out.push(out[0]);
-        }
-        l.j = out;
     }
 }
 
 /// Outlines to parts with walls, for one layer of one model.
-pub fn walls_of(outline: &Shape, i: usize, cfg: &Cfg) -> Layer {
-    let xy = if i == 0 && cfg.belt.is_none() { cfg.xy_offset_layer_0 } else { cfg.xy_offset };
-    let mut o = if xy != 0 { outline.offset(xy) } else { outline.clone() };
-    if cfg.hole_xy_offset != 0 {
-        let (mut solid, mut holes): (Vec<Poly>, Vec<Poly>) = o.even_odd().0.into_iter().partition(|p| area(p) > 0.0);
-        holes.iter_mut().for_each(|h| h.reverse());
-        holes = Shape(holes).offset(cfg.hole_xy_offset).0;
-        solid = Shape(solid).difference(&Shape(holes)).0;
-        o = Shape(solid);
+pub fn walls_of(outline: &Shape, open: &[Poly], i: usize, cfg: &Cfg) -> Layer {
+    crate::dump::at(i, 1);
+    // Lines whose ends are close make outlines after all.
+    let joined;
+    let (mut outline, mut open) = (outline, open.to_vec());
+    if !open.is_empty() {
+        let (lines, rings) = stitch_lines(&open, cfg.wall_line_width_0, 10);
+        open = lines.iter().filter_map(|l| cfg.simplify().run(l, false)).collect();
+        joined = Shape(outline.iter().cloned().chain(rings).collect());
+        outline = &joined;
     }
-    let mut parts = o.parts(cfg.meshfix_union_all || cfg.meshfix_union_all_remove_holes);
-    if cfg.meshfix_union_all_remove_holes {
-        parts.iter_mut().for_each(|p| p.0.truncate(1));
+    if !cfg.has_surfaces() {
+        open.clear();
     }
+    let flat = cfg.meshfix_union_all_remove_holes;
+    let parts = if flat {
+        // Everything turned the same way round, nothing cuts a hole.
+        let mut o = outline.clone();
+        o.0.iter_mut().filter(|p| area(p) >= 0.0).for_each(|p| p.reverse());
+        if cfg.magic_mesh_surface_mode == "surface" && !cfg.meshfix_union_all {
+            o.0.into_iter().map(|p| Shape(vec![p])).collect()
+        } else {
+            o.parts(true)
+        }
+    } else if cfg.magic_mesh_surface_mode == "surface" && !cfg.meshfix_union_all {
+        outline.iter().map(|p| Shape(vec![p.clone()])).collect()
+    } else {
+        outline.parts(cfg.meshfix_union_all)
+    };
+    parts.iter().for_each(|p| crate::dump::shape("parts", i, p));
     let mut count = cfg.wall_line_count.max(0) as usize;
     let vase = cfg.magic_spiralize && i >= cfg.initial_bottom_layers as usize;
     if cfg.magic_spiralize && !vase && i % 2 == 1 {
@@ -211,35 +247,37 @@ pub fn walls_of(outline: &Shape, i: usize, cfg: &Cfg) -> Layer {
             let mut p = Part { bounds: outline.bounds(), ..Default::default() };
             if count == 0 {
                 p.inner = outline.clone();
-            } else if vase {
+            }
+            if count > 0 && cfg.magic_spiralize {
                 p.spiral = outline.offset(-s.width_0 / 2 - cfg.wall_0_inset).simplify(&plain);
-            } else {
+                p.spiral.remove_degenerate();
+            }
+            // The spiral starts on top of a layer that has both.
+            if count > 0 && !(cfg.magic_spiralize && i > cfg.initial_bottom_layers as usize) {
                 let w = walls::generate(&outline, count, cfg.wall_0_inset, cfg.wall_x_inset, &s);
                 p.walls = w.lines;
                 p.inner = w.inner;
-                if cfg.magic_fuzzy_skin_enabled && !(i == 0 && cfg.adhesion_type == "brim") {
-                    fuzz(&mut p.walls, &outline, i, cfg);
-                }
-                if p.walls.is_empty() && !s.thin_walls {
-                    return None;
-                }
             }
             p.outline = outline.simplify(&plain);
-            (!p.outline.is_empty()).then_some(p)
+            let bare = cfg.wall_line_count >= 1 && !s.thin_walls && p.walls.is_empty() && p.spiral.is_empty();
+            (!bare && !p.outline.is_empty()).then_some(p)
         })
         .collect();
-    Layer { parts, ..Default::default() }
+    Layer { parts, open, ..Default::default() }
 }
+
+/// CuraEngine's `MIN_AREA_SIZE`
+const LEAST_AREA: f64 = 0.4 * 0.4;
 
 struct SkinJob<'a> {
     cfg: &'a Cfg,
     layers: &'a [Layer],
-    h: &'a Heights,
+    bed: &'a Shape,
     i: usize,
 }
 
 impl SkinJob<'_> {
-    /// The outlines on another layer near a part; under a belt printer's model lies the belt.
+    /// `getOutlineOnLayer`: the outlines on another layer near a part
     fn near(&self, b: &Box2, l: isize) -> Shape {
         let mut s = Shape::new();
         if l >= 0 && (l as usize) < self.layers.len() {
@@ -251,75 +289,95 @@ impl SkinJob<'_> {
         }
         s
     }
-    /// Is this only air down to layer `l`? What the belt carries counts as resting on something
-    /// that has no plastic in it, so it does need a bottom.
-    fn solid(&self, b: &Box2, from: isize, to: isize) -> Shape {
-        let near = from.min(to);
-        let far = from.max(to);
-        let mut s = self.near(b, if from <= to { near } else { far });
+    /// What is there on all of the layers from the outermost, `far`, to the one next to this layer
+    fn solid(&self, b: &Box2, far: isize, between: std::ops::Range<isize>) -> Shape {
+        let mut s = self.near(b, far);
         if !self.cfg.skin_no_small_gaps_heuristic {
-            for l in near..=far {
+            for l in between {
                 if s.is_empty() {
                     break;
                 }
-                if l != from {
-                    s = s.intersection(&self.near(b, l));
-                }
+                s = s.intersection(&self.near(b, l));
             }
-        }
-        if self.cfg.min_infill_area > 0.0 {
-            s.remove_small(self.cfg.min_infill_area, false);
         }
         s
     }
 
+    /// `generateSkinAndInfillAreas` and `generateSkinRoofingFlooringFill`
     fn run(&self, part: &Part) -> (Shape, Vec<Skin>) {
         let (c, i) = (self.cfg, self.i as isize);
+        let fill = c.infill_line_distance > 0;
+        if !fill && c.bottom_layers == 0 && c.top_layers == 0 {
+            return Default::default();
+        }
+        // A tilted model has no layer that lies on the belt as a whole.
         let first = if c.belt.is_some() { 0 } else { c.initial_bottom_layers as isize };
         let n = self.layers.len() as isize;
-        let mut top = Shape::new();
-        if c.top_layers > 0 {
-            top = part.inner.clone();
-            if i <= n - c.top_layers as isize {
-                top = top.difference(&self.solid(&part.bounds, i + c.top_layers as isize, i + 1));
+        let (tops, bottoms) = (c.top_layers as isize, c.bottom_layers as isize);
+        let solid = |far, between| {
+            let mut s = self.solid(&part.bounds, far, between);
+            if c.min_infill_area > 0.0 {
+                s.remove_small(c.min_infill_area, false);
+            }
+            s
+        };
+        let mut bottom = Shape::new();
+        if bottoms > 0 || i < first {
+            bottom = part.inner.clone();
+        }
+        if i >= first && (bottoms > 0 || first > 0) {
+            let low = i - bottoms;
+            // Below the first layer of a tilted model there is nothing.
+            if low >= 0 || c.belt.is_none() {
+                bottom = bottom.difference(&solid(low.max(0), low.max(0) + 1..i));
             }
         }
-        let mut bottom = Shape::new();
-        if c.bottom_layers > 0 || i < first {
-            bottom = part.inner.clone();
-            if i >= first {
-                let low = i - c.bottom_layers as isize;
-                // Below the first layer of a tilted model there is nothing.
-                let below = if low < 0 && c.belt.is_some() {
-                    Shape::new()
-                } else {
-                    self.solid(&part.bounds, low.max(0), i - 1)
-                };
-                bottom = bottom.difference(&below);
+        let mut top = Shape::new();
+        if tops > 0 {
+            top = part.inner.clone();
+            if i <= n - tops {
+                top = top.difference(&solid(i + tops, i + 1..i + tops));
             }
         }
         self.expand(&part.inner, &mut top, &mut bottom);
         let mut skin = top.union(&bottom);
-        skin.remove_small(0.16, false);
+        skin.remove_small(LEAST_AREA, false);
         let mut infill = part.inner.difference(&skin);
-        if !skin.is_empty() && !infill.is_empty() {
-            // Slits of sparse fill between skins are not worth keeping.
-            let d = c.first_width(c.skin_line_width, self.i) * 2;
-            let filled = skin.offset(d).offset(-d - 5).difference(&skin);
-            let filled = filled.intersection(&infill).offset(5);
-            if !filled.is_empty() {
-                skin = skin.union(&filled);
-                infill = infill.difference(&filled);
+        // Slits of sparse fill between skins are not worth keeping.
+        let d = c.first_width(c.skin_line_width, self.i) * 2;
+        let filled = skin.offset(d).offset(-d - 5).difference(&skin);
+        let filled = filled.intersection(&infill).offset(5);
+        skin = skin.union(&filled);
+        infill = infill.difference(&filled);
+        if fill {
+            infill.remove_small(LEAST_AREA, false);
+        }
+        let parts = skin.parts(false);
+        if parts.is_empty() {
+            return (infill, vec![]);
+        }
+        // Only worth telling apart when it is printed differently.
+        let roofs = if c.roofing_differs { c.roofing_layer_count.min(c.top_layers) as isize } else { 0 };
+        let floors = if c.flooring_differs { c.flooring_layer_count.min(c.bottom_layers) as isize } else { 0 };
+        let mut above = None;
+        if roofs > 0 {
+            let mut s = self.solid(&part.bounds, i + roofs, i + 1..i + roofs);
+            if i > 0 {
+                let air = self.near(&part.bounds, i).difference(&self.near(&part.bounds, i - 1));
+                if !air.is_empty() {
+                    s = s.union(&air);
+                }
             }
+            above = Some(s);
         }
-        infill.remove_small(0.16, false);
-        let mut skins = vec![];
-        for outline in skin.parts(true) {
-            skins.push(self.roofing(part, outline));
-        }
+        let below = (floors > 0 && i >= floors).then(|| self.solid(&part.bounds, i - floors, i - floors + 1..i));
+        let above = above.as_ref().unwrap_or(self.bed);
+        let below = below.as_ref().unwrap_or(self.bed);
+        let skins = parts.into_iter().map(|o| self.roofing(o, above, below, roofs > 0, floors > 0)).collect();
         (infill, skins)
     }
 
+    /// `applySkinExpansion`
     fn expand(&self, inner: &Shape, top: &mut Shape, bottom: &mut Shape) {
         let c = self.cfg;
         let min = c.min_skin_width_for_expansion / 2;
@@ -328,9 +386,6 @@ impl SkinJob<'_> {
             (bottom, c.bottom_skin_expand_distance, c.bottom_skin_preshrink, true),
             (top, c.top_skin_expand_distance, c.top_skin_preshrink, false),
         ] {
-            if s.is_empty() {
-                continue;
-            }
             if grow != 0 {
                 *s = if min > 0 { s.union(&s.offset(-min).offset(min + grow)) } else { s.offset(grow) };
             }
@@ -346,349 +401,300 @@ impl SkinJob<'_> {
         }
     }
 
-    fn roofing(&self, part: &Part, outline: Shape) -> Skin {
+    fn roofing(&self, outline: Shape, above: &Shape, below: &Shape, roof: bool, floor: bool) -> Skin {
         let c = self.cfg;
-        let i = self.i as isize;
-        let grow = |s: Shape| {
-            if c.skin_overlap_mm != 0 {
-                s.offset(c.skin_overlap_mm)
-            } else {
-                s
+        let (mut roofing, mut flooring) = (Shape::new(), Shape::new());
+        if roof {
+            let inside = outline.intersection(below);
+            roofing = inside.difference(above);
+            if c.roofing_expansion > 0 {
+                roofing = roofing.offset(c.roofing_expansion).intersection(&inside);
             }
-        };
-        let count = c.roofing_layer_count.min(c.top_layers) as isize;
-        // Only worth telling apart when it is printed differently.
-        let same = c.roofing_pattern == c.top_bottom_pattern
-            && c.roofing_line_width == c.skin_line_width
-            && c.roofing_monotonic == c.skin_monotonic
-            && c.speed_roofing == c.speed_topbottom
-            && c.roofing_material_flow == c.skin_material_flow
-            && c.roofing_angles == c.skin_angles
-            && c.acceleration_roofing == c.acceleration_topbottom;
-        if count == 0 || same {
-            return Skin { fill: grow(outline), ..Default::default() };
         }
-        let mut above = self.near(&part.bounds, i + count);
-        for l in i + 1..i + count {
-            above = above.intersection(&self.near(&part.bounds, l));
+        if floor {
+            flooring = outline.intersection(above).difference(below);
         }
-        if i > 0 {
-            let air = self.near(&part.bounds, i).difference(&self.near(&part.bounds, i - 1));
-            above = above.union(&air);
+        let mut fill = outline.difference(&roofing).intersection(below);
+        let near = c.top_bottom_skin_merge_distance;
+        if near > 0 {
+            merge_thin(near, &mut fill, &mut roofing, true);
+            merge_thin(near, &mut fill, &mut flooring, true);
+            merge_thin(near, &mut roofing, &mut fill, false);
+            merge_thin(near, &mut flooring, &mut fill, false);
         }
-        let mut roofing = outline.difference(&above);
-        if c.roofing_expansion > 0 {
-            roofing = roofing.offset(c.roofing_expansion).intersection(&outline);
-        }
-        let fill = grow(outline.difference(&roofing)).difference(&roofing);
-        Skin { fill, roofing: grow(roofing), flooring: Shape::new() }
+        let d = c.skin_overlap_mm;
+        let fill = fill.offset(d).difference(&roofing).difference(&flooring);
+        let roofing = roofing.offset(d);
+        let flooring = flooring.offset(d).difference(&roofing);
+        Skin { outline, fill, roofing, flooring }
     }
 }
 
+/// `mergeThinOverlap`: gives slivers of `to` to the area next to them.
+fn merge_thin(d: C, from: &mut Shape, to: &mut Shape, thin_too: bool) {
+    if from.is_empty() || to.is_empty() {
+        return;
+    }
+    let wide = |s: &Shape| s.offset(-d / 2).offset(d / 2 + 5);
+    let slivers = to.difference(&wide(to));
+    if slivers.is_empty() {
+        return;
+    }
+    let grow = if thin_too { from.clone() } else { from.intersection(&wide(from)) };
+    let grown = grow.offset(d).intersection(&slivers).offset(5);
+    if !grown.is_empty() {
+        *from = from.union(&grown);
+        *to = to.difference(&grown);
+    }
+}
+
+/// `getRawMachineBorder`
+pub fn bed(cfg: &Cfg) -> Shape {
+    if cfg.belt.is_some() {
+        return Shape(vec![vec![pt(-REACH, -REACH), pt(REACH, -REACH), pt(REACH, REACH), pt(-REACH, REACH)]]);
+    }
+    let (w, d) = (cfg.machine_width, cfg.machine_depth);
+    let min = if cfg.machine_center_is_zero { (-w / 2, -d / 2) } else { (0, 0) };
+    let max = if cfg.machine_center_is_zero { (w / 2, d / 2) } else { (w, d) };
+    let mut p = vec![pt(min.0, min.1), pt(max.0, min.1), pt(max.0, max.1), pt(min.0, max.1)];
+    if cfg.machine_shape == "elliptic" {
+        let (w, d) = ((max.0 - min.0) as f64, (max.1 - min.1) as f64);
+        let (x, y) = (((min.0 + max.0) / 2) as f64, ((min.1 + max.1) / 2) as f64);
+        p = (0..50)
+            .map(|i| std::f64::consts::PI * 2.0 * i as f64 / 50.0)
+            .map(|a| pt((x + a.cos() * w / 2.0) as C, (y + a.sin() * d / 2.0) as C))
+            .collect();
+    }
+    Shape(vec![p])
+}
+
+/// `getMachineBorder`: the bed without the places where the nozzle must not go
+pub fn border(cfg: &Cfg) -> Shape {
+    let mut off = Shape(cfg.disallowed.clone()).merged();
+    if !cfg.machine_center_is_zero {
+        for p in off.0.iter_mut().flatten() {
+            *p = pt(cfg.machine_width / 2 + p.x as C, cfg.machine_depth / 2 - p.y as C);
+        }
+    }
+    let offset = V { x: cfg.machine_nozzle_offset_x, y: cfg.machine_nozzle_offset_y };
+    let blob = pt(cfg.extruder_prime_pos_x, cfg.extruder_prime_pos_y);
+    if cfg.prime_blob_enable && cfg.extruder_prime_pos_abs && blob != Pt::default() {
+        let middle = add(blob, -offset);
+        let wrap = crate::walls::wrap;
+        let step = wrap(std::f64::consts::TAU / 64.0);
+        let round = |i| {
+            let a = wrap(i as f64 * step);
+            pt(middle.x as C + near(6500.0 * a.cos()), middle.y as C + near(6500.0 * a.sin()))
+        };
+        off = off.union(&Shape(vec![(0..64).map(round).collect()]));
+    }
+    off.translate(V { x: cfg.machine_nozzle_offset_x, y: cfg.machine_nozzle_offset_y });
+    bed(cfg).difference(&off.process_fill(Fill::NonZero))
+}
+
 /// Splits what is inside the walls into skin and sparse fill, on every layer.
-pub fn skins(layers: &mut [Layer], h: &Heights, cfg: &Cfg) {
-    let out: Vec<(Vec<(Shape, Vec<Skin>)>, Shape, Shape)> = (0..layers.len())
+pub fn skins(layers: &mut [Layer], cfg: &Cfg) {
+    let bed = bed(cfg);
+    let last = layers.iter().rposition(|l| !l.parts.is_empty()).unwrap_or(0);
+    type Out = (Vec<(Shape, Vec<Skin>, Shape, Shape)>, Shape, Shape);
+    let out: Vec<Out> = (0..layers.len())
         .into_par_iter()
         .map(|i| {
-            let j = SkinJob { cfg, layers, h, i };
-            let _ = j.h;
-            let vase = cfg.magic_spiralize && i >= cfg.initial_bottom_layers as usize;
-            let parts = layers[i].parts.iter().map(|p| if vase { (Shape::new(), vec![]) } else { j.run(p) }).collect();
+            if cfg.magic_spiralize && i >= cfg.initial_bottom_layers as usize {
+                return (vec![], Shape::new(), Shape::new());
+            }
+            let j = SkinJob { cfg, layers, bed: &bed, i };
+            let parts = layers[i].parts.iter();
+            let parts = parts
+                .map(|p| {
+                    let (infill, skins) = j.run(p);
+                    let top = p.outline.difference(&j.near(&p.bounds, i as isize + 1));
+                    let bottom = if i > 0 { top.clone() } else { p.outline.clone() };
+                    (infill, skins, top, bottom)
+                })
+                .collect();
             let (mut top, mut bottom) = (Shape::new(), Shape::new());
-            for p in &layers[i].parts {
-                top.push_all(&p.outline.difference(&j.near(&p.bounds, i as isize + 1)));
-                bottom.push_all(&p.outline.difference(&j.near(&p.bounds, i as isize - 1)));
+            if (cfg.ironing_enabled && !cfg.ironing_only_highest_layer) || i == last || !cfg.small_skin_on_surface {
+                let above = layers.get(i + 1).map(Layer::outlines).unwrap_or_default();
+                if !cfg.magic_spiralize {
+                    top = layers[i].outlines().difference(&above);
+                } else if i + 1 == cfg.initial_bottom_layers as usize {
+                    top = layers[i].outlines();
+                }
+            }
+            if !cfg.small_skin_on_surface {
+                bottom = layers[i].outlines();
+                if i > 0 {
+                    bottom = bottom.difference(&layers[i - 1].outlines());
+                }
             }
             (parts, top, bottom)
         })
         .collect();
     for (l, (parts, top, bottom)) in layers.iter_mut().zip(out) {
-        for (p, (infill, skins)) in l.parts.iter_mut().zip(parts) {
+        for (p, (infill, skins, topmost, bottommost)) in l.parts.iter_mut().zip(parts) {
             p.infill = infill;
             p.skins = skins;
+            p.topmost = topmost;
+            p.bottommost = bottommost;
         }
         l.top = top;
         l.bottom = bottom;
     }
-    gradual(layers, cfg);
 }
 
-/// Sparse fill gets sparser the further it is below a top.
+/// `processDerivedWallsSkinInfill`
+pub fn infills(layers: &mut [Layer], cfg: &Cfg) {
+    if cfg.infill_support_enabled {
+        infill_support(layers, cfg);
+    }
+    gradual(layers, cfg);
+    combine(layers, cfg);
+    if crate::dump::on() {
+        for (i, l) in layers.iter().enumerate() {
+            for p in &l.parts {
+                crate::dump::shape("inner", i, &p.inner);
+                crate::dump::shape("infill", i, &p.infill);
+                for s in &p.skins {
+                    crate::dump::shape("skin", i, &s.outline);
+                    crate::dump::shape("skinfill", i, &s.fill);
+                    crate::dump::shape("roofing", i, &s.roofing);
+                    crate::dump::shape("flooring", i, &s.flooring);
+                }
+                p.densities.iter().flatten().for_each(|d| crate::dump::shape("density", i, d));
+            }
+            crate::dump::shape("topsurface", i, &l.top);
+            crate::dump::shape("bottomsurface", i, &l.bottom);
+        }
+    }
+}
+
+/// Only as much sparse fill as it takes to hold up what is above
+fn infill_support(layers: &mut [Layer], cfg: &Cfg) {
+    let reach = ((walls::radians(cfg.infill_support_angle).tan() - 0.01) * cfg.layer_height as f64) as C;
+    for i in (0..layers.len().saturating_sub(1)).rev() {
+        let (low, high) = layers.split_at_mut(i + 1);
+        let (mut inside, mut own) = (Shape::new(), Shape::new());
+        for p in &high[0].parts {
+            inside.push_all(&p.infill);
+            own.push_all(p.own_infill());
+        }
+        for p in low[i].parts.iter_mut().filter(|p| !p.infill.is_empty()) {
+            let hanging = p.infill.offset(-reach).difference(&inside).offset(reach + 50).difference(&inside);
+            p.own = Some(own.union(&hanging).intersection(p.own_infill()));
+        }
+    }
+}
+
+/// `generateGradualInfill`: sparse fill gets sparser the further it is below a top.
 fn gradual(layers: &mut [Layer], cfg: &Cfg) {
-    let per_step = (cfg.gradual_infill_step_height as f64 / cfg.layer_height.max(1) as f64).round().max(1.0) as usize;
-    let steps = cfg.gradual_infill_steps.max(0) as usize;
+    let lh = cfg.layer_height.max(1);
+    let per_step = (cfg.gradual_infill_step_height + lh / 2) / lh;
+    let skip = if cfg.skin_no_small_gaps_heuristic { 8.0 } else { 1.0 };
+    let skip = per_step as f64 / (per_step as f64 / skip).ceil().max(1.0);
+    let steps = cfg.gradual_infill_steps.max(0);
+    let (min, max) = (cfg.initial_bottom_layers, layers.len() as i64 - 1 - cfg.top_layers);
+    let connected = cfg.zig_zaggify_infill || cfg.infill_pattern == "zigzag";
     let walls = cfg.infill_wall_line_count.max(0) as usize;
-    let plain = cfg.simplify_plain();
+    let plain = cfg.simplify();
     let s = cfg.walls(false).uniform(cfg.infill_line_width);
-    let out: Vec<Vec<(Vec<Shape>, Vec<Vec<Line>>)>> = (0..layers.len())
+    let out: Vec<Vec<(Vec<Vec<Shape>>, Vec<Vec<Line>>)>> = (0..layers.len())
         .into_par_iter()
         .map(|i| {
-            let layer = &layers[i];
-            layer
-                .parts
-                .iter()
-                .map(|p| {
-                    let (mut infill, mut lines) = (p.infill.clone(), vec![]);
-                    if walls > 0 && !infill.is_empty() {
-                        let w = walls::generate(&infill, walls, 0, 0, &s);
-                        (infill, lines) = (w.inner, w.lines);
-                    }
-                    let mut out = vec![];
-                    if steps > 0 && !infill.is_empty() {
-                        let mut sparse = infill.clone();
-                        let mut denser = Shape::new();
-                        for step in 0..steps {
-                            for up in (step * per_step + 1..=(step + 1) * per_step).step_by(per_step.min(8)) {
-                                let mut above = Shape::new();
-                                for q in layers.get(i + up).into_iter().flat_map(|l| &l.parts) {
-                                    if q.bounds.hit(&p.bounds) {
-                                        above.push_all(&q.infill);
-                                    }
-                                }
-                                sparse = sparse.intersection(&above);
-                            }
-                            if sparse.is_empty() {
-                                break;
-                            }
-                            let dense = infill.difference(&sparse);
-                            out.push(dense.difference(&denser).simplify(&plain));
-                            denser = dense;
+            crate::dump::at(i, 3);
+            let one = |p: &Part| {
+                let (mut infill, mut lines) = (p.own_infill().clone(), vec![]);
+                if walls > 0 {
+                    let w = walls::generate(&infill, walls, 0, 0, &s);
+                    (infill, lines) = (w.inner, w.lines);
+                }
+                if infill.is_empty() || (i as i64) < min || i as i64 > max {
+                    return (vec![vec![Shape::new()]], lines);
+                }
+                let mut sparse = infill.clone();
+                let mut denser = Shape::new();
+                let mut out = vec![];
+                for step in 0..steps {
+                    let mut up = (i as i64 + step * per_step + skip as i64) as f64;
+                    let last = (i as i64 + (step + 1) * per_step) as f64;
+                    while up <= last {
+                        let Some(l) = layers.get(up as usize).filter(|_| up < layers.len() as f64) else {
+                            sparse = Shape::new();
+                            break;
+                        };
+                        let mut above = Shape::new();
+                        for q in l.parts.iter().filter(|q| q.bounds.hit(&p.bounds)) {
+                            above.push_all(q.own_infill());
                         }
-                        out.push(infill.difference(&denser).simplify(&plain));
-                    } else {
-                        out.push(infill);
+                        sparse = sparse.intersection(&above);
+                        up += skip;
+                        if skip <= 0.0 {
+                            break;
+                        }
                     }
-                    (out, lines)
-                })
-                .collect()
+                    if sparse.is_empty() {
+                        break;
+                    }
+                    let dense = infill.difference(&sparse);
+                    out.push(vec![dense.difference(&denser).simplify(&plain)]);
+                    if connected {
+                        denser = denser.union(&dense);
+                    }
+                }
+                out.push(vec![infill.difference(&denser).simplify(&plain)]);
+                (out, lines)
+            };
+            layers[i].parts.iter().map(one).collect()
         })
         .collect();
     for (l, parts) in layers.iter_mut().zip(out) {
         for (p, (d, w)) in l.parts.iter_mut().zip(parts) {
             p.densities = d;
             p.infill_walls = w;
+            p.own = None;
         }
     }
 }
 
-/// The part of a support that touches the model, and a line's width around it
-fn interface(support: &Shape, solid: &Shape, width: C, offset: C, min_area: f64) -> Shape {
-    let mut s = support.offset(width / 2).intersection(solid).offset(width).intersection(support);
-    if offset != 0 && !s.is_empty() {
-        s = s.offset(offset);
-        if offset > 0 {
-            s = s.intersection(support);
-        }
-    }
-    if min_area > 0.0 {
-        s.remove_small(min_area, false);
-    }
-    s
-}
-
-/// Columns under whatever would hang in the air.
-pub fn support(outlines: &[Shape], h: &Heights, cfg: &Cfg, belt: Option<Belt>) -> Vec<SupportLayer> {
-    let n = outlines.len();
-    let mut out = vec![SupportLayer::default(); n];
-    if !cfg.support_enable || cfg.support_type == "none" || n < 2 {
-        return out;
-    }
+/// `combineInfillLayers`: sparse fill of several layers printed at once
+fn combine(layers: &mut [Layer], cfg: &Cfg) {
+    let n = layers.len() as i64;
     let lh = cfg.layer_height.max(1);
-    let tan = cfg.support_angle.min(89.9).to_radians().tan();
-    let reach = (tan * lh as f64) as C;
-    let smooth = (400.0 / lh as f64).round().max(1.0) as usize;
-    let floor = |i: usize| belt.map(|b| b.floor(h.top(i), REACH));
-
-    // What hangs over the layers below
-    let overhang: Vec<Shape> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            if (i == 0 && belt.is_none()) || outlines[i].is_empty() {
-                return Shape::new();
-            }
-            let mut below = if i > 0 { outlines[i - 1].offset(reach) } else { Shape::new() };
-            for k in 2..=smooth.min(i) {
-                below = below.union(&outlines[i - k].offset(reach * k as C));
-            }
-            if let Some(f) = floor(i) {
-                // The strip nearest to the belt rests on it.
-                below = below.union(&f.offset(belt.unwrap().strip(h.thickness(i)).max(reach) + 20));
-            }
-            let basic = outlines[i].difference(&below);
-            if basic.is_empty() {
-                return basic;
-            }
-            basic.offset(reach * smooth as C + 100).intersection(&outlines[i])
-        })
-        .collect();
-    if overhang.iter().all(Shape::is_empty) {
-        return out;
+    let amount = ((cfg.infill_sparse_thickness + lh / 2) / lh).max(1);
+    if n == 0 || n - 1 < cfg.top_layers || cfg.infill_line_distance == 0 || amount <= 1 {
+        return;
     }
-
-    let gap = (cfg.support_top_distance / lh) as usize + 1;
-    if gap + 1 > n {
-        return out;
-    }
-    let half = cfg.min_even_wall_line_width + 10;
-    let z_over_xy = cfg.support_xy_overrides_z == "z_overrides_xy";
-    let keep_off: Vec<Shape> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let o = &outlines[i];
-            if !z_over_xy {
-                return o.offset(cfg.support_xy_distance);
+    let mut first = cfg.initial_bottom_layers + amount - 1;
+    first -= first % amount;
+    let mut last = n - 1 - cfg.top_layers;
+    last -= last % amount;
+    let mut i = first;
+    while i <= last {
+        for k in 1..amount {
+            let j = i - k;
+            if j < first {
+                break;
             }
-            // Next to steep walls the full distance, close under overhangs only the small one.
-            let near = o.offset(cfg.support_xy_distance_overhang);
-            if i == 0 {
-                return o.offset(cfg.support_xy_distance);
-            }
-            let hanging = o.difference(&outlines[i - 1].offset(10)).offset(cfg.support_xy_distance + 10);
-            near.union(&o.offset(cfg.support_xy_distance).difference(&hanging))
-        })
-        .collect();
-
-    if cfg.support_structure == "tree" && belt.is_none() {
-        // Dense layers right under the model, and the branches below those
-        let roof =
-            if cfg.support_roof_enable { (cfg.support_roof_height as f64 / lh as f64).round() as usize } else { 0 };
-        let mut held = vec![Shape::new(); n];
-        for i in gap..n {
-            if overhang[i].is_empty() {
-                continue;
-            }
-            let low = i - gap;
-            for l in &mut out[(low + 1).saturating_sub(roof)..low + 1] {
-                l.roof.push_all(&overhang[i]);
-            }
-            if let Some(h) = low.checked_sub(roof) {
-                held[h].push_all(&overhang[i]);
-            }
-        }
-        held.par_iter_mut().for_each(|h| *h = h.merged());
-        let trunks = crate::tree::grow(outlines, &held, &keep_off, h, cfg);
-        out.par_iter_mut().zip(trunks).enumerate().for_each(|(i, (l, t))| {
-            if !l.roof.is_empty() {
-                l.roof = l.roof.merged().difference(&keep_off[i]).opened(half);
-                l.roof.remove_small(cfg.minimum_roof_area, false);
-            }
-            l.infill = if l.roof.is_empty() { t } else { t.difference(&l.roof) };
-        });
-        return out;
-    }
-
-    // From the top down
-    let bottom_gap = (cfg.support_bottom_distance + lh - 1) / lh;
-    let stairs = (cfg.support_bottom_stair_step_height / lh + 1).max(1) as usize;
-    let mut areas = vec![Shape::new(); n];
-    for i in (0..n - gap).rev() {
-        let mut here = overhang[i + gap].clone();
-        if cfg.support_offset != 0 && !here.is_empty() {
-            // Grow around the model, not through it.
-            let step = (cfg.support_line_width / 2).max(50);
-            let mut grown = here.clone();
-            let mut done = 0;
-            while done < cfg.support_offset {
-                let d = step.min(cfg.support_offset - done);
-                grown = grown.offset(d).difference(&outlines[i]);
-                done += d;
-            }
-            here = here.union(&grown);
-        }
-        let fresh = !here.is_empty();
-        let above = &areas[i + 1];
-        if !above.is_empty() || !here.is_empty() {
-            let mut joined = above.union(&here);
-            let d = cfg.support_join_distance;
-            // Gaps close up where something new comes in; what was closed above mostly stays so.
-            if d > 0 && (fresh || i % 5 == 0) {
-                // Growing this far makes every small corner cross many others, so a coarse outline
-                // is used. It only adds; the exact one is joined back in.
-                let (r, rough) = (Join::Round, Simplify { resolution: 1000, deviation: 50, area_deviation: 0 });
-                let grown = joined.offset(-half).simplify(&rough).offset_with(d + half, r).simplify(&rough);
-                joined = grown.offset_with(-d, r).union(&joined);
-            }
-            let mut solid = outlines[i].clone();
-            if i as C >= bottom_gap && (bottom_gap > 0 || stairs > 1) {
-                // Stand on the model with the gap asked for, in steps.
-                let low = i - bottom_gap as usize;
-                let low = if stairs > 1 { low - low % stairs } else { low };
-                solid = solid.union(&outlines[low]);
-            }
-            here = joined.difference(&solid).simplify(&cfg.simplify_plain());
-        }
-        if let Some(f) = floor(i) {
-            here = here.difference(&f);
-        }
-        areas[i] = here;
-    }
-    areas.par_iter_mut().zip(&keep_off).enumerate().for_each(|(i, (a, k))| {
-        if a.is_empty() {
-            return;
-        }
-        *a = a.difference(k).opened(half);
-        a.remove_small(cfg.minimum_support_area, false);
-        for g in 1..gap {
-            if let Some(o) = outlines.get(i + g) {
-                *a = a.difference(o);
-            }
-        }
-    });
-    if cfg.support_type == "buildplate" {
-        let mut from_bed = if belt.is_some() { Shape::new() } else { areas[0].clone() };
-        for i in 0..n {
-            if let Some(f) = floor(i) {
-                let touching = areas[i].intersection(&f.offset(cfg.support_line_width));
-                if !touching.is_empty() {
-                    from_bed = from_bed.union(&touching.offset(cfg.support_line_width));
+            let (low, high) = layers.split_at_mut(i as usize);
+            let low = &mut low[j as usize];
+            for p in &mut high[0].parts {
+                let count = p.densities.len();
+                for (d, all) in p.densities.iter_mut().enumerate() {
+                    let mut result = Shape::new();
+                    let thin = k as usize - 1;
+                    for q in low.parts.iter_mut().filter(|q| q.bounds.hit(&p.bounds)) {
+                        let both = all[thin].intersection(&q.infill).offset(-200).offset(200);
+                        result.push_all(&both);
+                        all[thin] = all[thin].difference(&both);
+                        let deepest = if d + 1 == count { q.densities.len() } else { d + 1 };
+                        for e in d..deepest.min(q.densities.len()) {
+                            q.densities[e][0] = q.densities[e][0].difference(&both);
+                        }
+                    }
+                    all.push(result);
                 }
-                // A tilted column slides along the belt with the layers.
-                from_bed = from_bed.offset(belt.unwrap().strip(lh) + 10).intersection(&areas[i]);
-            } else if i > 0 {
-                from_bed = areas[i].intersection(&from_bed);
             }
-            areas[i] = from_bed.clone();
         }
+        i += amount;
     }
-
-    // Dense layers where the support meets the model
-    let layers_in = |d: C| (d as f64 / lh as f64).round() as usize;
-    let roof = if cfg.support_roof_enable { layers_in(cfg.support_roof_height) } else { 0 };
-    let bottom = if cfg.support_bottom_enable { layers_in(cfg.support_bottom_height) } else { 0 };
-    out.par_iter_mut().enumerate().for_each(|(i, s)| {
-        let a = &areas[i];
-        if a.is_empty() {
-            return;
-        }
-        let gather = |range: std::ops::RangeInclusive<usize>| {
-            let mut m = Shape::new();
-            for o in range.filter_map(|l| outlines.get(l)) {
-                m.push_all(o);
-            }
-            m.merged()
-        };
-        let mut rest = a.clone();
-        let top_gap = ((cfg.support_top_distance + lh - 1) / lh) as usize;
-        if bottom > 0 && i as C >= bottom_gap {
-            let low = i - bottom_gap as usize;
-            let solid = gather(low.saturating_sub(bottom)..=low);
-            s.bottom = interface(
-                &rest,
-                &solid,
-                cfg.support_bottom_line_width,
-                cfg.support_bottom_offset,
-                cfg.minimum_bottom_area,
-            );
-            rest = rest.difference(&s.bottom);
-        }
-        if roof > 0 {
-            let solid = gather(i + top_gap..=i + top_gap + roof);
-            s.roof =
-                interface(&rest, &solid, cfg.support_roof_line_width, cfg.support_roof_offset, cfg.minimum_roof_area);
-            rest = rest.difference(&s.roof);
-        }
-        s.infill = rest;
-        s.infill.remove_small(0.1, false);
-    });
-    out
 }

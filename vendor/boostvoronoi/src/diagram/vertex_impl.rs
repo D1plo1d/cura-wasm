@@ -11,7 +11,6 @@
 
 use super::{ColorBits, ColorType, EdgeIndex, Vertex, VertexIndex};
 use crate::BvError;
-use num_traits::NumCast;
 use std::cmp::Ordering;
 
 #[allow(dead_code)]
@@ -36,22 +35,18 @@ impl Vertex {
         };
         Self {
             id_: id,
-            x_: x,
-            y_: y,
+            x_: if cfg!(feature = "whole") { x.trunc() } else { x },
+            y_: if cfg!(feature = "whole") { y.trunc() } else { y },
             incident_edge_: None,
             color_: color,
         }
     }
 
     pub(super) fn vertex_equality_predicate_eq(&self, other: &Self) -> bool {
-        let ulp = 128;
-        let x1: f64 = NumCast::from(self.x()).unwrap();
-        let y1: f64 = NumCast::from(self.y()).unwrap();
-        let x2: f64 = NumCast::from(other.x()).unwrap();
-        let y2: f64 = NumCast::from(other.y()).unwrap();
-
-        crate::utils::ctypes::ulp_comparison(x1, x2, ulp) == Ordering::Equal
-            && crate::utils::ctypes::ulp_comparison(y1, y2, ulp) == Ordering::Equal
+        let same = |a: f64, b: f64| {
+            a == b || !cfg!(feature = "whole") && crate::utils::ctypes::ulp_comparison(a, b, 128) == Ordering::Equal
+        };
+        same(self.x(), other.x()) && same(self.y(), other.y())
     }
 
     pub fn get_id(&self) -> VertexIndex {

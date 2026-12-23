@@ -307,8 +307,36 @@ impl<'a> Stack<'a> {
                 Err(e) => bad.push(format!("{}: {e}", s.key)),
             }
         }
+        // Printers whose own G-code heats them up do not need more of that: `StartSliceJob`.
+        let code = out.get("machine_start_gcode").and_then(Json::as_str).unwrap_or("").to_string();
+        let bed = ["material_bed_temperature", "material_bed_temperature_layer_0"];
+        let nozzle = [
+            "material_print_temperature",
+            "material_print_temperature_layer_0",
+            "default_material_print_temperature",
+            "material_initial_print_temperature",
+            "material_final_print_temperature",
+            "material_standby_temperature",
+            "print_temperature",
+        ];
+        for (key, names) in [("material_bed_temp_prepend", &bed[..]), ("material_print_temp_prepend", &nozzle[..])] {
+            if out.contains_key(key) && names.iter().any(|n| mentions(&code, n)) {
+                out.insert(key.into(), false.into());
+            }
+        }
         (out, bad)
     }
+}
+
+/// Whether G-code uses a setting, as `{name}` or `{name, extruder}`, outside of comments
+fn mentions(code: &str, name: &str) -> bool {
+    code.lines().map(|l| l.split(';').next().unwrap_or("")).any(|l| {
+        l.split('{').skip(1).filter_map(|p| p.split_once('}')).any(|(p, _)| {
+            p.strip_prefix(name).is_some_and(|rest| {
+                rest.is_empty() || rest.strip_prefix(',').is_some_and(|r| !r.trim_start().contains(char::is_whitespace))
+            })
+        })
+    })
 }
 
 impl Scope for Stack<'_> {

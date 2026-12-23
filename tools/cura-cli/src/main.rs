@@ -1,3 +1,4 @@
+mod compare;
 mod pack;
 
 use cura_settings::{Choice, Layer, Printer, Stack};
@@ -49,6 +50,11 @@ fn main() {
         i += 1;
     }
     match (args.first().map(String::as_str), files.as_slice()) {
+        (Some("compare"), [a, b]) => {
+            let tolerance = changes.iter().find(|c| c.0 == "tolerance").map_or(0.001, |c| c.1.parse().unwrap());
+            let text = |f: &str| String::from_utf8_lossy(&fs::read(f).unwrap()).into_owned();
+            compare::compare(&text(a), &text(b), tolerance, true);
+        }
         (Some("pack"), [resources, materials, own, out]) => {
             pack::pack(Path::new(resources), Path::new(materials), Some(Path::new(own)), Path::new(out))
         }
@@ -56,6 +62,14 @@ fn main() {
             let (all, bad) = resolve(Path::new(data), printer, &changes);
             bad.iter().for_each(|b| eprintln!("{b}"));
             println!("{}", Json::Object(all));
+        }
+        // The settings that the engine never looks at
+        (Some("idle"), [data]) => {
+            let data = Path::new(data);
+            let printer = read(&data.join("printers/creality_ender3.json"));
+            let d = Printer::new(&read(&data.join("base.json")), printer).unwrap().definition;
+            let works = d.feeding(cura_engine::cfg::Cfg::READ);
+            d.settings.iter().zip(works).filter(|(_, w)| !w).for_each(|(s, _)| println!("{}: {}", s.key, s.label));
         }
         (Some("check"), [data]) => {
             let mut n = 0;
@@ -71,6 +85,18 @@ fn main() {
         }
         (Some("slice"), [data, printer, out, models @ ..]) if !models.is_empty() => {
             let (all, _) = resolve(Path::new(data), printer, &changes);
+            // A model may be moved from the middle: `file@x,y`, or stay where it is: `file@`
+            let (models, moves): (Vec<&str>, Vec<Option<[f64; 2]>>) = models
+                .iter()
+                .map(|m| match m.rsplit_once('@') {
+                    None => (*m, Some([0.0; 2])),
+                    Some((m, at)) => (m, at.split_once(',').map(|(x, y)| [x, y].map(|v| v.parse().expect("file@x,y")))),
+                })
+                .unzip();
+            let names: Vec<String> = models
+                .iter()
+                .map(|m| Path::new(m).file_stem().map_or(String::new(), |s| s.to_string_lossy().into()))
+                .collect();
             let models: Vec<cura_engine::mesh::Model> = models
                 .iter()
                 .map(|m| {
@@ -80,14 +106,19 @@ fn main() {
             let belt = all.get("machine_belt") == Some(&json!(true));
             let placed: Vec<_> = models
                 .iter()
-                .map(|m| {
+                .zip(names)
+                .zip(moves)
+                .map(|((m, name), by)| {
                     let (a, b) = m.bounds();
                     let mut place = cura_engine::mesh::IDENTITY;
+                    let Some(by) = by else { return cura_engine::Placed { model: m, place, name } };
                     // In the middle of the bed, or at the start of the belt
-                    place[9] = -(a[0] + b[0]) as f64 / 2.0;
-                    place[10] = if belt { -a[1] as f64 + 5.0 } else { -(a[1] + b[1]) as f64 / 2.0 };
-                    place[11] = -a[2] as f64;
-                    cura_engine::Placed { model: m, place }
+                    let [a, b] = [a, b].map(|p| p.map(|c| cura_engine::mesh::micron(c as f64)));
+                    let middle = |k: usize| (-a[k] - (b[k] - a[k]) / 2) as f64 / 1000.0;
+                    place[9] = middle(0) + by[0];
+                    place[10] = if belt { -a[1] as f64 / 1000.0 + 5.0 } else { middle(1) } + by[1];
+                    place[11] = -a[2] as f64 / 1000.0;
+                    cura_engine::Placed { model: m, place, name }
                 })
                 .collect();
             let t = std::time::Instant::now();
@@ -104,7 +135,7 @@ fn main() {
             fs::write(out, &o.gcode).unwrap();
         }
         _ => {
-            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>.. [-s key=value]\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>");
+            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>\ncura-cli idle <data>");
             std::process::exit(2);
         }
     }

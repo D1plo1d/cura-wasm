@@ -9,6 +9,8 @@ repository = "https://codeberg.org/eadf/boostvoronoi_rs"
 publish = false
 
 [features]
+# Vertices on whole units, see CHANGES.md
+whole = []
 ce_corruption_check = []
 console_debug = []
 cpp_console_debug = ["cpp_map/console_debug"]

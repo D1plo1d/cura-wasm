@@ -22,6 +22,14 @@ use crate::predicate::{ULPSX2, exact_circle_formation, robust_cross_product};
 use crate::site_event as vse;
 use crate::{InputType, cast, geometry::Point, predicate::SiteIndex, t, tln};
 
+/// Whether the last few bits decide which whole unit the vertex is cut to. Then it has to be worked
+/// out in the same steps as Boost does.
+#[inline]
+fn on_edge(c: &CircleEvent) -> bool {
+    let near = |v: f64| (v - v.round_ties_even()).abs() < 1e-7;
+    near(c.x()) || near(c.y())
+}
+
 /// Lazy evaluation of point, point, point circle events
 pub(crate) fn ppp<I: InputType>(
     point1: Point<I>,
@@ -95,7 +103,7 @@ pub(crate) fn ppp<I: InputType>(
             recompute_c_y,
             recompute_lower_x,
         );
-        if doubt() {
+        if doubt() || on_edge(&c_event) {
             exact_circle_formation::ppp::<I, ExtendedInt>(
                 point1,
                 point2,
@@ -253,7 +261,7 @@ pub(crate) fn pps<I: InputType>(
             recompute_c_y,
             recompute_lower_x,
         );
-        if doubt() {
+        if doubt() || on_edge(&c_event) {
             exact_circle_formation::pps::<I, ExtendedInt>(
                 point1,
                 point2,
@@ -267,77 +275,16 @@ pub(crate) fn pps<I: InputType>(
         }
     }
     // All sites must be unique, or the dot calculation will be invalid
-    let unique_endpoints = !(
-        point1 == point2
-            || site3.point0() == point1
-            || site3.point0() == point2
-            || site3.point1() == point1
-            || site3.point1() == point2
-        //|| site3.point0() == site3.point1() this can never happen
-    );
-    tln!("pps unique_endpoints:{}", unique_endpoints);
-
-    if unique_endpoints {
-        // site3.point0 -> c
-        let v_3_c = (
-            c_event.x() - cast::<I, f64>(site3.point0().x),
-            c_event.y() - cast::<I, f64>(site3.point0().y),
-        );
-        // site3.point0 -> site3.point1
-        let v_3 = (
-            cast::<I, f64>(site3.point1().x) - cast::<I, f64>(site3.point0().x),
-            cast::<I, f64>(site3.point1().y) - cast::<I, f64>(site3.point0().y),
-        );
-        #[allow(clippy::suspicious_operation_groupings)]
-        let dot = (v_3_c.0 * v_3.0 + v_3_c.1 * v_3.1) / (v_3.0 * v_3.0 + v_3.1 * v_3.1);
-        tln!("pps dot:{:.12}", dot);
-
+    let (a, b) = (site3.point0(), site3.point1());
+    if !cfg!(feature = "whole") && point1 != point2 && ![point1, point2].iter().any(|p| *p == a || *p == b) {
+        let at = |p: Point<I>| (cast::<I, f64>(p.x), cast::<I, f64>(p.y));
+        let (a, b) = (at(a), at(b));
+        let v = (b.0 - a.0, b.1 - a.1);
+        let dot = ((c_event.x() - a.0) * v.0 + (c_event.y() - a.1) * v.1) / (v.0 * v.0 + v.1 * v.1);
         // allow the dot to be [0..1] + some ULP fuzz
-        let rv =
-            (-0.0..=1.0).contains(&dot) || approx::ulps_eq!(0.0, dot) || approx::ulps_eq!(1.0, dot);
-
-        #[cfg(all(feature = "ce_corruption_check", feature = "geo"))]
-        if !rv {
-            println!(
-                "\n->LazyCircleFormationFunctor::pps(site1:{:?}, site2:{:?}, site3:{:?}, segment_index:{:?})",
-                point1, point2, site3, segment_index
-            );
-
-            println!("let site1=[{},{}];", point1.x, point1.y);
-            println!("let site2=[{},{}];", point2.x, point2.y);
-            println!(
-                "let site3=[{},{},{},{}];",
-                site3.point0().x,
-                site3.point0().y,
-                site3.point1().x,
-                site3.point1().y
-            );
-            println!(
-                "let c1=[{:.12},{:.12}];//lx={:.12}",
-                c_x.dif().fpv(),
-                c_y.dif().fpv(),
-                lower_x.dif().fpv()
-            );
-
-            println!(
-                "site1->c distance:{:-12}",
-                point1.distance_to_point(c_event.x(), c_event.y())
-            );
-            println!(
-                "site2->c distance:{:-12}",
-                point2.distance_to_point(c_event.x(), c_event.y())
-            );
-            println!(
-                "site3->c distance:{:-12}",
-                site3.distance_to_point(c_event.x(), c_event.y())
-            );
-
-            println!("v_a_c:{:?}, v3:{:?}", v_3_c, v_3);
-            println!("dot:{:?}", dot);
-            println!("ignoring this CE\n");
-        }
-        return rv.then_some(c_event);
-    };
+        let beside = (0.0..=1.0).contains(&dot) || approx::ulps_eq!(0.0, dot) || approx::ulps_eq!(1.0, dot);
+        return beside.then_some(c_event);
+    }
     Some(c_event)
 }
 
@@ -670,7 +617,7 @@ pub(crate) fn pss<I: InputType>(
             recompute_c_y,
             recompute_lower_x,
         );
-        if doubt() {
+        if doubt() || on_edge(&c_event) {
             exact_circle_formation::pss::<I, ExtendedInt>(
                 point1,
                 site2,
@@ -824,7 +771,7 @@ pub(crate) fn sss<I: InputType>(
             recompute_c_y,
             recompute_lower_x,
         );
-        if doubt() {
+        if doubt() || on_edge(&c_event) {
             exact_circle_formation::sss::<I, ExtendedInt>(
                 site1,
                 site2,

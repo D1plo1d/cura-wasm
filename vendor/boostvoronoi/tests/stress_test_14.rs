@@ -112,11 +112,12 @@ fn stress_test_14() -> Result<(), BvError> {
     let v = output.vertices()[9];
     assert!(almost_equal(v.x(), 1038.6074092, v.y(), 248.0796174));
     assert_eq!(v.get_incident_edge().unwrap(), 35);
+    // What Boost makes of it, right or not
     let v = output.vertices()[10];
-    assert!(almost_equal(v.x(), 1170.5279195, v.y(), 229.8279561));
+    assert!(almost_equal(v.x(), 1744.2647938, v.y(), -236.2679381));
     assert_eq!(v.get_incident_edge().unwrap(), 37);
     let v = output.vertices()[11];
-    assert!(almost_equal(v.x(), 1445.0261704, v.y(), -2727.1433005));
+    assert!(almost_equal(v.x(), 103329.2474227, v.y(), -85496.4742268));
     assert_eq!(v.get_incident_edge().unwrap(), 39);
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! The settings the engine reads, looked up once and kept as numbers.
 
-use crate::geo::{Simplify, C};
-use crate::walls::WallSettings;
+use crate::geo::{pt, Poly, Simplify, C};
+use crate::walls::{radians, threshold, WallSettings};
 use serde_json::{Map, Value as Json};
 
 macro_rules! settings {
@@ -15,17 +15,28 @@ macro_rules! settings {
             $(pub $flag: bool,)* $(pub $word: String,)* $(pub $list: Vec<f64>,)*
             /// The angle between a belt and the layers, in degrees, if this printer has a belt
             pub belt: Option<f64>,
+            /// See `WallSettings`
+            pub wall_split_middle: f64,
+            pub wall_add_middle: f64,
+            pub wall_small_area: f64,
+            /// Without rounding
+            pub layer_height_mm: f64,
+            /// Where on the bed the nozzle must not go, from its middle and with y towards the front
+            pub disallowed: Vec<Poly>,
+            /// Whether the topmost and the lowest skin are printed in another way than the rest
+            pub roofing_differs: bool,
+            pub flooring_differs: bool,
         }
         impl Cfg {
             /// The settings that change what comes out
             pub const READ: &[&str] = &[
                 $(stringify!($um),)* $(stringify!($num),)* $(stringify!($pct),)* $(stringify!($int),)*
                 $(stringify!($flag),)* $(stringify!($word),)* $(stringify!($list),)*
-                "machine_belt", "machine_belt_angle",
+                "machine_belt", "machine_belt_angle", "machine_disallowed_areas",
             ];
             pub fn new(m: &Map<String, Json>) -> Cfg {
-                Cfg {
-                    $($um: (number(m, stringify!($um)) * 1000.0).round() as C,)*
+                let mut c = Cfg {
+                    $($um: crate::mesh::micron(number(m, stringify!($um))),)*
                     $($num: number(m, stringify!($num)),)*
                     $($pct: number(m, stringify!($pct)) / 100.0,)*
                     $($int: number(m, stringify!($int)) as i64,)*
@@ -36,10 +47,68 @@ macro_rules! settings {
                         a if a > 5.0 && a < 85.0 => a,
                         _ => 45.0,
                     }),
+                    wall_split_middle: {
+                        let (e, w) = (number(m, "min_even_wall_line_width"), number(m, "wall_line_width_0"));
+                        threshold(|p| p * (2.0 * e - w) / w)
+                    },
+                    wall_add_middle: {
+                        let (o, w) = (number(m, "min_odd_wall_line_width"), number(m, "wall_line_width_x"));
+                        threshold(|p| p * o / w)
+                    },
+                    layer_height_mm: number(m, "layer_height"),
+                    disallowed: areas(m, "machine_disallowed_areas"),
+                    roofing_differs: differs(m, "roofing"),
+                    flooring_differs: differs(m, "flooring"),
+                    wall_small_area: (number(m, "wall_line_width_0") / 2.0).powi(2),
+                };
+                // What the original does not know it takes for a skirt.
+                if !["skirt", "brim", "raft", "none"].contains(&c.adhesion_type.as_str()) {
+                    c.adhesion_type = "skirt".into();
                 }
+                c
             }
         }
     };
+}
+
+/// Outlines given in millimetres
+fn areas(m: &Map<String, Json>, k: &str) -> Vec<Poly> {
+    let own;
+    let v = match m.get(k) {
+        Some(Json::String(s)) => {
+            own = serde_json::from_str(s).unwrap_or(Json::Null);
+            &own
+        }
+        Some(v) => v,
+        None => return vec![],
+    };
+    let at = |p: &Json| {
+        let um = |i| p.get(i).and_then(Json::as_f64).map(crate::mesh::micron);
+        Some(pt(um(0)?, um(1)?))
+    };
+    let one = |p: &Json| p.as_array().into_iter().flatten().filter_map(at).collect();
+    v.as_array().into_iter().flatten().map(one).collect()
+}
+
+/// `roofFloorSettingsEqual`, the other way round
+fn differs(m: &Map<String, Json>, kind: &str) -> bool {
+    let other = |a: &str, b: &str| (number(m, a) - number(m, b)).abs() >= f64::EPSILON;
+    let mut any = other(&format!("{kind}_line_width"), "line_width");
+    any |= other(&format!("{kind}_material_flow"), "skin_material_flow");
+    for of in ["speed", "acceleration", "jerk"] {
+        any |= other(&format!("{of}_{kind}"), &format!("{of}_topbottom"));
+    }
+    for of in ["wall_0_material_flow", "wall_x_material_flow", "speed_wall_0", "speed_wall_x"] {
+        any |= other(&format!("{of}_{kind}"), of);
+    }
+    for of in ["acceleration_wall_0", "acceleration_wall_x", "jerk_wall_0", "jerk_wall_x"] {
+        any |= other(&format!("{of}_{kind}"), of);
+    }
+    any |= kind == "roofing" && number(m, "material_delta_temperature_roofing") != 0.0;
+    any |= word(m, &format!("{kind}_pattern")) != word(m, "top_bottom_pattern");
+    any |= truth(m, &format!("{kind}_monotonic")) != truth(m, "skin_monotonic");
+    let (a, b) = (list(m, &format!("{kind}_angles")), list(m, "skin_angles"));
+    any || a.len() != b.len() || a.iter().zip(&b).any(|(a, b)| (a - b).abs() >= f64::EPSILON)
 }
 
 fn number(m: &Map<String, Json>, k: &str) -> f64 {
@@ -79,19 +148,39 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
+        multiple_mesh_overlap
+        cross_infill_pocket_size
+        flooring_line_width support_z_seam_min_distance small_feature_max_length scarf_joint_seam_length scarf_split_distance
+        wall_0_speed_split_distance cool_min_layer_time_overhang_min_segment_length bridge_wall_max_deviation
+        raft_interface_z_offset raft_surface_z_offset raft_base_infill_overlap_mm raft_interface_infill_overlap_mm
+        raft_surface_infill_overlap_mm machine_height sub_div_rad_add machine_extruder_start_pos_x
+        machine_extruder_start_pos_y extruder_prime_pos_x extruder_prime_pos_y extruder_prime_pos_z
+        wipe_hop_amount wipe_brush_pos_x wipe_move_distance
+        draft_shield_dist draft_shield_height brim_inside_margin
+        raft_base_smoothing raft_interface_smoothing raft_surface_smoothing
+        support_bottom_stair_step_width support_conical_min_width support_wall_thickness
+        gradual_support_infill_step_height support_infill_sparse_thickness
+        support_base_outside_width support_outside_base_height support_base_inside_width support_inside_base_height
+        brim_width raft_base_margin raft_interface_margin raft_surface_margin
+        machine_nozzle_offset_x machine_nozzle_offset_y
+        support_tower_diameter support_tower_maximum_supported_diameter
         support_tree_tip_diameter support_tree_branch_diameter support_tree_max_diameter support_tree_bp_diameter
-        support_tree_branch_reach_limit
+        support_tree_branch_reach_limit support_tree_min_height_to_model support_enlarged_wall_thickness
+        support_tree_max_diameter_increase_by_merges_when_support_to_model
         machine_width machine_depth machine_nozzle_size machine_nozzle_tip_outer_diameter
         layer_height layer_height_0 layer_0_z_overlap wall_line_width_0 wall_line_width_x skin_line_width
         infill_line_width skirt_brim_line_width support_line_width support_roof_line_width support_bottom_line_width
-        roofing_line_width ironing_line_spacing ironing_inset
-        xy_offset xy_offset_layer_0 hole_xy_offset wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
+        mold_width mold_roof_height adaptive_layer_height_variation adaptive_layer_height_variation_step
+        adaptive_layer_height_threshold
+        line_width infill_start_move_inwards_length infill_end_move_inwards_length roofing_line_width ironing_line_spacing ironing_inset
+        xy_offset xy_offset_layer_0 hole_xy_offset hole_xy_offset_max_diameter wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
         min_feature_size min_bead_width wall_transition_length min_even_wall_line_width min_odd_wall_line_width
         min_wall_line_width wall_transition_filter_distance wall_transition_filter_deviation
+        meshfix_fluid_motion_shift_distance meshfix_fluid_motion_small_distance
         meshfix_maximum_resolution meshfix_maximum_deviation meshfix_maximum_travel_resolution
         minimum_polygon_circumference z_seam_x z_seam_y
         top_skin_preshrink bottom_skin_preshrink top_skin_expand_distance bottom_skin_expand_distance
-        min_skin_width_for_expansion skin_overlap_mm small_skin_width roofing_expansion
+        min_skin_width_for_expansion skin_overlap_mm small_skin_width roofing_expansion top_bottom_skin_merge_distance infill_sparse_thickness
         infill_line_distance infill_overlap_mm infill_offset_x infill_offset_y gradual_infill_step_height
         minimum_infill_line_length
         retraction_min_travel retraction_hop retraction_combing_max_distance retraction_combing_avoid_distance
@@ -108,9 +197,31 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        lightning_infill_overhang_angle lightning_infill_prune_angle lightning_infill_straightening_angle
+        support_lightning_overhang_angle support_lightning_prune_angle support_lightning_straightening_angle
+        material_delta_temperature_roofing
+        coasting_volume coasting_min_volume
+        mold_angle conical_overhang_angle conical_overhang_hole_size
+        build_volume_temperature skin_support_speed skin_support_fan_speed wall_0_acceleration wall_0_deceleration seam_overhang_angle
+        cool_min_layer_time_overhang cool_min_temperature material_initial_print_temperature
+        material_extrusion_cool_down_speed machine_nozzle_heat_up_speed machine_nozzle_cool_down_speed
+        speed_flooring speed_wall_0_roofing speed_wall_x_roofing speed_wall_0_flooring speed_wall_x_flooring
+        acceleration_flooring acceleration_wall_0_roofing acceleration_wall_x_roofing acceleration_wall_0_flooring
+        acceleration_wall_x_flooring jerk_flooring jerk_wall_0_roofing jerk_wall_x_roofing jerk_wall_0_flooring
+        jerk_wall_x_flooring raft_base_acceleration raft_interface_acceleration raft_surface_acceleration
+        max_extrusion_before_wipe wipe_retraction_amount wipe_retraction_retract_speed wipe_retraction_prime_speed
+        wipe_retraction_extra_prime_amount wipe_hop_speed wipe_pause
+        flow_warn_limit flow_anomaly_limit print_temp_warn_limit print_temp_anomaly_limit bv_temp_warn_limit
+        bv_temp_anomaly_limit machine_extruders_shared_nozzle_initial_retraction machine_extruder_start_code_duration
+        max_flow_acceleration layer_0_max_flow_acceleration gradual_flow_discretisation_step_size
+        reset_flow_duration raft_base_jerk raft_interface_jerk raft_surface_jerk flow_rate_max_extrusion_offset
+        support_bottom_stair_step_min_slope support_conical_angle
+        support_outside_base_curve_magnitude support_inside_base_curve_magnitude
+        infill_support_angle
+        support_tower_roof_angle
         support_tree_angle support_tree_angle_slow support_tree_branch_diameter_angle support_tree_top_rate
         support_brim_minimum_hole_area
-        wall_transition_angle min_infill_area minimum_support_area minimum_roof_area minimum_bottom_area
+        meshfix_fluid_motion_angle wall_transition_angle min_infill_area minimum_support_area minimum_roof_area minimum_bottom_area
         meshfix_maximum_extrusion_area_deviation support_angle
         material_diameter material_print_temperature material_print_temperature_layer_0
         material_bed_temperature material_bed_temperature_layer_0
@@ -134,6 +245,13 @@ settings! {
         wall_overhang_angle bridge_skin_support_threshold machine_belt_advance_after
     }
     pct {
+        coasting_speed
+        build_volume_fan_speed build_volume_fan_speed_0 skin_support_density skin_support_material_flow wall_0_start_speed_ratio wall_0_end_speed_ratio
+        small_feature_speed_factor small_feature_speed_factor_0 scarf_joint_seam_start_height_ratio
+        wall_0_material_flow_roofing wall_x_material_flow_roofing wall_0_material_flow_flooring
+        wall_x_material_flow_flooring flooring_material_flow retraction_during_travel_ratio prime_during_travel_ratio
+        raft_base_fan_speed raft_interface_fan_speed raft_surface_fan_speed flow_rate_extrusion_offset_factor
+        bridge_wall_coast
         initial_layer_line_width_factor material_flow_layer_0 wall_0_material_flow wall_x_material_flow
         wall_0_material_flow_layer_0 wall_x_material_flow_layer_0 skin_material_flow_layer_0
         skin_material_flow roofing_material_flow infill_material_flow
@@ -145,17 +263,37 @@ settings! {
         material_shrinkage_percentage_xy material_shrinkage_percentage_z speed_equalize_flow_width_factor
     }
     int {
-        wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count
+        infill_multiplier support_infill_multiplier         build_volume_fan_nr build_fan_full_layer support_zag_skip_count support_infill_density_multiplier_initial_layer raft_base_wall_count
+        raft_interface_wall_count raft_surface_wall_count machine_extruder_cooling_fan_number
+        gradual_support_infill_steps wipe_repeat_count
+        wall_line_count bottom_layers top_layers initial_bottom_layers roofing_layer_count flooring_layer_count
         skin_outline_count infill_wall_line_count gradual_infill_steps
         wall_distribution_count speed_slowdown_layers retraction_count_max cool_fan_full_layer
         skirt_line_count brim_line_count raft_interface_layers raft_surface_layers skirt_height
-        support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
+        support_tree_smooth_layers support_wall_thickness_bottom_layers support_wall_thickness_top_layers
+        support_wall_thickness_layer_smooth support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        clean_between_layers wipe_retraction_enable wipe_hop_enable ppr_enable
+        prime_blob_enable extruder_prime_pos_abs machine_extruders_share_nozzle
+        coasting_enable gradual_flow_enabled machine_use_extruder_offset_to_offset_coords
+        connect_infill_polygons connect_skin_polygons carve_multiple_volumes alternate_carve_order
+        mold_enabled conical_overhang_enabled adaptive_layer_height_enabled
+        machine_heated_build_volume infill_enable_travel_optimization skin_support_interlace_lines material_alternate_walls
+        machine_start_gcode_first ironing_monotonic support_z_seam_away_from_model support_skip_some_zags
+        smooth_spiralized_contours retraction_hop_only_when_collides raft_surface_monotonic
+        machine_scale_fan_speed_zero_to_one machine_nozzle_temp_enabled machine_extruders_share_heater
+        keep_retracting_during_travel group_outer_walls flooring_monotonic comment_material brim_smart_ordering
+        bridge_interlace_lines
+        draft_shield_enabled brim_replaces_support
+        raft_base_remove_inside_corners raft_interface_remove_inside_corners raft_surface_remove_inside_corners
+        support_conical_enabled support_outer_brim_enable
+        infill_support_enabled
+        support_use_towers
         support_tree_limit_branch_reach
         machine_center_is_zero machine_heated_bed relative_extrusion machine_firmware_retract
         material_bed_temp_prepend material_print_temp_prepend material_bed_temp_wait material_print_temp_wait
-        meshfix_union_all meshfix_union_all_remove_holes
+        meshfix_union_all meshfix_fluid_motion_enabled meshfix_union_all_remove_holes meshfix_extensive_stitching meshfix_keep_open_polygons
         alternate_extra_perimeter fill_outline_gaps optimize_wall_printing_order z_seam_relative z_seam_on_vertex
         infill_before_walls zig_zaggify_infill skin_no_small_gaps_heuristic small_skin_on_surface
         skin_monotonic roofing_monotonic ironing_enabled ironing_only_highest_layer
@@ -169,14 +307,19 @@ settings! {
         skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
+        material_guid machine_nozzle_id infill_start_end_preference travel_retract_before_outer_wall machine_extruder_prestart_code
+        machine_extruder_start_code machine_extruder_end_code flooring_pattern
+        draft_shield_height_limitation
+        machine_shape
         filament_type filament_colour
         machine_name machine_gcode_flavor machine_start_gcode machine_end_gcode
-        slicing_tolerance adhesion_type z_seam_type z_seam_corner inset_direction initial_layer_inset_direction
+        magic_mesh_surface_mode slicing_tolerance adhesion_type z_seam_type z_seam_corner inset_direction initial_layer_inset_direction
         infill_pattern top_bottom_pattern top_bottom_pattern_0 roofing_pattern ironing_pattern
         retraction_combing support_type support_structure support_pattern support_roof_pattern support_bottom_pattern
-        support_xy_overrides_z brim_location
+        support_tree_rest_preference support_interface_priority support_xy_overrides_z brim_location
     }
     list {
+        flooring_angles
         wall_overhang_speed_factors
         infill_angles skin_angles roofing_angles support_infill_angles support_roof_angles
         support_bottom_angles
@@ -207,17 +350,28 @@ impl Cfg {
             width_x: wide(self.wall_line_width_x),
             thin_walls: self.fill_outline_gaps,
             min_feature: self.min_feature_size,
+            mend_feature: self.min_feature_size,
             min_bead: self.min_bead_width,
-            transition_angle: self.wall_transition_angle.to_radians(),
+            transition_angle: radians(self.wall_transition_angle),
             transition_length: self.wall_transition_length,
-            min_even: self.min_even_wall_line_width,
-            min_odd: self.min_odd_wall_line_width,
-            min_wall: self.min_wall_line_width,
+            split_middle: self.wall_split_middle,
+            add_middle: self.wall_add_middle,
             distribution: self.wall_distribution_count as i32,
             filter_distance: self.wall_transition_filter_distance,
             filter_deviation: self.wall_transition_filter_deviation,
+            stitch: self.wall_line_width_x - 1,
+            min_wall: self.min_wall_line_width,
+            small_area: self.wall_small_area,
             simplify: self.simplify(),
+            fluid: self.meshfix_fluid_motion_enabled.then(|| {
+                let max = radians(self.meshfix_fluid_motion_angle).cos();
+                (self.meshfix_fluid_motion_shift_distance, self.meshfix_fluid_motion_small_distance, max)
+            }),
         }
+    }
+    /// Whether lines that enclose nothing are printed as well
+    pub fn has_surfaces(&self) -> bool {
+        matches!(self.magic_mesh_surface_mode.as_str(), "surface" | "both")
     }
     pub fn first_width(&self, w: C, layer: usize) -> C {
         if layer == 0 && self.belt.is_none() {
