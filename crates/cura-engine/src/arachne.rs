@@ -7,6 +7,7 @@
 
 use crate::beading::{Beading, Strategy};
 use crate::geo::*;
+use crate::layer_plan::lerp_pt;
 use boostvoronoi::prelude::{Builder, Cell, SourceCategory};
 use smallvec::SmallVec;
 use std::cmp::Reverse;
@@ -167,20 +168,26 @@ struct Graph<'a> {
     built: (usize, usize),
 }
 
+impl<'a> Graph<'a> {
+    fn new(s: &'a Settings<'a>) -> Graph<'a> {
+        Graph {
+            n: vec![],
+            e: vec![],
+            s,
+            mids: vec![],
+            ends: vec![],
+            beadings: vec![],
+            junctions: vec![],
+            next_id: 0,
+            out: vec![],
+            built: (0, 0),
+        }
+    }
+}
+
 /// The walls inside `outline`, from the outer one in.
 pub fn walls(outline: &Shape, s: &Settings) -> Vec<Vec<Line>> {
-    let mut g = Graph {
-        n: vec![],
-        e: vec![],
-        s,
-        mids: vec![],
-        ends: vec![],
-        beadings: vec![],
-        junctions: vec![],
-        next_id: 0,
-        out: vec![],
-        built: (0, 0),
-    };
+    let mut g = Graph::new(s);
     if !g.construct(outline) {
         return vec![];
     }
@@ -190,6 +197,142 @@ pub fn walls(outline: &Shape, s: &Settings) -> Vec<Vec<Line>> {
     g.make_transitions();
     g.make_lines();
     g.out
+}
+
+/// One side of an area with the ways from its ends into the middle: a quad, or a triangle where those meet
+struct Quad {
+    from: Pt,
+    to: Pt,
+    /// Where the way in from `from` ends, and that from `to` if it is a quad
+    inner: Pt,
+    other: Option<Pt>,
+    /// Where one gets deeper inside from there
+    node: u32,
+    /// Along the inner side of a quad: from, to and the node there
+    up: Option<(Pt, Pt, u32)>,
+}
+
+/// Ways from the edge of an area to its middle, for infill that starts and ends in the inside
+pub struct Inwards {
+    quads: Vec<Quad>,
+    /// From each node, where the first way inwards leads
+    up: Vec<u32>,
+    at: Vec<Pt>,
+}
+
+impl Inwards {
+    pub fn new(area: &Shape) -> Inwards {
+        let beads = Strategy {
+            outer: 0,
+            inner: 0,
+            split_middle: 0.0,
+            add_middle: 0.0,
+            transition_length: 0,
+            transition_angle: 0.0,
+            distribution_radius: 0,
+            min_variable_ratio: 0.0,
+            widening: None,
+            outer_inset: 0,
+            inner_inset: 0,
+            max: 0,
+        };
+        let s = Settings { beads: &beads, step: 800, filter_dist: 0, filter_deviation: 0, propagation_dist: 0 };
+        let mut g = Graph::new(&s);
+        if !g.construct(area) {
+            return Inwards { quads: vec![], up: vec![], at: vec![] };
+        }
+        let mut up = vec![NONE; g.n.len()];
+        let mut quads = vec![];
+        let rises = |e: u32| e != NONE && g.to(e).r > g.from(e).r;
+        for e in (0..g.e.len()).map(|k| g.nth_edge(k)).filter(|&e| !g.edge(e).dead) {
+            let from = g.edge(e).from as usize;
+            if up[from] == NONE && rises(e) {
+                up[from] = g.edge(e).to;
+            }
+            if g.edge(e).prev != NONE {
+                continue;
+            }
+            let next = g.edge(e).next;
+            let (mut end, mut n) = (e, 1);
+            while g.edge(end).next != NONE {
+                (end, n) = (g.edge(end).next, n + 1);
+            }
+            let quad = n != 2 && next != NONE;
+            let climb = [next, if quad { g.edge(next).twin } else { NONE }].into_iter().find(|&e| quad && rises(e));
+            quads.push(Quad {
+                from: g.from(e).p,
+                to: g.to(end).p,
+                inner: g.to(e).p,
+                other: quad.then(|| g.to(next).p),
+                node: g.edge(e).to,
+                up: climb.map(|e| (g.from(e).p, g.to(e).p, g.edge(e).to)),
+            });
+        }
+        Inwards { quads, up, at: g.n.iter().map(|n| n.p).collect() }
+    }
+
+    /// `makeInwardsMove`: a way of some length from a point on the edge to the middle
+    pub fn way(&self, start: Pt, length: C) -> Poly {
+        let mut best: Option<(C, &Quad, f64)> = None;
+        for q in &self.quads {
+            let (d, t) = if q.from == q.to {
+                (dist2(start, q.from), 0.5)
+            } else {
+                let side = sub(q.to, q.from);
+                let t = sub(start, q.from).dot(side) as f64 / side.len2() as f64;
+                let near = if t < 0.0 {
+                    q.from
+                } else if t > 1.0 {
+                    q.to
+                } else {
+                    lerp_pt(q.from, q.to, t)
+                };
+                (dist2(start, near), t)
+            };
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, q, t));
+            }
+        }
+        let Some((d, q, t)) = best else { return vec![] };
+        let mut left = (length as f64 - (d as f64).sqrt()) as C;
+        if left <= 0 {
+            return vec![];
+        }
+        let inner = q.other.map_or(q.inner, |o| lerp_pt(q.inner, o, t));
+        let along = |v: V, l: C| {
+            let (x, y) = (v.x as f64, v.y as f64);
+            let long = (x * x + y * y).sqrt();
+            V { x: near(x / long * l as f64), y: near(y / long * l as f64) }
+        };
+        let far = dist(inner, start);
+        if far > left {
+            return vec![add(start, along(sub(inner, start), left))];
+        }
+        left -= far;
+        let mut out = vec![inner];
+        let mut climb = |from: Pt, (a, b): (Pt, Pt), left: &mut C| {
+            let l = dist(b, from).min(*left);
+            if a != b {
+                out.push(add(from, along(sub(b, a), l)));
+            }
+            *left -= l;
+        };
+        let mut node = if q.other.is_none() {
+            q.node
+        } else if let Some((a, b, n)) = q.up {
+            climb(inner, (a, b), &mut left);
+            n
+        } else {
+            NONE
+        };
+        while left > 0 && node != NONE && self.up[node as usize] != NONE {
+            let next = self.up[node as usize];
+            let (a, b) = (self.at[node as usize], self.at[next as usize]);
+            climb(a, (a, b), &mut left);
+            node = next;
+        }
+        out
+    }
 }
 
 impl Graph<'_> {

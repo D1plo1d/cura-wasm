@@ -1,6 +1,6 @@
 //! What is printed on a layer, line after line, and the travel in between: CuraEngine's `LayerPlan`, step for step.
 
-use crate::arachne::Line;
+use crate::arachne::{Inwards, Line};
 use crate::cfg::Cfg;
 use crate::comb::{self, Comb};
 use crate::config::{Config, Configs};
@@ -259,6 +259,8 @@ pub struct Lines<'a> {
     pub before: Vec<(u32, u32)>,
     /// Up to which distance travel ignores what is in the way
     pub max_ignored: Option<C>,
+    /// How far lines start and end inside, and the ways there
+    pub inwards: Option<(C, C, &'a Inwards)>,
 }
 impl Lines<'_> {
     pub fn new(fill: Fill) -> Self {
@@ -272,7 +274,37 @@ impl Lines<'_> {
             reverse: false,
             before: vec![],
             max_ignored: None,
+            inwards: None,
         }
+    }
+}
+
+/// A line with a way from and to the inside, and where it starts
+fn with_ways_in(path: &Path, (first, last, ways): (C, C, &Inwards)) -> (Poly, usize) {
+    let (p, at) = (&path.points[..], path.start);
+    let start = p[at];
+    let end = p[if path.closed {
+        at
+    } else if at == 0 {
+        p.len() - 1
+    } else {
+        0
+    }];
+    let way = |p: Pt, l: C| if l > 0 { ways.way(p, l) } else { vec![] };
+    let mut to = way(start, first);
+    let mut back = if last == first && start == end { to.clone() } else { way(end, last) };
+    if path.closed {
+        to.reverse();
+        let first = at + back.len();
+        ([&p[..at], &back, &to, &p[at..]].concat(), first)
+    } else if at == 0 {
+        to.reverse();
+        ([&to, p, &back].concat(), 0)
+    } else {
+        back.reverse();
+        let all = [&back, p, &to].concat();
+        let first = all.len() - 1;
+        (all, first)
     }
 }
 
@@ -640,6 +672,35 @@ impl<'a> LayerPlan<'a> {
         let paths = o.optimize(s.iter().enumerate().map(|(i, p)| Path::new(&p[..], i, true)).collect());
         self.travel(paths[0].points[paths[0].start]);
         self.rings_in_order(paths, config, &Rings::default());
+    }
+
+    /// The same if lines have ways inwards at their ends: rings become lines, which are still to be printed. `shut` as
+    /// in `Filled`.
+    pub fn opened_rings(&self, s: &Shape, shut: &[bool], near: Option<Pt>, reverse: bool) -> Vec<Poly> {
+        if s.is_empty() {
+            return vec![];
+        }
+        let mut o = Order { reverse, ..Order::new(near.unwrap_or(self.at()), Seam::SHORTEST) };
+        let paths = o.optimize(s.iter().enumerate().map(|(i, p)| Path::new(&p[..], i, true)).collect());
+        let open = |p: &Path| {
+            let mut l = s.0[p.id].clone();
+            let shut = shut[p.id];
+            if l.len() >= 3 + shut as usize && p.start > 0 && p.start < l.len() {
+                if shut {
+                    l.pop();
+                }
+                let k = p.start.min(l.len());
+                l.rotate_left(k);
+                if shut {
+                    l.push(l[0]);
+                }
+            }
+            if !shut {
+                l.push(l[0]);
+            }
+            l
+        };
+        paths.iter().map(open).collect()
     }
 
     fn rings_in_order(&mut self, mut paths: Vec<Path>, config: &Config, r: &Rings) {
@@ -1151,12 +1212,13 @@ impl<'a> LayerPlan<'a> {
         let how = How { fan: l.fan, ..PLAIN };
         let none = How { flow: 0.0, ..how };
         for (k, path) in paths.iter().enumerate() {
-            let p = &path.points;
-            let n = p.len();
-            if n < least(path.id) {
+            if path.points.len() < least(path.id) {
                 continue;
             }
-            let start = p[path.start];
+            let longer = l.inwards.map(|w| with_ways_in(path, w));
+            let (p, first) = longer.as_ref().map_or((&path.points[..], path.start), |l| (&l.0[..], l.1));
+            let n = p.len();
+            let start = p[first];
             if dist2(self.at(), start) < half * half {
                 self.line_over(start.into(), config, l.overrides, &none);
             } else {
@@ -1168,11 +1230,11 @@ impl<'a> LayerPlan<'a> {
             let mut p0 = start;
             for i in 0..n {
                 let p1 = if path.closed {
-                    p[(path.start + i + 1) % n]
-                } else if path.start == 0 {
+                    p[(first + i + 1) % n]
+                } else if first == 0 {
                     p[i]
                 } else {
-                    p[path.start - i]
+                    p[first - i]
                 };
                 if dist2(p1, p0) >= EPS * EPS {
                     self.line_over(p1.into(), config, l.overrides, &how);
@@ -1180,7 +1242,7 @@ impl<'a> LayerPlan<'a> {
                 }
             }
             if l.wipe != 0 && length(p, false) > config.width * 2 {
-                let (p1, p0) = if path.start == 0 { (p[n - 1], p[n.max(2) - 2]) } else { (p[0], p[1.min(n - 1)]) };
+                let (p1, p0) = if first == 0 { (p[n - 1], p[n.max(2) - 2]) } else { (p[0], p[1.min(n - 1)]) };
                 let wide = config.width * config.width * 4;
                 let near = paths.get(k + 1).is_some_and(|q| dist2(q.points[q.start], p1) <= wide);
                 if !near {

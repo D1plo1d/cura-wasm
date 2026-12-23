@@ -3,7 +3,7 @@
 use crate::connect::connect;
 use crate::rand::Rand;
 use crate::adhesion::{shield_layers, Adhesion};
-use crate::arachne::Line;
+use crate::arachne::{Inwards, Line};
 use crate::areas::{self, Belt, Heights, Layer, Part, REACH};
 use crate::bridge::{self, infill_angles, skin_angles};
 use crate::cfg::Cfg;
@@ -56,6 +56,8 @@ pub struct Made {
 #[derive(Clone, Default)]
 struct PartFill {
     lines: Vec<Poly>,
+    /// What was left for the pattern, if lines are to start or end further inside
+    inner: Shape,
     rings: Shape,
     /// As in `Filled`
     shut: Vec<bool>,
@@ -911,6 +913,18 @@ impl<'a> Scene<'a> {
         (if whole { far / 2 } else { far }, far / 2)
     }
 
+    /// Whether infill lines start or end further inside
+    fn inwards(&self) -> bool {
+        self.c.infill_start_move_inwards_length > 0 || self.c.infill_end_move_inwards_length > 0
+    }
+    fn ways_in(&self, inner: &Shape) -> Option<Inwards> {
+        self.inwards().then(|| Inwards::new(&crate::walls::mend(inner, &self.c.walls(false))))
+    }
+    fn lengths_in<'b>(&self, ways: &'b Option<Inwards>) -> Option<(C, C, &'b Inwards)> {
+        let c = self.c;
+        ways.as_ref().map(|w| (c.infill_start_move_inwards_length, c.infill_end_move_inwards_length, w))
+    }
+
     /// `processMultiLayerInfill`: lines as thick as several layers
     fn thick_infill(&self, l: &mut LayerPlan, m: usize, i: usize, k: usize, near: Option<Pt>) -> bool {
         let c = self.c;
@@ -923,11 +937,16 @@ impl<'a> Scene<'a> {
         for n in 1..part.densities[0].len() {
             let config = l.configs.infill.times(n + 1);
             let mut f = Filled::default();
+            let mut inner = Shape::new();
             for d in (0..=last).rev() {
                 let Some(area) = part.densities[d].get(n) else { continue };
                 let (distance, shift) = self.spacing(d, last);
                 let p = Infill { shift, ..self.infill_pattern(m, config.width, distance, l.z, i) };
-                f.add(p.generate(area, &c.walls(false), &Shape::new(), c.minimum_infill_line_length));
+                let g = p.generate(area, &c.walls(false), &Shape::new(), c.minimum_infill_line_length);
+                if self.inwards() {
+                    inner = inner.union(&g.inner);
+                }
+                f.add(g);
                 if c.connect_infill_polygons {
                     connect(&mut f.polygons, &mut f.shut, &mut vec![], config.width);
                 }
@@ -937,7 +956,12 @@ impl<'a> Scene<'a> {
             }
             any = true;
             l.set_inside(true);
-            l.infill_rings(&f.polygons, &config, None, false);
+            let ways = self.ways_in(&inner);
+            if ways.is_some() {
+                f.lines.extend(l.opened_rings(&f.polygons, &f.shut, None, false));
+            } else {
+                l.infill_rings(&f.polygons, &config, None, false);
+            }
             if !f.lines.is_empty() {
                 let mut o = Lines::new(if c.zig_zaggify_infill || c.infill_pattern == "zigzag" {
                     Fill::PolyLines
@@ -945,6 +969,7 @@ impl<'a> Scene<'a> {
                     Fill::Lines
                 });
                 o.optimize_travel = c.infill_enable_travel_optimization;
+                o.inwards = self.lengths_in(&ways);
                 if c.infill_start_end_preference == "start_random" {
                     o.near = Some(f.lines[Rand::new(i as C).next() % f.lines.len()][0]);
                 } else {
@@ -1053,6 +1078,9 @@ impl<'a> Scene<'a> {
             out.lines.extend(f.lines);
             out.rings.push_all(&f.polygons);
             out.shut.extend(&f.shut);
+            if self.inwards() {
+                out.inner = out.inner.union(&f.inner);
+            }
             if c.connect_infill_polygons {
                 connect(&mut out.rings, &mut out.shut, &mut f.walls, width);
             }
@@ -1233,22 +1261,26 @@ impl<'a> Scene<'a> {
         let wide = if c.skin_support_density > 0.0 { (config.width as f64 / c.skin_support_density) as C } else { 0 };
         let fan = if c.cool_fan_enabled { c.skin_support_fan_speed } else { -1.0 };
         let count = parts.len();
+        let ways = if parts.iter().any(|p| matches!(p, What::Lines | What::Rings)) { self.ways_in(&f.inner) } else { None };
         for (n, p) in parts.into_iter().enumerate() {
             let (near, reverse) = match near_end {
                 Some(e) if n + 1 == count => (Some(e), true),
                 _ if n == 0 => (near_start, false),
                 _ => (None, false),
             };
+            let o = Lines {
+                optimize_travel: c.infill_enable_travel_optimization,
+                wipe: if straight(&c.infill_pattern) { c.infill_wipe_dist } else { 0 },
+                near,
+                reverse,
+                inwards: self.lengths_in(&ways),
+                ..Lines::new(fill_of(&c.infill_pattern))
+            };
             match p {
-                What::Lines => {
-                    let o = Lines {
-                        optimize_travel: c.infill_enable_travel_optimization,
-                        wipe: if straight(&c.infill_pattern) { c.infill_wipe_dist } else { 0 },
-                        near,
-                        reverse,
-                        ..Lines::new(fill_of(&c.infill_pattern))
-                    };
-                    l.lines(&lines, &config, &o);
+                What::Lines => l.lines(&lines, &config, &o),
+                What::Rings if ways.is_some() => {
+                    let open = l.opened_rings(&f.rings, &f.shut, near, reverse);
+                    l.lines(&open, &config, &o);
                 }
                 What::Rings => l.infill_rings(&f.rings, &config, near, reverse),
                 What::Walls => {

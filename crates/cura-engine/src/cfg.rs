@@ -160,7 +160,7 @@ settings! {
         infill_line_width skirt_brim_line_width support_line_width support_roof_line_width support_bottom_line_width
         mold_width mold_roof_height adaptive_layer_height_variation adaptive_layer_height_variation_step
         adaptive_layer_height_threshold
-        line_width roofing_line_width ironing_line_spacing ironing_inset
+        line_width infill_start_move_inwards_length infill_end_move_inwards_length roofing_line_width ironing_line_spacing ironing_inset
         xy_offset xy_offset_layer_0 hole_xy_offset hole_xy_offset_max_diameter wall_0_inset wall_x_inset wall_0_wipe_dist infill_wipe_dist
         min_feature_size min_bead_width wall_transition_length min_even_wall_line_width min_odd_wall_line_width
         min_wall_line_width wall_transition_filter_distance wall_transition_filter_deviation
