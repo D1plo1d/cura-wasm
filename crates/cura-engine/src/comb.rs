@@ -1,6 +1,8 @@
 //! Travel that stays inside what has been printed, or goes around it: CuraEngine's `Comb`,
 //! `LinePolygonsCrossings` and what they need of `PolygonUtils`, step for step.
 
+use crate::memo::{self, Key};
+use std::sync::Arc;
 use crate::geo::*;
 
 /// Outlines and a grid to find their sides by place: `createLocToLineGrid`
@@ -551,9 +553,12 @@ struct Parts {
 }
 
 impl Parts {
-    fn new(s: &Shape, size: C) -> Parts {
-        let (shape, parts) = s.parts_view();
-        Parts { edges: Edges::new(shape, size), parts }
+    fn new(s: &Shape, size: C) -> Arc<Parts> {
+        let make = || {
+            let (shape, parts) = s.parts_view();
+            Parts { edges: Edges::new(shape, size), parts }
+        };
+        memo::shared(|| Key::new(8).num(size as u64).shape(s), make)
     }
     /// `getPartContaining`
     fn of(&self, k: usize) -> Option<usize> {
@@ -570,8 +575,8 @@ const OFF: C = 40;
 const IN: C = 100;
 
 pub struct Comb<'a> {
-    least: Parts,
-    best: Parts,
+    least: Arc<Parts>,
+    best: Arc<Parts>,
     /// `getLayerOutlines` of what is to be avoided
     outlines: Outlines<'a>,
     avoid: C,
@@ -661,7 +666,9 @@ impl<'a> Comb<'a> {
     /// `getBoundaryOutside` and its grid
     fn need_outside(&mut self) {
         if self.outside.is_empty() {
-            self.outside = (self.outlines)(self.supports).offset(self.avoid);
+            let all = (self.outlines)(self.supports);
+            self.outside =
+                memo::once(|| Key::new(7).num(self.avoid as u64).shape(&all), || all.offset(self.avoid));
         }
     }
     fn need_outside_edges(&mut self) {

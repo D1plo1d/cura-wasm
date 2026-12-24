@@ -1,5 +1,6 @@
 //! What is printed on each layer and in which order: CuraEngine's `FffGcodeWriter`, step for step.
 
+use crate::memo::{self, Key};
 use crate::adhesion::{shield_layers, Adhesion};
 use crate::arachne::{Inwards, Line};
 use crate::areas::{self, Belt, Heights, Layer, Part, REACH};
@@ -40,6 +41,8 @@ pub struct Scene<'a> {
     pub middles: &'a [Pt],
     pub middle: Pt,
     pub made: Made,
+    /// That of the ground this print stands on
+    pub id: u64,
 }
 
 /// Which nozzles print, and when
@@ -499,6 +502,17 @@ impl<'a> Scene<'a> {
 
     /// `computeCombBoundary`
     fn comb_boundary(&self, number: C, d: &dyn Fn(&Cfg) -> C) -> Shape {
+        let key = || {
+            let of = |c: &Cfg| (c.is_model(), c.retraction_combing.clone(), d(c));
+            let models: Vec<_> = self.cs.models.iter().map(of).collect();
+            Key::new(1).num(self.id).any(&(number, &self.cs.all.retraction_combing, models))
+        };
+        if number < 0 {
+            return self.comb_boundary_of(number, d);
+        }
+        memo::once(key, || self.comb_boundary_of(number, d))
+    }
+    fn comb_boundary_of(&self, number: C, d: &dyn Fn(&Cfg) -> C) -> Shape {
         let mode = self.cs.all.retraction_combing.as_str();
         if mode == "off" || (number < 0 && mode == "noskin") {
             return Shape::new();
@@ -1018,6 +1032,7 @@ impl<'a> Scene<'a> {
             _ => None,
         };
         let seam_overhang = std::mem::take(&mut l.seam_overhang);
+        let seam_overhang = seam_overhang.index();
         let configs = l.configs.models[m].clone();
         let two = |c: &'_ [Config; 2]| -> [Config; 2] { *c };
         let (w, r, f, b) = (
@@ -1174,8 +1189,11 @@ impl<'a> Scene<'a> {
             if angle >= 90.0 {
                 return Shape::new();
             }
-            let s = firm.get_or_insert_with(|| below.offset(-half).offset(-half).offset(half));
-            s.offset((h as f64 * (angle * TAU / 360.0).tan()) as C + 10)
+            let by = (h as f64 * (angle * TAU / 360.0).tan()) as C + 10;
+            memo::once(
+                || Key::new(2).num(half as u64).num(by as u64).shape(&below),
+                || firm.get_or_insert_with(|| below.offset(-half).offset(-half).offset(half)).offset(by),
+            )
         };
         let mut overhangs = vec![];
         let speeds = &c.wall_overhang_speed_factors;
@@ -1339,10 +1357,13 @@ impl<'a> Scene<'a> {
 
     /// `partitionInfillBySkinAbove`: the areas under skin that nothing dense holds, the rest, and those between skins
     fn under_skin(&self, m: usize, i: usize, part: &Part, width: C) -> [Shape; 3] {
-        let c = self.of(m);
-        if !c.skin_support() || i == 0 {
+        if !self.of(m).skin_support() || i == 0 {
             return Default::default();
         }
+        let key = || Key::new(3).num(self.id).num(part as *const Part as u64).num(width as u64);
+        memo::once(key, || self.under_skin_of(m, i, part, width))
+    }
+    fn under_skin_of(&self, m: usize, i: usize, part: &Part, width: C) -> [Shape; 3] {
         let layers = &self.layers[m];
         let combined = |i: usize| {
             let mut all = Shape::new();
@@ -1809,7 +1830,7 @@ impl<'a> Scene<'a> {
         let exposed = if c.small_skin_on_surface || small <= 0 || kind == "concentric" {
             Shape::new()
         } else {
-            layer.top.union(&layer.bottom)
+            memo::once(|| Key::new(6).num(self.id).num(layer as *const Layer as u64), || layer.top.union(&layer.bottom))
         };
         let distance = (w as f64 / density) as C;
         let mut f = Infill {

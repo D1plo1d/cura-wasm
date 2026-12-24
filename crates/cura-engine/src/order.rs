@@ -99,7 +99,7 @@ pub struct Order<'a> {
     pub no_seams: Option<&'a Shape>,
     pub shortest_inner: bool,
     /// Where seams had better not be
-    pub overhang: Option<&'a Shape>,
+    pub overhang: Option<&'a Inside<'a>>,
     /// Where they were painted
     pub paint: Option<&'a Sight>,
     pub longest_first: bool,
@@ -782,7 +782,7 @@ pub struct InsetOrder<'a> {
     pub group_outer: bool,
     pub on_corners: bool,
     pub no_seams: Option<&'a Shape>,
-    pub overhang: Option<&'a Shape>,
+    pub overhang: Option<&'a Inside<'a>>,
     pub paint: Option<&'a Sight>,
     pub longest_first: bool,
     pub chance: Option<&'a Mutex<Rand>>,

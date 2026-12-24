@@ -122,7 +122,14 @@ fn paint(model: &Path) -> Option<cura_engine::paint::Paint> {
 }
 
 fn run(file: &Path, out: &str) {
-    use cura_engine::{mesh, Placed};
+    let (models, found, settings, paints) = read_run(file);
+    slice(&place(&models, found, &settings, paints), &settings, out);
+}
+
+type Found = Vec<(String, serde_json::Map<String, Json>)>;
+type Paints = Vec<Option<std::sync::Arc<cura_engine::paint::Paint>>>;
+fn read_run(file: &Path) -> (Vec<cura_engine::mesh::Model>, Found, cura_engine::cfg::Settings, Paints) {
+    use cura_engine::mesh;
     let mut settings = cura_engine::cfg::Settings::default();
     let mut found: Vec<(String, serde_json::Map<String, Json>)> = vec![];
     for (k, v) in read(file).as_object().unwrap() {
@@ -143,7 +150,17 @@ fn run(file: &Path, out: &str) {
     let load = |m: &String| mesh::Model::load(m, &fs::read(folder.join(m)).expect(m)).unwrap_or_else(|e| panic!("{m}: {e}"));
     let paints: Vec<_> = found.iter().map(|m| paint(&folder.join(&m.0)).map(std::sync::Arc::new)).collect();
     let models: Vec<mesh::Model> = found.iter().map(|m| load(&m.0)).collect();
-    let placed: Vec<Placed> = models
+    (models, found, settings, paints)
+}
+
+fn place<'a>(
+    models: &'a [cura_engine::mesh::Model],
+    found: Found,
+    settings: &cura_engine::cfg::Settings,
+    paints: Paints,
+) -> Vec<cura_engine::Placed<'a>> {
+    use cura_engine::{mesh, Placed};
+    models
         .iter()
         .zip(found)
         .zip(paints)
@@ -173,8 +190,49 @@ fn run(file: &Path, out: &str) {
             let name = name.trim_end_matches(".stl").to_string();
             Placed { model, place, name, own, paint }
         })
-        .collect();
-    slice(&placed, &settings, out);
+        .collect()
+}
+
+/// Slices the models of the first file for the printers of all of them, first together and then each alone, and says
+/// whether that made a difference.
+fn many(files: &[&str], alike: bool, check: bool) {
+    let first = Path::new(files[0]);
+    let (models, found, settings, paints) = read_run(first);
+    let placed = place(&models, found, &settings, paints);
+    let mut all: Vec<_> = files.iter().map(|f| read_run(Path::new(f)).2).collect();
+    if alike {
+        let (first, rest) = all.split_at_mut(1);
+        for s in rest {
+            s.shape_like(&first[0]);
+        }
+    }
+    let t = std::time::Instant::now();
+    let made = cura_engine::slice_for_all(&placed, &all, &|_, _| true);
+    let together = t.elapsed().as_secs_f64();
+    let (mut each, mut bad) = (vec![], 0);
+    if !check {
+        return println!("{} printers, {together:.2} s together", files.len());
+    }
+    for (k, (s, made)) in all.iter().zip(made).enumerate() {
+        let made = made.unwrap_or_else(|e| panic!("{e}"));
+        let t = std::time::Instant::now();
+        let moved: Vec<_> = placed
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                (m.place[9], m.place[10]) = (m.place[9] + made.moved[0], m.place[10] + made.moved[1]);
+                m
+            })
+            .collect();
+        let alone = cura_engine::slice(&moved, s, &|_, _| true).unwrap_or_else(|e| panic!("{e}"));
+        each.push(format!("{:.2}", t.elapsed().as_secs_f64()));
+        if alone.gcode != made.gcode {
+            bad += 1;
+            fs::write(format!("/tmp/many.{k}.together"), &made.gcode).unwrap();
+            fs::write(format!("/tmp/many.{k}.alone"), &alone.gcode).unwrap();
+        }
+    }
+    println!("{} printers, {bad} with differences; {together:.2} s together, alone {} s", files.len(), each.join(" + "));
 }
 type C = i64;
 
@@ -205,6 +263,8 @@ fn main() {
         (Some("resolve"), [data, printer]) => {
             println!("{}", file(resolve(Path::new(data), printer, &changes)));
         }
+        // The settings that only say how the printer moves, for `many`
+        (Some("moves"), []) => cura_engine::cfg::MOVES.iter().for_each(|k| println!("{k}")),
         // The settings that the engine never looks at
         (Some("idle"), [data]) => {
             let data = Path::new(data);
@@ -266,6 +326,10 @@ fn main() {
         }
         // What `CuraEngine slice -r` reads: the settings of the printer, its extruders and each model
         (Some("run"), [file, out]) => run(Path::new(file), out),
+        (Some("many"), files) if !files.is_empty() => {
+            let has = |k: &str| changes.iter().any(|c| c.0 == k);
+            many(files, has("alike"), !has("unchecked"))
+        }
         _ => {
             eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli run <settings.json> <out.gcode>\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>\ncura-cli idle <data>");
             std::process::exit(2);

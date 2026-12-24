@@ -1,5 +1,6 @@
 //! Fill patterns: CuraEngine's `Infill`, its zigzag connectors and its curved patterns, step for step.
 
+use crate::memo::{self, Key};
 use crate::arachne::Line;
 use crate::cross::Cross;
 use crate::dump;
@@ -168,10 +169,17 @@ impl Infill<'_> {
     /// `air`: where nothing is above or below, which keeps small parts there in the pattern. Islands with less than
     /// `least` of lines are left out.
     pub fn generate(&self, outline: &Shape, ws: &WallSettings, air: &Shape, least: C) -> Filled {
-        let mut out = Filled::default();
         if outline.is_empty() {
-            return out;
+            return Filled::default();
         }
+        if self.cubes.is_some() || self.cross.is_some() || self.trees.is_some() {
+            return self.make(outline, ws, air, least);
+        }
+        let key = || Key::new(5).num(least as u64).any(&(self, ws)).shape(outline).shape(air);
+        memo::once(key, || self.make(outline, ws, air, least))
+    }
+    fn make(&self, outline: &Shape, ws: &WallSettings, air: &Shape, least: C) -> Filled {
+        let mut out = Filled::default();
         // Walls of supports are not smoothed, but their concentric lines are.
         let own = WallSettings { fluid: ws.fluid.filter(|_| !self.support), ..*ws };
         let w = self.width;

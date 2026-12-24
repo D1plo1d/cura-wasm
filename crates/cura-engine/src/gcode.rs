@@ -31,6 +31,8 @@ pub struct Output {
     /// Where each layer begins in `path`, in points, with the end last
     pub path_layers: Vec<u32>,
     pub warnings: Vec<String>,
+    /// How far the models were moved to be at the same spot for several printers, in millimetres
+    pub moved: [f64; 2],
 }
 
 /// What `ExtruderPlan` works out about a layer

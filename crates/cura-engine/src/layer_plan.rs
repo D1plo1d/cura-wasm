@@ -219,7 +219,7 @@ pub struct WallJob<'a> {
     pub no_seams: Option<&'a Shape>,
     /// Whether these are the walls of a model, with a scarf seam and speeds of their own
     pub own: bool,
-    pub overhang: Option<&'a Shape>,
+    pub overhang: Option<&'a Inside<'a>>,
     pub paint: Option<&'a Sight>,
     pub longest_first: bool,
     pub before_outer: BeforeOuter,

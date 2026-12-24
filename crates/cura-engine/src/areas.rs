@@ -120,6 +120,7 @@ impl Belt {
 pub const REACH: C = 400_000;
 
 /// The height at which each layer is printed, in microns.
+#[derive(Clone)]
 pub struct Heights {
     pub first: C,
     pub step: C,

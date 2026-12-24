@@ -619,6 +619,29 @@ impl Shape {
         n % 2 == 1
     }
 
+    /// To ask `inside_or` for many points
+    pub fn index(&self) -> Inside<'_> {
+        let edges: usize = self.0.iter().filter(|p| p.len() > 2).map(Vec::len).sum();
+        let mut out = Inside { shape: self, low: 0, high: -1, tall: 1, slabs: vec![] };
+        if edges < 40 {
+            return out;
+        }
+        let all = self.0.iter().filter(|p| p.len() > 2).flat_map(|p| (0..p.len()).map(move |i| (p, i)));
+        let ys = all.clone().map(|(p, i)| p[i].y as C);
+        (out.low, out.high) = ys.fold((C::MAX, C::MIN), |r, y| (r.0.min(y), r.1.max(y)));
+        let n = (edges / 4).min(512) as C;
+        out.tall = (out.high - out.low) / n + 1;
+        out.slabs = vec![vec![]; n as usize];
+        for (p, i) in all {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            let at = |y: i32| ((y as C - out.low) / out.tall) as usize;
+            for s in &mut out.slabs[at(a.y.min(b.y))..=at(a.y.max(b.y))] {
+                s.push((a, b));
+            }
+        }
+        out
+    }
+
     /// `intersection` with open lines: the pieces inside, joined where they still meet.
     pub fn clip_lines(&self, lines: &[Poly]) -> Vec<Poly> {
         if self.is_empty() || lines.is_empty() {
@@ -1214,6 +1237,39 @@ impl<T: Copy> Grid<T> {
     #[inline]
     pub fn near(&self, p: Pt, r: C, mut f: impl FnMut(Pt, T) -> bool) {
         self.0.near(p, r, |(q, t)| f(q, t));
+    }
+}
+
+/// A shape with its sides sorted by how far up they are
+pub struct Inside<'a> {
+    shape: &'a Shape,
+    low: C,
+    high: C,
+    /// How high each slab is
+    tall: C,
+    slabs: Vec<Vec<(Pt, Pt)>>,
+}
+
+impl Inside<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.shape.is_empty()
+    }
+    /// As `Shape::inside_or`. Only sides as far up as the point have a say in it.
+    pub fn inside_or(&self, p: Pt, border: bool) -> bool {
+        if self.slabs.is_empty() {
+            return self.shape.inside_or(p, border);
+        }
+        let y = p.y as C;
+        if y < self.low || y > self.high {
+            return false;
+        }
+        let mut n = 0;
+        for &(a, b) in &self.slabs[((y - self.low) / self.tall) as usize] {
+            if clipper::step(p, a, b, &mut n) {
+                return border;
+            }
+        }
+        n == 1
     }
 }
 
