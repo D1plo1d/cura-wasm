@@ -89,6 +89,7 @@ These make the original's own output change from run to run, or from machine to 
 
 - Horizontal expansion runs one step too many.
 - The area for cross infill in supports shrinks where it should grow.
+- With a cross pattern in supports, a model that is a support loses its settings to those of the extruder for supports (`precomputeCrossInfillTree`). From there on it counts as an ordinary model, which can change the order in which the others are printed.
 - The angles of interfaces are added again for every model on the plate.
 - The gaps between a raft's surface lines use the width of its interface.
 - Raft settings of the middle fall back to those of the base.
