@@ -25,7 +25,7 @@ use std::fmt::Debug;
 
 // TODO: how to make these generic?
 //const ULPS: u64 = 64;
-const ULPSX2: u64 = 64; // Todo: This is what c++ boost uses. Find a fix for this
+pub(crate) const ULPSX2: u64 = 64; // Todo: This is what c++ boost uses. Find a fix for this
 
 #[derive(Copy, Clone, Eq, PartialEq)]
 pub(crate) enum SiteIndex {
@@ -581,6 +581,7 @@ pub(crate) mod node_comparison_predicate {
 
 pub(crate) mod circle_formation_predicate {
     use crate::beach_line as vb;
+    use crate::predicate::lazy_circle_formation::How;
     use crate::predicate::{SiteIndex, circle_existence, lazy_circle_formation};
     use crate::utils::ctypes::ulp_comparison;
     use crate::{InputType, cast, circle_event::CircleEvent, site_event::SiteEvent};
@@ -609,6 +610,7 @@ pub(crate) mod circle_formation_predicate {
         site2: &SiteEvent<I>,
         site3: &SiteEvent<I>,
         bisector_node: vb::BeachLineIndex,
+        how: How,
     ) -> Option<CircleEvent> {
         let circle = if !site1.is_segment() {
             if !site2.is_segment() {
@@ -622,6 +624,7 @@ pub(crate) mod circle_formation_predicate {
                         site2.point0(),
                         site3.point0(),
                         CircleEvent::new(bisector_node),
+                        how,
                     )
                 } else {
                     // (point, point, segment) sites.
@@ -639,6 +642,7 @@ pub(crate) mod circle_formation_predicate {
                         site3,
                         SiteIndex::Three,
                         CircleEvent::new(bisector_node),
+                        how,
                     )
                 }
             } else if !site3.is_segment() {
@@ -657,6 +661,7 @@ pub(crate) mod circle_formation_predicate {
                     site2,
                     SiteIndex::Two,
                     CircleEvent::new(bisector_node),
+                        how,
                 )
             } else {
                 // (point, segment, segment) sites.
@@ -669,6 +674,7 @@ pub(crate) mod circle_formation_predicate {
                     site3,
                     SiteIndex::One,
                     CircleEvent::new(bisector_node),
+                        how,
                 )
             }
         } else if !site2.is_segment() {
@@ -688,6 +694,7 @@ pub(crate) mod circle_formation_predicate {
                     site1,
                     SiteIndex::One,
                     CircleEvent::new(bisector_node),
+                        how,
                 )
             } else {
                 // (segment, point, segment) sites.
@@ -700,6 +707,7 @@ pub(crate) mod circle_formation_predicate {
                     site3,
                     SiteIndex::Two,
                     CircleEvent::new(bisector_node),
+                        how,
                 )
             }
         } else if !site3.is_segment() {
@@ -713,16 +721,26 @@ pub(crate) mod circle_formation_predicate {
                 site2,
                 SiteIndex::Three,
                 CircleEvent::new(bisector_node),
+                        how,
             )
         } else {
             // (segment, segment, segment) sites.
             if !circle_existence::sss::<I>(site1, site2, site3) {
                 return None;
             }
-            lazy_circle_formation::sss::<I>(site1, site2, site3, CircleEvent::new(bisector_node))
+            lazy_circle_formation::sss::<I>(site1, site2, site3, CircleEvent::new(bisector_node), how)
         };
 
         if let Some(circle) = circle.as_ref() {
+            if how == How::Quick && circle.how() == How::Quick {
+                let at = |s: &SiteEvent<I>| {
+                    let near = |y: I| (circle.y() - cast::<I, f64>(y)).abs() <= circle.error() + circle.y().abs() * 4e-14;
+                    s.is_segment() && s.is_vertical() && (near(s.y0()) || near(s.y1()))
+                };
+                if at(site1) || at(site2) || at(site3) {
+                    return circle_formation(site1, site2, site3, bisector_node, How::Exact);
+                }
+            }
             if lies_outside_vertical_segment(circle, site1)
                 || lies_outside_vertical_segment(circle, site2)
                 || lies_outside_vertical_segment(circle, site3)

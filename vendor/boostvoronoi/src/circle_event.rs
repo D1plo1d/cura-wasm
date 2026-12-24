@@ -16,7 +16,7 @@ use crate::extended_scalar::extended_exp_fpt as ef;
 use crate::BvError;
 use crate::InputType;
 use crate::predicate::circle_formation_predicate::circle_formation;
-use crate::predicate::lazy_circle_formation::exactly;
+use crate::predicate::lazy_circle_formation::{How, on_edge};
 use crate::site_event::SiteEvent;
 use std::fmt;
 
@@ -73,8 +73,9 @@ pub struct CircleEvent {
     lower_x_: f64,
     beach_line_index_: Option<vb::BeachLineIndex>, //beach_line_iterator in C++
     is_site_point_: bool,
-    /// Its last bits can be others than Boost's.
-    rough_: bool,
+    /// How well it is worked out, and by how much it may be off at most
+    how_: How,
+    error_: f64,
 }
 
 impl fmt::Debug for CircleEvent {
@@ -96,7 +97,8 @@ impl CircleEvent {
             beach_line_index_: Some(bech_line_index),
             index_: None,
             is_site_point_: false,
-            rough_: false,
+            how_: How::Exact,
+            error_: 0.0,
         }
     }
 
@@ -171,11 +173,17 @@ impl CircleEvent {
         let _ = self.set_lower_x(lower_x);
     }
 
-    pub(crate) fn is_rough(&self) -> bool {
-        self.rough_
+    #[inline(always)]
+    pub(crate) fn how(&self) -> How {
+        self.how_
     }
-    pub(crate) fn set_rough(&mut self, rough: bool) {
-        self.rough_ = rough;
+    #[inline(always)]
+    pub(crate) fn error(&self) -> f64 {
+        self.error_
+    }
+    #[inline(always)]
+    pub(crate) fn set_error(&mut self, how: How, error: f64) {
+        (self.how_, self.error_) = (how, error);
     }
 
     #[inline(always)]
@@ -219,22 +227,29 @@ impl CircleEvent {
     }
 }
 
-/// Lower x, y and number of an event
-type Entry = (f64, f64, u32);
+/// An event in the queue
+#[derive(Clone, Copy)]
+struct Entry {
+    lower_x: f64,
+    y: f64,
+    /// By how much they may be off
+    error: f32,
+    id: u32,
+}
 
 /// Holds circle events. Some of them become inactive while the algorithm runs, and are passed over
 /// once they reach the top.
 ///
 /// Changed for cura-wasm: a heap like that of GNU's `std::priority_queue`. Where a drawing is
 /// symmetrical, events fall on the very same spot, and which of them comes first shows. There the
-/// last bits count, so events that are that close are worked out again as Boost does.
+/// last bits count, so events that are too close to tell are worked out better, and in the end as Boost does.
 pub(crate) struct CircleEventQueue<I: InputType> {
     all: Vec<CircleEvent>,
     inactive: Vec<bool>,
     /// The first event on top
     heap: Vec<Entry>,
-    /// The sites of the events that are rough
-    sites: Vec<Option<Box<[SiteEvent<I>; 3]>>>,
+    /// The sites of the events
+    sites: Vec<[SiteEvent<I>; 3]>,
 }
 impl<I: InputType> Default for CircleEventQueue<I> {
     fn default() -> Self {
@@ -243,6 +258,11 @@ impl<I: InputType> Default for CircleEventQueue<I> {
 }
 
 impl<I: InputType> CircleEventQueue<I> {
+    pub(crate) fn reserve(&mut self, sites: usize) {
+        self.all.reserve(sites * 3);
+        self.sites.reserve(sites * 3);
+        self.inactive.reserve(sites * 3);
+    }
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.heap.is_empty()
@@ -250,11 +270,25 @@ impl<I: InputType> CircleEventQueue<I> {
 
     #[inline(always)]
     pub(crate) fn peek(&self) -> Option<&CircleEvent> {
-        self.heap.first().map(|e| &self.all[e.2 as usize])
+        self.heap.first().map(|e| &self.all[e.id as usize])
+    }
+
+    /// Whether the first event comes after a site at `x`
+    pub(crate) fn after(&mut self, x: f64) -> bool {
+        use crate::predicate::ULPSX2;
+        use crate::utils::ctypes::ulp_comparison;
+        let k = self.heap[0].id as usize;
+        // The original takes them for equal if they are nearly so, and that has to be told from not quite.
+        while self.all[k].how() != How::Exact
+            && (self.all[k].lower_x() - x).abs() <= self.all[k].error() + x.abs() * 4e-14
+        {
+            self.better(k);
+        }
+        ulp_comparison(x, self.all[k].lower_x(), ULPSX2) == std::cmp::Ordering::Less
     }
 
     pub(crate) fn pop_inactive_at_top(&mut self) -> Result<(), BvError> {
-        while self.heap.first().is_some_and(|e| self.inactive[e.2 as usize]) {
+        while self.heap.first().is_some_and(|e| self.inactive[e.id as usize]) {
             self.pop_and_destroy()?;
         }
         Ok(())
@@ -262,29 +296,62 @@ impl<I: InputType> CircleEventQueue<I> {
 
     #[inline(always)]
     fn later(&mut self, a: &mut Entry, b: &mut Entry) -> bool {
-        if (a.0 - b.0).abs() <= a.0.abs() * 2e-14 {
-            self.settle(a);
-            self.settle(b);
+        if (a.lower_x - b.lower_x).abs() <= a.error as f64 + b.error as f64 + a.lower_x.abs() * 2e-14 {
+            return self.close(a, b);
         }
-        if a.0 != b.0 { b.0 < a.0 } else { b.1 < a.1 }
+        b.lower_x < a.lower_x
     }
-    /// Gets the last bits right.
+    /// `later` for those that are too close to tell
     #[cold]
-    fn settle(&mut self, e: &mut Entry) {
-        let k = e.2 as usize;
-        if let Some(s) = self.sites[k].take() {
-            let node = self.all[k].beach_line_index_.unwrap();
-            let again = exactly(|| circle_formation::<I>(&s[0], &s[1], &s[2], node));
-            if let Some(again) = again {
-                self.all[k].set_3(again.x(), again.y(), again.lower_x());
+    fn close(&mut self, a: &mut Entry, b: &mut Entry) -> bool {
+        loop {
+            for e in [&mut *a, &mut *b] {
+                *e = self.entry(e.id);
+            }
+            if (a.lower_x - b.lower_x).abs() > a.error as f64 + b.error as f64 + a.lower_x.abs() * 2e-14 {
+                return b.lower_x < a.lower_x;
+            }
+            // The one that is worse first
+            let (i, j) = (a.id as usize, b.id as usize);
+            let (p, q) = (self.all[i].how() as u8, self.all[j].how() as u8);
+            if p.min(q) == How::Exact as u8 {
+                return if a.lower_x != b.lower_x { b.lower_x < a.lower_x } else { b.y < a.y };
+            }
+            self.better(if p <= q { i } else { j });
+        }
+    }
+    #[inline]
+    fn entry(&self, id: u32) -> Entry {
+        let c = &self.all[id as usize];
+        // Rounded up
+        Entry { lower_x: c.lower_x(), y: c.y(), error: (c.error() * 1.000001) as f32, id }
+    }
+    /// Works an event out one step better.
+    fn better(&mut self, k: usize) {
+        let how = if self.all[k].how() == How::Quick { How::Fine } else { How::Exact };
+        let s = &self.sites[k];
+        let c = &mut self.all[k];
+        if let Some(again) = circle_formation::<I>(&s[0], &s[1], &s[2], c.beach_line_index_.unwrap(), how) {
+            c.set_3(again.x(), again.y(), again.lower_x());
+            c.set_error(again.how(), again.error());
+        } else {
+            c.set_error(How::Exact, 0.0);
+        }
+    }
+    /// Makes sure that the first event has its place on the right whole unit.
+    pub(crate) fn place_top(&mut self) {
+        if let Some(e) = self.heap.first() {
+            let k = e.id as usize;
+            let c = &self.all[k];
+            if c.how() == How::Quick && (!cfg!(feature = "whole") || on_edge(c)) {
+                self.better(k);
             }
         }
-        (e.0, e.1) = (self.all[k].lower_x(), self.all[k].y());
     }
 
     /// Was named pop in C++, but it was never used to actually get the item, only to destroy it
     pub(crate) fn pop_and_destroy(&mut self) -> Result<(), BvError> {
-        let Some(&(_, _, id)) = self.heap.first() else {
+        let Some(&Entry { id, .. }) = self.heap.first() else {
             return Ok(());
         };
         self.inactive[id as usize] = true;
@@ -335,9 +402,9 @@ impl<I: InputType> CircleEventQueue<I> {
     pub(crate) fn associate_and_push(&mut self, mut ce: CircleEvent, sites: [SiteEvent<I>; 3]) -> CircleEventIndex {
         let id = CircleEventIndex(self.all.len() as u32);
         ce.set_index(id);
-        let x = (ce.lower_x(), ce.y(), id.0);
-        self.sites.push(ce.is_rough().then(|| Box::new(sites)));
+        self.sites.push(sites);
         self.all.push(ce);
+        let x = self.entry(id.0);
         self.inactive.push(false);
         let mut v = std::mem::take(&mut self.heap);
         v.push(x);

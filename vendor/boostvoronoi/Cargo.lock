@@ -22,7 +22,6 @@ name = "boostvoronoi"
 version = "0.12.1"
 dependencies = [
  "approx",
- "cpp_map",
  "libm",
  "num-traits",
  "ordered-float",
@@ -38,17 +37,6 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
-
-[[package]]
-name = "cpp_map"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec1940c0c538b9de163cd9523bf2801fdea188bba1c5978c9b8750a8a9c7d500"
-dependencies = [
- "rand",
- "smallvec",
- "thiserror",
-]
 
 [[package]]
 name = "getrandom"
