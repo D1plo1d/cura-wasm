@@ -215,7 +215,7 @@ impl Slicer {
                 *v = p[1][i].as_f64().unwrap_or(0.0);
             }
             if let Some((model, name)) = self.models.get(&id) {
-                models.push(Placed { model, place, name: name.clone(), own: Map::new() });
+                models.push(Placed { model, place, name: name.clone(), own: Map::new(), paint: None });
             }
         }
         let (mut settings, _) = self.with_stack(|_, s, _| s.all()).map_err(|e| JsError::new(&e))?;

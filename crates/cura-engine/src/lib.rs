@@ -18,11 +18,13 @@ pub mod geo;
 mod gradual;
 mod heat;
 pub mod infill;
+mod interlock;
 mod layer_plan;
 mod lightning;
 pub mod mesh;
 mod order;
 mod outlines;
+pub mod paint;
 mod rand;
 pub mod slicer;
 pub mod stl;
@@ -53,6 +55,8 @@ pub struct Placed<'a> {
     /// Settings that this model has of its own, with `extruder_nr` for the nozzle that prints it. They may make it
     /// something else than a model: see `Cfg::printed`.
     pub own: Map<String, Json>,
+    /// What is painted on it, for all its corners
+    pub paint: Option<std::sync::Arc<paint::Paint>>,
 }
 
 /// Tells how far along the work is, from 0 to 1. Returning false stops it.
@@ -107,25 +111,30 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
                     by[1] += c.machine_depth / 2;
                 }
             }
+            let on = m.paint.as_ref().filter(|p| p.at.len() == m.model.corners.len()).map_or(&[][..], |p| &p.at);
             let corners = m.model.corners.iter().map(|p| apply(&t, p.map(|c| c as f64)));
             // A mirrored model has its triangles inside out.
             let d = |a: usize, b: usize| t[a] * t[b];
             let det = t[0] * (d(4, 8) - d(5, 7)) - t[1] * (d(3, 8) - d(5, 6)) + t[2] * (d(3, 7) - d(4, 6));
             let mut mesh = if det < 0.0 {
                 let all: Vec<[f64; 3]> = corners.collect();
-                Mesh::new(all.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]))
+                let on: Vec<[f32; 2]> = on.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]).collect();
+                Mesh::painted(all.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]), &on)
             } else {
-                Mesh::new(corners)
+                Mesh::painted(corners, on)
             };
             mesh.shift(by[0], by[1], by[2]);
             mesh
         })
         .collect();
     let mut names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+    let mut paints: Vec<_> = models.iter().map(|m| m.paint.clone()).collect();
+    let whole: Vec<bool> = meshes.iter().map(|m| !m.f.is_empty()).collect();
     for k in (0..meshes.len()).rev() {
-        if meshes[k].f.is_empty() {
+        if !whole[k] {
             meshes.remove(k);
             names.remove(k);
+            paints.remove(k);
             cs.models.remove(k);
         }
     }
@@ -148,6 +157,29 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
         return Err("There is nothing to slice.".into());
     };
     let high = real(&meshes, |m| [m.max.x, m.max.y, m.max.z], i32::max).unwrap()[2] as C;
+    let own: Vec<&Map<String, Json>> = own.into_iter().zip(&whole).filter(|m| *m.1).map(|m| m.0).collect();
+    for (k, p) in paints.clone().iter().enumerate() {
+        let Some(p) = p else { continue };
+        let (material, held) = paint::bodies(&meshes[k], &cs.models[k], p, cs.nozzles.len());
+        for (n, m) in material {
+            let mut o = settings.extruders[n as usize].clone();
+            o.insert("cutting_mesh".into(), true.into());
+            o.insert("extruder_nr".into(), n.into());
+            tame(cs.add(settings, &o));
+            meshes.push(m);
+        }
+        for (what, m) in held {
+            let mut o = own[k].clone();
+            let what = if what == 1 { "force_support_overhang_mesh" } else { "anti_overhang_mesh" };
+            o.insert(what.into(), true.into());
+            tame(cs.add(settings, &o));
+            meshes.push(m);
+            cs.painted_support = true;
+        }
+    }
+    names.resize(meshes.len(), String::new());
+    paints.resize(meshes.len(), None);
+    let c = &cs.all;
     // On a bed, height zero is the bed. On a belt the first layer is wherever the model begins.
     let base = if angle.is_some() { low as C } else { 0 };
     let belt = angle.map(|angle| Belt { angle, start: base, flip_x: c.machine_belt_flip_x });
@@ -178,26 +210,18 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
     if n > 100_000 {
         return Err("There are too many layers.".into());
     }
-    let cut = |(m, c): (&Mesh, &Cfg)| {
-        let cutting = slicer::Settings {
-            first,
-            step: cs.all.layer_height,
-            at: (!heights.each.is_empty()).then(|| heights.each.iter().map(|l| l.0).collect()),
-            tolerance: tolerance(c),
-            simplify: c.simplify_plain(),
-            min_length: c.minimum_polygon_circumference,
-            stitch: !c.has_surfaces(),
-            stitch_more: c.meshfix_extensive_stitching,
-            keep_open: c.meshfix_keep_open_polygons,
-            xy_offset: c.xy_offset,
-            xy_offset_0: if belt.is_some() { c.xy_offset } else { c.xy_offset_layer_0 },
-            hole_offset: c.hole_xy_offset,
-            hole_offset_max_diameter: c.hole_xy_offset_max_diameter,
-        };
-        slicer::slice(m, n, base, &cutting)
-    };
-    type Cut = (Vec<Vec<Shape>>, Vec<Vec<Vec<Poly>>>);
-    let (mut outlines, mut open): Cut = meshes.iter().zip(&cs.models).map(cut).unzip();
+    let at: Option<Vec<C>> = (!heights.each.is_empty()).then(|| heights.each.iter().map(|l| l.0).collect());
+    let (mut outlines, mut open, mut sights) = (vec![], vec![], vec![]);
+    for ((m, c), p) in meshes.iter().zip(&cs.models).zip(paints) {
+        let cutting =
+            slicer::Settings { at: at.clone(), ..slicer::Settings::new(c, first, cs.all.layer_height, tolerance(c)) };
+        let (o, l, seen) = slicer::slice(m, n, base, &cutting);
+        outlines.push(o);
+        open.push(l);
+        sights.push(p.map_or(vec![], |p| {
+            seen.into_par_iter().map(|s| std::sync::Arc::new(paint::Sight::new(p.clone(), s))).collect::<Vec<_>>()
+        }));
+    }
     meshes.iter_mut().for_each(Mesh::empty);
     outlines.iter().flat_map(|o| o.iter().enumerate()).for_each(|(i, s)| dump::shape("slice", i, s));
     if let Some(b) = &belt {
@@ -221,6 +245,7 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
     outlines.par_iter_mut().zip(&cs.models).filter(|m| cone(m.1)).for_each(|(o, c)| outlines::conical(o, c));
     outlines::cut(&mut outlines, &mut open, &mut cs.models);
     outlines::share(&mut outlines, &meshes, &cs);
+    interlock::interlock(&mut outlines, &meshes, &cs);
 
     // What only says where supports go is no model any more. The original still looks some things up by the number that
     // a model had before that, so those that follow get the box of another one.
@@ -239,6 +264,7 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
     let mut at = 0..kept.len();
     if kept.len() < outlines.len() {
         (outlines, open) = kept.iter().map(|&k| (std::mem::take(&mut outlines[k]), std::mem::take(&mut open[k]))).unzip();
+        sights = kept.iter().map(|&k| std::mem::take(&mut sights[k])).collect();
         names = kept.iter().map(|&k| std::mem::take(&mut names[k])).collect();
         at.end = kept.len();
         let mut k = 0;
@@ -291,6 +317,7 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
         if c.magic_mesh_surface_mode != "surface" {
             areas::skins(&mut layers[k], c, fill);
         }
+        layers[k].iter_mut().zip(std::mem::take(&mut sights[k])).for_each(|(l, s)| l.sight = Some(s));
         if !progress(0.08 + 0.52 * (rank + 1) as f32 / order.len() as f32, "Walls, skin and infill") {
             return stop();
         }
@@ -448,13 +475,17 @@ fn tidy(cs: &mut Cfgs, warnings: &mut Vec<String>) {
         warnings.push("A vase cannot be printed in one spiral on a belt.".into());
     }
     let Cfgs { all, nozzles, models, .. } = cs;
-    for c in std::iter::once(all).chain(nozzles).chain(models) {
-        c.magic_spiralize = false;
-        // Lifting the nozzle off a tilted layer would move the belt back and forth.
-        c.retraction_hop_enabled = false;
-        if matches!(c.adhesion_type.as_str(), "raft" | "skirt") {
-            c.adhesion_type = "none".into();
-        }
+    std::iter::once(all).chain(nozzles).chain(models).for_each(tame);
+}
+fn tame(c: &mut Cfg) {
+    if c.belt.is_none() {
+        return;
+    }
+    c.magic_spiralize = false;
+    // Lifting the nozzle off a tilted layer would move the belt back and forth.
+    c.retraction_hop_enabled = false;
+    if matches!(c.adhesion_type.as_str(), "raft" | "skirt") {
+        c.adhesion_type = "none".into();
     }
 }
 

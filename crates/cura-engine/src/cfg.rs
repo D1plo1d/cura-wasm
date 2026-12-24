@@ -99,9 +99,10 @@ macro_rules! nozzles {
                 let skirt = number(m, "skirt_brim_extruder_nr") as i64;
                 By { own, skirt: (skirt >= 0).then_some(skirt as usize), $($name: of($key),)* }
             }
-            /// Whether there is a nozzle for each, of `n`
-            fn fits(&self, n: usize) -> bool {
-                self.own < n && self.skirt.is_none_or(|s| s < n) $(&& self.$name < n)*
+            /// Takes the first nozzle for those beyond `n`.
+            fn fit(&mut self, n: usize) {
+                let all = [&mut self.own, $(&mut self.$name,)*];
+                all.into_iter().chain(&mut self.skirt).filter(|s| **s >= n).for_each(|s| *s = 0);
             }
         }
     };
@@ -196,12 +197,34 @@ impl Cfgs {
             models: models.iter().map(|m| Cfg::new(&s.model(m))).collect(),
             painted_support: false,
         };
-        let each = std::iter::once(&c.all).chain(&c.nozzles).chain(&c.models);
-        if count == 0 || each.into_iter().any(|c| !c.by.fits(count)) {
-            return Err("The settings ask for a nozzle that the printer does not have.".into());
+        if count == 0 {
+            return Err("The printer has no nozzle.".into());
+        }
+        // Some printers' settings name a nozzle that they do not have, which is the end of CuraEngine.
+        for c in std::iter::once(&mut c.all).chain(&mut c.nozzles).chain(&mut c.models) {
+            c.by.fit(count);
         }
         let plain: Vec<Cfg> = c.nozzles.clone();
         for c in std::iter::once(&mut c.all).chain(&mut c.nozzles).chain(&mut c.models) {
+            c.ask(&plain);
+        }
+        Ok(c)
+    }
+    /// Another model, with settings `own`
+    pub fn add(&mut self, s: &Settings, own: &Map<String, Json>) -> &mut Cfg {
+        let mut c = Cfg::new(&s.model(own));
+        c.by.fit(self.nozzles.len());
+        c.ask(&self.nozzles);
+        self.models.push(c);
+        self.models.last_mut().unwrap()
+    }
+}
+
+impl Cfg {
+    /// Looks up what comes from the nozzles.
+    fn ask(&mut self, plain: &[Cfg]) {
+        {
+            let c = self;
             let wide = |n: usize| plain[n].initial_layer_line_width_factor;
             c.from = FromNozzles {
                 wide_wall_0: wide(c.by.wall_0),
@@ -212,7 +235,6 @@ impl Cfgs {
                 simplify_infill: plain[c.by.infill].simplify(),
             };
         }
-        Ok(c)
     }
 }
 
@@ -304,7 +326,7 @@ settings! {
         prime_tower_line_width prime_tower_max_bridging_distance prime_tower_min_shell_thickness
         prime_tower_raft_base_line_spacing ooze_shield_dist retraction_hop_after_extruder_switch_height
         machine_extruder_end_pos_x machine_extruder_end_pos_y interlocking_beam_width
-        multiple_mesh_overlap
+        multiple_mesh_overlap multi_material_paint_resolution multi_material_paint_depth support_paint_resolution
         cross_infill_pocket_size
         flooring_line_width support_z_seam_min_distance small_feature_max_length scarf_joint_seam_length scarf_split_distance
         wall_0_speed_split_distance cool_min_layer_time_overhang_min_segment_length bridge_wall_max_deviation

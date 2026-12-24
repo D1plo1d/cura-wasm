@@ -1,7 +1,9 @@
 //! Cuts a mesh into closed outlines, one set per layer: CuraEngine's `Slicer`.
 
+use crate::cfg::Cfg;
 use crate::geo::*;
 use crate::mesh::{Mesh, Point3};
+use crate::paint::{self, Seen};
 use crate::stl::Queue;
 use rayon::prelude::*;
 use std::cell::RefCell;
@@ -32,6 +34,31 @@ pub struct Settings {
     pub hole_offset: C,
     pub hole_offset_max_diameter: C,
 }
+
+impl Settings {
+    /// As a model wants it
+    pub fn new(c: &Cfg, first: C, step: C, tolerance: Tolerance) -> Settings {
+        Settings {
+            first,
+            step,
+            at: None,
+            tolerance,
+            simplify: c.simplify_plain(),
+            min_length: c.minimum_polygon_circumference,
+            stitch: !c.has_surfaces(),
+            stitch_more: c.meshfix_extensive_stitching,
+            keep_open: c.meshfix_keep_open_polygons,
+            xy_offset: c.xy_offset,
+            xy_offset_0: if c.belt.is_some() { c.xy_offset } else { c.xy_offset_layer_0 },
+            hole_offset: c.hole_xy_offset,
+            hole_offset_max_diameter: c.hole_xy_offset_max_diameter,
+        }
+    }
+}
+
+/// What a cut leaves: for each layer the outlines, the lines that none could be made of, and if the model is painted,
+/// which part of the picture belongs to which spot.
+pub type Cut = (Vec<Shape>, Vec<Vec<Poly>>, Vec<Vec<Seen>>);
 
 #[derive(Clone, Copy)]
 struct Segment {
@@ -74,8 +101,8 @@ pub fn cuts(n: usize, first: C, step: C, tolerance: Tolerance) -> Vec<C> {
         .collect()
 }
 
-/// Cuts at heights counted from `base`. Comes with the lines of each layer that no outline could be made of.
-pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> (Vec<Shape>, Vec<Vec<Poly>>) {
+/// Cuts at heights counted from `base`.
+pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> Cut {
     let at = s.at.clone().unwrap_or_else(|| cuts(n, s.first, s.step, s.tolerance));
     let z: Vec<i32> = at.iter().map(|z| (z + base) as i32).collect();
     // Which triangles touch which cut, counted first and then filled in.
@@ -106,7 +133,7 @@ pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> (Vec<Shape>, Vec<Vec<
     thread_local! {
         static SEGMENT_OF: RefCell<Vec<u32>> = const { RefCell::new(vec![]) };
     }
-    let (mut all, mut open): (Vec<Shape>, Vec<Vec<Poly>>) = (0..z.len())
+    let ((mut all, mut open), mut seen): ((Vec<Shape>, Vec<Vec<Poly>>), Vec<Vec<Seen>>) = (0..z.len())
         .into_par_iter()
         .map(|l| {
             let faces = &faces[start[l] as usize..start[l + 1] as usize];
@@ -120,6 +147,7 @@ pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> (Vec<Shape>, Vec<Vec<
         })
         .unzip();
     open.resize_with(n, Vec::new);
+    seen.resize_with(n, Vec::new);
     match s.tolerance {
         Tolerance::Inclusive => {
             for i in 1..all.len() {
@@ -145,7 +173,7 @@ pub fn slice(m: &Mesh, n: usize, base: C, s: &Settings) -> (Vec<Shape>, Vec<Vec<
             *o = grow_holes(o, s);
         }
     });
-    (all, open)
+    (all, open, seen)
 }
 
 fn grow_holes(o: &Shape, s: &Settings) -> Shape {
@@ -183,7 +211,8 @@ fn along(z: C, a: i32, b: i32, p: i32, q: i32) -> C {
     p as C + n / d
 }
 
-fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) -> (Shape, Vec<Poly>) {
+fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) -> ((Shape, Vec<Poly>), Vec<Seen>) {
+    let mut seen = vec![];
     let mut segs: Vec<Segment> = Vec::with_capacity(faces.len());
     let mut ids: Vec<u32> = Vec::with_capacity(faces.len());
     let cut = |a: &Point3, b: &Point3| pt(along(z as C, a.z, b.z, a.x, b.x), along(z as C, a.z, b.z, a.y, b.y));
@@ -204,6 +233,12 @@ fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) 
             } else {
                 continue;
             };
+            if let Some(on) = m.on.get(f as usize) {
+                // The original puts the corner after the one that the line ends at first.
+                let below = a.z < z;
+                let (i, j) = if below { ((k + 2) % 3, (k + 1) % 3) } else { ((k + 1) % 3, (k + 2) % 3) };
+                seen.extend(paint::seen([a, &p[i], &p[j]], [on[k], on[i], on[j]], seg.0, seg.1, z));
+            }
             segment_of[f as usize] = segs.len() as u32;
             ids.push(f);
             segs.push(Segment { a: seg.0, b: seg.1, face: m.other[f as usize][seg.2], vertex: seg.3 });
@@ -285,7 +320,7 @@ fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) 
     open.iter_mut().for_each(|p| p.dedup());
     let mut o = Shape(closed).simplify(&s.simplify);
     o.remove_degenerate();
-    (o, open)
+    ((o, open), seen)
 }
 
 /// Broken meshes leave gaps. Ends that nearly meet are joined, the closest first.

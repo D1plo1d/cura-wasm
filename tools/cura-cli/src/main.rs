@@ -49,6 +49,40 @@ fn slice(placed: &[cura_engine::Placed], settings: &cura_engine::cfg::Settings, 
     fs::write(out, &o.gcode).unwrap();
 }
 
+/// What CuraEngine reads from `name.uv` and `name.png` next to a model. Only for grey pictures without filters.
+fn paint(model: &Path) -> Option<cura_engine::paint::Paint> {
+    let four = |b: &[u8]| [b[0], b[1], b[2], b[3]];
+    let uv = fs::read(model.with_extension("uv")).ok()?;
+    let at = uv[4..].chunks_exact(8).map(|c| [f32::from_le_bytes(four(c)), f32::from_le_bytes(four(&c[4..]))]).collect();
+    let png = fs::read(model.with_extension("png")).ok()?;
+    let mut p = cura_engine::paint::Paint { at, bytes: 1, ..Default::default() };
+    let (mut i, mut packed) = (8, vec![]);
+    while i + 8 < png.len() {
+        let n = u32::from_be_bytes(four(&png[i..])) as usize;
+        let (kind, d) = (&png[i + 4..i + 8], &png[i + 8..i + 8 + n]);
+        match kind {
+            b"IHDR" => {
+                assert_eq!(d[8..10], [8, 0], "only grey pictures");
+                (p.width, p.height) =
+                    (u32::from_be_bytes(four(d)) as usize, u32::from_be_bytes(four(&d[4..])) as usize);
+            }
+            b"IDAT" => packed.extend_from_slice(d),
+            b"tEXt" => {
+                let text = String::from_utf8_lossy(d);
+                let (_, json) = text.split_once('\0').filter(|t| t.0 == "Description")?;
+                let json: Json = serde_json::from_str(json).ok()?;
+                let bit = |v: &Json, k: usize| v[k].as_u64().unwrap() as u32;
+                p.fields = json.as_object()?.iter().map(|(k, v)| (k.clone(), bit(v, 0), bit(v, 1))).collect();
+            }
+            _ => {}
+        }
+        i += n + 12;
+    }
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&packed).ok()?;
+    p.data = raw.chunks_exact(p.width + 1).flat_map(|r| r[1..].iter().copied()).collect();
+    Some(p)
+}
+
 fn run(file: &Path, out: &str) {
     use cura_engine::{mesh, Placed};
     let mut settings = cura_engine::cfg::Settings::default();
@@ -69,11 +103,13 @@ fn run(file: &Path, out: &str) {
     found.sort_by(|a, b| a.0.cmp(&b.0));
     let folder = file.parent().unwrap();
     let load = |m: &String| mesh::Model::load(m, &fs::read(folder.join(m)).expect(m)).unwrap_or_else(|e| panic!("{m}: {e}"));
+    let paints: Vec<_> = found.iter().map(|m| paint(&folder.join(&m.0)).map(std::sync::Arc::new)).collect();
     let models: Vec<mesh::Model> = found.iter().map(|m| load(&m.0)).collect();
     let placed: Vec<Placed> = models
         .iter()
         .zip(found)
-        .map(|(model, (name, own))| {
+        .zip(paints)
+        .map(|((model, (name, own)), paint)| {
             let get = |k: &str| own.get(k).or_else(|| settings.global.get(k)).cloned().unwrap_or(Json::Null);
             let text = |k: &str| get(k).as_str().map_or_else(|| get(k).to_string(), String::from);
             let mut place = mesh::IDENTITY;
@@ -97,7 +133,7 @@ fn run(file: &Path, out: &str) {
                 place[11] += -a[2] as f64 / 1000.0;
             }
             let name = name.trim_end_matches(".stl").to_string();
-            Placed { model, place, name, own }
+            Placed { model, place, name, own, paint }
         })
         .collect();
     slice(&placed, &settings, out);
@@ -181,14 +217,14 @@ fn main() {
                 .map(|((m, name), by)| {
                     let (a, b) = m.bounds();
                     let mut place = cura_engine::mesh::IDENTITY;
-                    let Some(by) = by else { return cura_engine::Placed { model: m, place, name, own: Default::default() } };
+                    let Some(by) = by else { return cura_engine::Placed { model: m, place, name, own: Default::default(), paint: None } };
                     // In the middle of the bed, or at the start of the belt
                     let [a, b] = [a, b].map(|p| p.map(|c| cura_engine::mesh::micron(c as f64)));
                     let middle = |k: usize| (-a[k] - (b[k] - a[k]) / 2) as f64 / 1000.0;
                     place[9] = middle(0) + by[0];
                     place[10] = if belt { -a[1] as f64 / 1000.0 + 5.0 } else { middle(1) } + by[1];
                     place[11] = -a[2] as f64 / 1000.0;
-                    cura_engine::Placed { model: m, place, name, own: Default::default() }
+                    cura_engine::Placed { model: m, place, name, own: Default::default(), paint: None }
                 })
                 .collect();
             slice(&placed, &cura_engine::cfg::Settings::one(all), out);

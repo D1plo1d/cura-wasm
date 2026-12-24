@@ -5,6 +5,7 @@ use crate::arachne::{Junction, Line};
 use crate::bag::Bag;
 use crate::comb::{self, Edges, Way};
 use crate::geo::*;
+use crate::paint::Sight;
 use crate::rand::Rand;
 use std::borrow::Cow;
 use std::sync::Mutex;
@@ -99,6 +100,8 @@ pub struct Order<'a> {
     pub shortest_inner: bool,
     /// Where seams had better not be
     pub overhang: Option<&'a Shape>,
+    /// Where they were painted
+    pub paint: Option<&'a Sight>,
     pub longest_first: bool,
     /// Whether starts that do not depend on where the nozzle is are looked up first. The original does not always.
     pub precompute: bool,
@@ -120,6 +123,7 @@ impl<'a> Order<'a> {
             no_seams: None,
             shortest_inner: false,
             overhang: None,
+            paint: None,
             longest_first: false,
             precompute: true,
             edges: None,
@@ -374,7 +378,8 @@ impl<'a> Order<'a> {
             Some(o) => 2.0 * if o.inside_or(a, true) { 0.0 } else { 1.0 },
             None => 0.0,
         };
-        if p.seam.kind != SeamKind::Corner && self.overhang.is_none() && p.seam.kind != SeamKind::Random {
+        let only_near = p.seam.kind != SeamKind::Corner && p.seam.kind != SeamKind::Random;
+        if only_near && self.overhang.is_none() && self.paint.is_none() {
             // Only the closest ones can win.
             let least = q.iter().map(|&a| dist2(a, target)).min().unwrap_or(0);
             let mut best = (f64::MIN, 0);
@@ -398,6 +403,9 @@ impl<'a> Order<'a> {
             }
         } else {
             score.iter_mut().zip(q.iter()).for_each(|(s, &a)| *s = near_score(a));
+        }
+        if let Some(s) = self.paint {
+            score.iter_mut().zip(q.iter()).for_each(|(v, &a)| *v += 5.0 * s.seam(a));
         }
         if self.overhang.is_some() {
             score.iter_mut().zip(q.iter()).for_each(|(s, &a)| *s += over(a));
@@ -778,6 +786,7 @@ pub struct InsetOrder<'a> {
     pub on_corners: bool,
     pub no_seams: Option<&'a Shape>,
     pub overhang: Option<&'a Shape>,
+    pub paint: Option<&'a Sight>,
     pub longest_first: bool,
     pub chance: Option<&'a Mutex<Rand>>,
     pub part: WallPart,
@@ -831,6 +840,7 @@ impl InsetOrder<'_> {
             no_seams: self.no_seams,
             shortest_inner: self.outer_first,
             overhang: self.overhang,
+            paint: self.paint,
             longest_first: self.longest_first,
             chance: self.chance,
             ..Order::new(self.from, self.seam)

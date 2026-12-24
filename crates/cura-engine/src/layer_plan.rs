@@ -5,6 +5,7 @@ use crate::cfg::{Cfg, Cfgs};
 use crate::comb::{self, Comb};
 use crate::config::{Config, Configs};
 use crate::geo::*;
+use crate::paint::Sight;
 use crate::order::{self, InsetOrder, Order, Path, Seam, WallPart};
 use crate::rand::Rand;
 use crate::support::{Ends, Loose};
@@ -219,6 +220,7 @@ pub struct WallJob<'a> {
     /// Whether these are the walls of a model, with a scarf seam and speeds of their own
     pub own: bool,
     pub overhang: Option<&'a Shape>,
+    pub paint: Option<&'a Sight>,
     pub longest_first: bool,
     pub before_outer: BeforeOuter,
     pub overrides: &'a [Override],
@@ -236,6 +238,7 @@ impl<'a> WallJob<'a> {
             no_seams: None,
             own: false,
             overhang: None,
+            paint: None,
             longest_first: false,
             before_outer: BeforeOuter::Auto,
             overrides: &[],
@@ -253,11 +256,21 @@ pub struct Rings<'a> {
     pub near: Option<Pt>,
     pub reverse: bool,
     pub own: bool,
+    pub paint: Option<&'a Sight>,
     pub overrides: &'a [Override],
 }
 impl Default for Rings<'_> {
     fn default() -> Self {
-        Rings { seam: Seam::SHORTEST, wipe: 0, spiral: false, near: None, reverse: false, own: false, overrides: &[] }
+        Rings {
+            seam: Seam::SHORTEST,
+            wipe: 0,
+            spiral: false,
+            near: None,
+            reverse: false,
+            own: false,
+            paint: None,
+            overrides: &[],
+        }
     }
 }
 
@@ -756,7 +769,7 @@ impl<'a> LayerPlan<'a> {
         if s.is_empty() {
             return;
         }
-        let mut o = Order::new(r.near.unwrap_or(self.at()), r.seam);
+        let mut o = Order { paint: r.paint, ..Order::new(r.near.unwrap_or(self.at()), r.seam) };
         let paths = o.optimize(s.iter().enumerate().map(|(i, p)| Path::new(&p[..], i, true)).collect());
         self.rings_in_order(paths, config, r);
     }
@@ -891,6 +904,7 @@ impl<'a> LayerPlan<'a> {
             on_corners: c.z_seam_on_vertex,
             no_seams: j.no_seams,
             overhang: j.overhang,
+            paint: j.paint,
             longest_first: j.longest_first,
             chance: Some(&self.chance),
             part: j.part,

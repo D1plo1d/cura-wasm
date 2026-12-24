@@ -991,6 +991,7 @@ impl<'a> Scene<'a> {
             wipe: c.wall_0_wipe_dist,
             spiral: self.cs.all.magic_spiralize,
             own: true,
+            paint: layer.sight.as_deref(),
             ..Rings::default()
         };
         let own = std::mem::replace(&mut l.c, c);
@@ -1027,6 +1028,7 @@ impl<'a> Scene<'a> {
             wipe: c.wall_0_wipe_dist,
             own: true,
             overhang: Some(&seam_overhang),
+            paint: self.layers[m][i].sight.as_deref(),
             longest_first: late,
             before_outer: match c.travel_retract_before_outer_wall.as_str() {
                 "force_retracted" => BeforeOuter::Yes,

@@ -92,6 +92,7 @@ version = "0.1.0"
 dependencies = [
  "cura-engine",
  "cura-settings",
+ "miniz_oxide",
  "rayon",
  "roxmltree",
  "serde_json",

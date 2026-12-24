@@ -498,7 +498,7 @@ impl Hanging {
 }
 
 /// `spreadDotsArea`
-fn dots(area: &Shape, size: C) -> Vec<Pt> {
+pub fn dots(area: &Shape, size: C) -> Vec<Pt> {
     let fill = Infill { kind: "lines", distance: size, ..Default::default() };
     let lines = fill.generate(area, &crate::cfg::Cfg::default().walls(false), &Shape::new(), 0).lines;
     let mut out = vec![];

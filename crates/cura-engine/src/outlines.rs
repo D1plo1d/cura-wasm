@@ -142,15 +142,16 @@ pub fn conical(layers: &mut [Shape], c: &Cfg) {
     }
 }
 
-fn hit(a: &Mesh, b: &Mesh, d: C) -> bool {
+/// `AABB3D::hit`, with one of them `d` wider and `up` higher on each side
+pub fn hit(a: &Mesh, b: &Mesh, d: C, up: C) -> bool {
     let near = |a0: i32, a1: i32, b0: i32, b1: i32, d: C| a1 as C + d >= b0 as C && a0 as C - d <= b1 as C;
     near(a.min.x, a.max.x, b.min.x, b.max.x, d)
         && near(a.min.y, a.max.y, b.min.y, b.max.y, d)
-        && near(a.min.z, a.max.z, b.min.z, b.max.z, 0)
+        && near(a.min.z, a.max.z, b.min.z, b.max.z, up)
 }
 /// `AABB3D::hit` for two models
 pub fn touch(a: &Mesh, b: &Mesh) -> bool {
-    hit(a, b, 0)
+    hit(a, b, 0, 0)
 }
 
 /// `carveCuttingMeshes`: where one of these lies in others, it gets that part of them, to be printed with its settings.
@@ -226,7 +227,7 @@ pub fn share(models: &mut [Vec<Shape>], meshes: &[Mesh], cs: &Cfgs) {
         order.sort_by_key(|&k| rank(k));
         order.retain(|&k| plain(k) && cs.models[k].magic_mesh_surface_mode != "surface");
         for (n, &i) in order.iter().enumerate() {
-            for &j in order[..n].iter().filter(|&&j| hit(&meshes[i], &meshes[j], 0)) {
+            for &j in order[..n].iter().filter(|&&j| hit(&meshes[i], &meshes[j], 0, 0)) {
                 let turns = cs.all.alternate_carve_order && rank(i) == rank(j);
                 let mut a = std::mem::take(&mut models[i]);
                 a.par_iter_mut().zip(&mut models[j]).enumerate().for_each(|(layer, (a, b))| {
@@ -251,7 +252,7 @@ pub fn share(models: &mut [Vec<Shape>], meshes: &[Mesh], cs: &Cfgs) {
         }
         let fill = if c.meshfix_union_all { Fill::NonZero } else { Fill::EvenOdd };
         let others: Vec<usize> =
-            (0..models.len()).filter(|&j| j != i && plain(j) && hit(&meshes[i], &meshes[j], overlap)).collect();
+            (0..models.len()).filter(|&j| j != i && plain(j) && hit(&meshes[i], &meshes[j], overlap, 0)).collect();
         let new: Vec<Shape> = (0..models[i].len())
             .into_par_iter()
             .map(|layer| {

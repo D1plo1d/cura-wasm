@@ -57,6 +57,8 @@ pub struct Layer {
     pub bottom: Shape,
     /// Whether there was anything here, even if it turned out too thin for a wall
     pub filled: bool,
+    /// Where seams were painted
+    pub sight: Option<std::sync::Arc<crate::paint::Sight>>,
 }
 
 impl Layer {
