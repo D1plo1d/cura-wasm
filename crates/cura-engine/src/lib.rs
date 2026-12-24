@@ -607,6 +607,11 @@ fn print(
     cs.models.iter_mut().for_each(|c| c.cutting_mesh = false);
     let mut warnings = vec![];
     tidy(&mut cs, &mut warnings);
+    // `precomputeCrossInfillTree` replaces the settings of models that are supports.
+    let s = cs.nozzles[cs.all.by.support_infill].clone();
+    if matches!(s.support_pattern.as_str(), "cross" | "cross_3d") && s.support_line_distance > 0 {
+        cs.models.iter_mut().filter(|c| c.is_model() && c.support_mesh).for_each(|c| *c = s.clone());
+    }
     let cs = cs;
     let c = &cs.all;
     let Ground { layers, all, places, belt, support_top, .. } = g;
