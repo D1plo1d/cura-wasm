@@ -32,7 +32,8 @@ const more = [
     ["Two boxes", [{ file: box, x: -10 }, { file: box, x: 10 }], "ultimaker_s5,nozzles=2", { "m1:extruder_nr": 1, prime_tower_enable: true, "1:infill_pattern": "gyroid" }],
     ["Bunny with a box in it", [{ file: bunny }, { file: box, z: 8 }], "creality_ender3", { "m0:wall_line_count": 3, "m1:infill_mesh": true, "m1:infill_sparse_density": 70 }],
     ["Bunny and a cutting box", [{ file: bunny }, { file: box, z: 8 }], "creality_ender3", { "m1:cutting_mesh": true, "m1:wall_line_count": 5 }],
-    ["Painted part", [{ file: painted }], "creality_ender3", {}],
+    // What is painted depends on how many threads the original has, by a tenth of a millimetre or so.
+    ["Painted part, on one thread", [{ file: painted }], "creality_ender3", {}, ["-m1"]],
 ];
 
 /** Lines of the header and of each layer, with E as what each line adds */
@@ -63,9 +64,9 @@ for (const [name, model, printer, changes = {}] of cases) {
     rows.push(`| ${name} | ${printer} | ${set.filter((s) => s !== "-s").join(", ")} | ${us} of ${a.length} | ${itself} |`);
     console.log(rows.at(-1));
 }
-for (const [name, models, printer, changes] of more) {
+for (const [name, models, printer, changes, args = []] of more) {
     const set = Object.entries(changes).map(([k, v]) => `${k}=${v}`).join(", "), out = join(folder, "ours.gcode");
-    const [a, b] = (await original({ engine, cli, folder }, models, printer, changes, { times: 2 })).gcodes.map(layers);
+    const [a, b] = (await original({ engine, cli, folder }, models, printer, changes, { times: 2, args })).gcodes.map(layers);
     let us = 0;
     for (const order of [[0, 1], [1, 0]].slice(0, models.length)) {
         execFileSync(cli, ["run", await settings({ cli, folder }, models, printer, changes, order), out]);

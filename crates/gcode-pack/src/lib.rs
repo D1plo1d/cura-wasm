@@ -7,7 +7,7 @@
 //! file as before to the byte.
 //!
 //! A file is cut into parts of some layers each. A printer reads its own file from the parts for all and the ones
-//! for itself, one after the other, with about 100 kB of memory; nothing of the other printers' has to be read. It can
+//! for itself, one after the other, with about 600 kB of memory; nothing of the other printers' has to be read. It can
 //! begin at any part.
 //!
 //! ```text

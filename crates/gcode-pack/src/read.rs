@@ -3,6 +3,7 @@
 use crate::coder::{Coder, Num, Reader};
 use crate::text::{decimal, microns, number};
 use crate::*;
+use alloc::boxed::Box;
 use alloc::string::String;
 use core::ops::Range;
 
@@ -118,7 +119,7 @@ pub struct Unpacker<'a> {
     /// How many lines each of them has
     lines: Vec<usize>,
     c: Reader<'a>,
-    model: Model,
+    model: Box<Model>,
     state: State,
     next: Piece,
     areas: &'a [f64],
@@ -131,7 +132,7 @@ impl<'a> Unpacker<'a> {
         let mut c = Reader::new(own);
         let state = State::default().code(&mut c);
         let lines = all.iter().map(|s| s.to.len()).collect();
-        Unpacker { all, lines, c, model: Model::default(), state, next: Piece::default(), areas: &info.areas }
+        Unpacker { all, lines, c, model: Box::default(), state, next: Piece::default(), areas: &info.areas }
     }
 
     /// Adds the next lines, or says that there are no more.
@@ -147,7 +148,8 @@ impl<'a> Unpacker<'a> {
 
 /// The strokes that are there for all printers
 pub(crate) fn strokes<C: Coder>(c: &mut C, all: &[Stroke]) -> Vec<Stroke> {
-    let (mut m, mut n, mut at) = (Model::default(), Num::default(), P::default());
+    // It is large for a small device's stack.
+    let (mut m, mut n, mut at) = (Box::<Model>::default(), Num::default(), P::default());
     let mut out = Vec::new();
     let none = Stroke::default();
     for k in 0..n.code(c, all.len() as u64) as usize {
@@ -156,8 +158,10 @@ pub(crate) fn strokes<C: Coder>(c: &mut C, all: &[Stroke]) -> Vec<Stroke> {
         }
         let s = all.get(k).unwrap_or(&none);
         let from = m.point(c, &mut Way::default(), at, s.from);
-        let s = m.stroke(c, from, s);
+        let mut s = m.stroke(c, from, s);
         at = s.to.last().copied().unwrap_or(from);
+        s.to.shrink_to_fit();
+        s.flow.shrink_to_fit();
         out.push(s);
     }
     out

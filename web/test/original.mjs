@@ -69,7 +69,8 @@ export async function settings({ cli, folder }, models, printer, changes = {}, o
     // The engine cuts numbers to six decimals unless they come as text.
     const text = (m) => Object.fromEntries(Object.entries(m || {}).map(([k, v]) => [k, typeof v === "number" ? String(v) : v ?? ""]));
     for (const k in all) if (!k.startsWith("object.")) out[k] = text(all[k]);
-    out.global.center_object = true;
+    // A model asks its extruder first.
+    for (const k in out) if (k !== "limit_to_extruder") out[k].center_object = true;
     const mesh_rotation_matrix = "[[1,0,0],[0,1,0],[0,0,1]]";
     for (const [i, { file, x = 0, y = 0, z = 0 }] of list.entries()) {
         const name = `m${order ? order[i] : i}`;
@@ -88,10 +89,19 @@ export async function settings({ cli, folder }, models, printer, changes = {}, o
 /** How long CuraEngine takes at best, and the G-code of each run */
 export async function original({ engine, cli, folder }, model, printer, changes = {}, { times = 3, args = [] } = {}) {
     const json = await settings({ cli, folder }, model, printer, changes), out = join(folder, "original.gcode");
+    let what = ["-r", json];
+    const { global, limit_to_extruder: _, ...rest } = JSON.parse(await readFile(json)), names = Object.keys(rest).filter((k) => k.endsWith(".stl"));
+    if (names.length > 1) {
+        // From such a file it takes the settings of the last model for all of them, but not from the command line.
+        const say = (m) => Object.entries(m).flatMap(([k, v]) => ["-s", `${k}=${v === true ? "True" : v === false ? "False" : typeof v === "string" ? v : JSON.stringify(v)}`]);
+        what = say(global);
+        for (const k in rest) if (!names.includes(k)) what.push(`-e${k.split(".")[1]}`, ...say(rest[k]));
+        for (const n of names) what.push(`-e${rest[n].extruder_nr}`, "-l", join(folder, n), ...say(rest[n]));
+    }
     // It looks for the paint of a model in the folder that it is started from.
     const took = [], gcodes = [];
     for (let i = 0; i < times; i++) {
-        const start = performance.now(), r = spawnSync(engine, ["slice", ...args, "-r", json, "-o", out], { encoding: "utf8", cwd: folder });
+        const start = performance.now(), r = spawnSync(engine, ["slice", ...args, ...what, "-o", out], { encoding: "utf8", cwd: folder });
         if (r.status) throw new Error(`CuraEngine: ${r.stderr.slice(-2000)} ${r.error}`);
         took.push(performance.now() - start);
         gcodes.push(await readFile(out, "utf8"));

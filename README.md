@@ -6,6 +6,9 @@
 
 - **Cura's settings.** The 615 printers, 223 materials, quality profiles and formulas of Cura 5.14.0 are read from Cura's own files. The settings of a print are worked out as Cura does.
 - **The same G-code as CuraEngine 5.14.0**, down to the byte: walls, seams, skins, infill, supports (trees too), brims, rafts, bridging, travel, speeds, cooling and temperatures. See [below](#the-same-g-code).
+- **Several extruders, settings for single models, blocks that change a part of a model, and painting** seams, supports and filaments onto it. The same G-code as Cura's here too.
+- **A file for each model**, to be printed one after the other or on several printers at once.
+- **Files for several kinds of printers at once**, for a queue that only later knows which one prints it. All of them fit into [one small file](#g-code-for-several-printers).
 - **Conveyor belt printers**, which Cura does not have: Creality CR-30, IdeaFormer IR3 V2, and a general one to adjust.
 - **Phones and desktops**, light and dark, and without a network once it has been opened.
 
@@ -15,10 +18,11 @@ Each stage was ported line by line and held against CuraEngine 5.14.0 built from
 
 - All 618 printers with their default settings, on one model. The three belt printers have nothing to compare with, and on one more, the SV02, the original crashes.
 - More than 250 other slices with other settings and models, covering every kind of infill, support and adhesion, broken models, several models at once and all of the G-code dialects.
+- More than 2,500 slices with settings picked at random: up to four extruders, several models with settings of their own, models that change others, molds, interlocking, and painted seams, supports and filaments.
 
 Every line of every one is the same, apart from the date of the build and the names of the models.
 
-The program that UltiMaker releases doesn't always agree with itself: when it uses more than one core, some loops start at another corner from one run to the next. CI slices six examples with it on every change. This is how many parts of the G-code (the start and each layer) were the same:
+The program that UltiMaker releases doesn't always agree with itself: when it uses more than one core, some loops start at another corner from one run to the next. CI slices ten examples with it on every change. This is how many parts of the G-code (the start and each layer) were the same:
 
 | Model | Printer | Changes | ours and CuraEngine's | two runs of CuraEngine |
 |---|---|---|---|---|
@@ -31,7 +35,7 @@ The program that UltiMaker releases doesn't always agree with itself: when it us
 
 To get there the port also repeats the original's mistakes, which [docs/cura-quirks.md](docs/cura-quirks.md) lists. One is left out on purpose, because it can drive the nozzle into the raft.
 
-The formulas and profiles are worked out by a port of Cura's own rules, and were not held against the desktop app in the same way. Cura also writes its profiles into comments at the end of a file, which this does not.
+The settings themselves were held against Cura's own Python code: all 615 printers as they come, and some 1,000 with random changes, extruders, materials and models with settings of their own. They come out the same. Cura also writes its profiles into comments at the end of a file, which this does not.
 
 ## Speed
 
@@ -67,6 +71,18 @@ Tests: `cargo test --workspace --release` and, after a build, `node web/test/app
 
 There is also a command line: `cargo run --release -p cura-cli -- slice web/dist/data creality_ender3 out.gcode model.stl -s infill_sparse_density=30`.
 
+## G-code for several printers
+
+Printers differ in speeds, start code, seams and travels, but mostly draw the same lines. With "Print alike" on, all of them use the layers, walls and infill chosen for the first, as long as their nozzles are as wide. Each gets exactly what it would get if it was sliced for alone, but the work they have in common is done once:
+
+SPEEDTABLE
+
+`crates/gcode-pack` puts the G-code of a print for all printers into one file (`.gcodes`). It keeps each line that several of them draw once, and works out how far the extruder turns instead of storing it. Any of them comes out again to the byte.
+
+SIZETABLE
+
+Sending the model and its settings, and slicing once the printer is known, would take about as much room as this, but needs a browser or a computer at that moment. A printer can read its own part from such a file by itself: the reader needs no operating system and about 600 kB of memory, goes from start to end, and can begin at any of the parts, which are a few layers each. `cura-cli split` takes a file apart again.
+
 ## Use the slicer in another app
 
 `engine.js` is the whole interface. It starts its own workers and needs the five `cura*` files and `data/` beside it.
@@ -86,6 +102,27 @@ const about = await e.call("slice", [[id, [1, 0, 0,  0, 1, 0,  0, 0, 1,  0, 0, 0
 const gcode = await e.call("gcode");   // Uint8Array
 ```
 
+With more to say about the models, or for several files, `slice` takes an object:
+
+```js
+await e.call("nozzles", 2);                                             // extruders in use, on printers that have several
+await e.call("choose", { nozzle: 1, material: "generic_pva" });
+await e.call("nozzleChanges", { nozzle: 1, changes: { speed_print: 30 } });
+const place = [1, 0, 0,  0, 1, 0,  0, 0, 1,  0, 0, 0];
+const { files, clear } = await e.call("slice", {
+    each: true,                                                         // a file for each model
+    objects: [
+        { model: id, place, name: "part", nozzle: 0, own: { wall_line_count: 4 } },
+        { model: block, place, name: "inside", role: "change", own: { infill_sparse_density: 90 } },
+    ],
+});
+for (const f of files) if (!f.error) await e.call("gcode", f.file);     // f.title, f.time, f.grams, f.printer_name ..
+```
+
+`role` says what a model is there for if it is not to be printed: `change` for other settings inside it, `fill` for other infill, `support` to be printed as a support, `block` to keep supports out. `clear` says whether the bed has to be cleared after each file, or whether the head stays away from the models that are done, in the order of the list. Every file still homes the printer first.
+
+`await e.call("others", { list: [{ printer, quality, nozzles: [{ material }], changes }], alike: true })` adds printers, each with its definition from `data/printers`. The files then come for each of them, and `await e.call("bundle", group)` gives those of one print (`f.group`) as one `.gcodes`. `paintable` and `picture` are for painted models: see `worker.js` and `paint.js`.
+
 `about` has the print's `time` in seconds, `grams`, `filament` in mm, `layers`, `warnings`, and the path for a preview. `await e.call("note", true)` before slicing adds comments with the nozzle and the material for a print queue, which Cura's own G-code does not have. `e.progress` goes from 0 to 1 while it slices, and `e.stop()` stops it. `describe` gives the printer's nozzles, qualities and every setting with its value, limits and whether it applies. `data/printers.json` lists the printers.
 
 A page that embeds it has to be isolated (the two headers above) for more than one core. The licence of the engine is AGPL-3.0: an app that includes it has to offer its source under compatible terms.
@@ -102,9 +139,8 @@ Lifting the nozzle, rafts, skirts and spiral vases make no sense on a belt and a
 
 A setting that is not there yet says so in the app, and again after slicing if it was changed.
 
-- More than one extruder: prime towers, interlocking, and everything else for them. Printers with several print with the first.
-- Settings for one model only, such as support blockers and models that change the infill of others. Painted seams and supports.
-- Printing one model after the other, pictures that set the density of cross infill, and intent profiles.
+- "Print Sequence: One at a Time" as one file. Every model gets a file of its own instead.
+- Pictures that set the density of cross infill, and intent profiles.
 - On a belt: tree supports (ordinary ones are made instead), and supports that end between two layers (the gap is rounded up).
 - Output other than G-code, such as UltiMaker's `.ufp`; and Cura's plugins, marketplace and printer connections.
 
@@ -114,6 +150,7 @@ A setting that is not there yet says so in the app, and again after slicing if i
 |---|---|
 | `crates/cura-settings` | Printer definitions, profiles, and the formulas in them |
 | `crates/cura-engine` | The slicer: meshes, outlines, walls, skins, supports, paths, G-code |
+| `crates/gcode-pack` | The G-code of a print for several printers in one file |
 | `crates/cura-web` | What the page calls, threads, and the memory allocator (the only `unsafe` in the slicer) |
 | `tools/cura-cli` | Packs Cura's files for the web, and slices on the command line |
 | `web` | The app: plain JavaScript and WebGL 2, with no dependencies |

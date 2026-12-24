@@ -33,7 +33,7 @@ pub struct File<'a> {
 }
 
 /// About how much of the first printer's G-code is in a part
-const PART: usize = 192 << 10;
+const PART: usize = 128 << 10;
 
 /// Puts them into one file.
 pub fn pack(files: &[File]) -> Vec<u8> {
