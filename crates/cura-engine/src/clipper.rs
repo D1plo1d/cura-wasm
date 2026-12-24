@@ -177,10 +177,12 @@ impl Line {
     #[inline]
     fn look(&mut self, y: i32) -> Look {
         let (at, mut last) = (y as f64, f64::MIN);
-        let mut l = Look { near: false, ends: 0, end: 0, next: i32::MIN };
+        let mut l = Look { near: (u32::MAX, 0), ends: 0, end: 0, next: i32::MIN };
         for (k, h) in (0..).zip(&mut self.hot) {
             h.x = h.bot_x + h.dx * (at - h.bot_y);
-            l.near |= h.x - last < NEAR;
+            let near = h.x - last < NEAR;
+            l.near.0 = l.near.0.min(if near { k } else { u32::MAX });
+            l.near.1 = if near { k } else { l.near.1 };
             last = h.x;
             let here = h.top_y == y;
             l.ends += here as u32;
@@ -189,23 +191,23 @@ impl Line {
         }
         l
     }
-    /// The first place from `from` on where an edge may have changed places with the one before it
+    /// The first place from `from` up to `to` where an edge may have changed places with the one before it
     #[inline]
-    fn doubt(&self, from: usize) -> Option<usize> {
+    fn doubt(&self, from: usize, to: usize) -> Option<usize> {
         // An edge is rounded one way or the other only where it is right between two units.
         const TIE: f64 = 1e-4;
         // Makes all of them positive, and still leaves a millionth of a unit.
         const UP: f64 = (1u64 << 32) as f64;
         let low = |x: f64| (x + UP + (0.5 - TIE)) as u64;
         let high = |x: f64| (x + UP + (0.5 + TIE)) as u64;
-        self.hot[from - 1..].windows(2).position(|w| w[1].x - w[0].x < NEAR && high(w[0].x) > low(w[1].x)).map(|k| from + k)
+        self.hot[from - 1..=to].windows(2).position(|w| w[1].x - w[0].x < NEAR && high(w[0].x) > low(w[1].x)).map(|k| from + k)
     }
 }
 
 /// What there is to do at a height
 struct Look {
-    /// Whether two neighbours are so close that they may have changed places
-    near: bool,
+    /// The first and the last edge so close to the one before it that they may have changed places
+    near: (u32, u32),
     /// How many edges end, and where the last of them is
     ends: u32,
     end: u32,
@@ -966,7 +968,7 @@ impl Clipper {
         self.refresh();
         let Look { near, ends, end, next } = self.line.look(y);
         self.next = if again { y } else { next };
-        let moved = near && self.exchange(y)?;
+        let moved = near.1 > 0 && self.exchange(y, near)?;
         self.now = y;
         if ends == 1 && !moved {
             // Nearly always it is this.
@@ -986,14 +988,16 @@ impl Clipper {
     }
 
     /// `intersections`: neighbours that have changed places since the last height. Whether there are any
-    fn exchange(&mut self, y: i32) -> Res<bool> {
-        let Some(mut k) = self.line.doubt(1) else { return Ok(false) };
+    fn exchange(&mut self, y: i32, (from, to): (u32, u32)) -> Res<bool> {
+        let Some(mut k) = self.line.doubt(from as usize, to as usize) else { return Ok(false) };
         let before = self.now;
         let mut end = self.line.hot.len();
-        self.line.ends.clear();
+        // Those from here on are all in order.
+        let mut until = to as usize + 1;
         loop {
             let mut first = end;
-            while k < end {
+            let mut last = 0;
+            while k < until {
                 let (a, b) = (self.line.hot[k - 1], self.line.hot[k]);
                 if b.x - a.x < NEAR && e!(self, a.id).top_x(y) > e!(self, b.id).top_x(y) {
                     e!(self, a.id).curr.y = before;
@@ -1001,13 +1005,18 @@ impl Clipper {
                     if p.y < y {
                         p = Pt { x: e!(self, a.id).top_x(y), y };
                     }
-                    if self.crosses.is_empty() {
-                        // Whether they can be done in the order of their height is seen from the order before.
-                        self.line.ends.extend(self.line.hot.iter().map(|h| h.id));
+                    // Whether they can be done in the order of their height is seen from where they were before.
+                    for (i, k) in [(a.id, k - 1), (b.id, k)] {
+                        let d = &mut e!(self, i);
+                        if d.prev_sel == NIL {
+                            d.prev_sel = k as Id;
+                        }
                     }
                     self.crosses.push(Cross { a: a.id, b: b.id, p });
                     self.line.hot.swap(k - 1, k);
                     first = first.min(k);
+                    last = k;
+                    until = until.max(k + 2).min(end);
                 }
                 k += 1;
             }
@@ -1016,10 +1025,17 @@ impl Clipper {
                 break;
             }
             end -= 1;
+            until = (last + 2).min(end);
             k = (first - 1).max(1);
         }
         let n = self.crosses.len();
-        if n > 1 && !self.order_places() {
+        let fine = n < 2 || self.order_places();
+        for k in 0..n {
+            let c = self.crosses[k];
+            e!(self, c.a).prev_sel = NIL;
+            e!(self, c.b).prev_sel = NIL;
+        }
+        if !fine {
             return Err(Failed);
         }
         for k in 0..n {
@@ -2205,9 +2221,6 @@ impl Clipper {
 
     /// The same with the places in the line, which are in `prev_sel` meanwhile
     fn order_places(&mut self) -> bool {
-        for (k, &i) in (0..).zip(&self.line.ends) {
-            self.e[i as usize].prev_sel = k;
-        }
         sort(&mut self.crosses, |a, b| b.p.y < a.p.y);
         let place = |s: &Self, i: Id| e!(s, i).prev_sel;
         let adjacent = |s: &Self, c: &Cross| place(s, c.a).abs_diff(place(s, c.b)) == 1;
@@ -2225,10 +2238,6 @@ impl Clipper {
             let a = place(self, c.a);
             e!(self, c.a).prev_sel = place(self, c.b);
             e!(self, c.b).prev_sel = a;
-        }
-        for k in 0..self.line.ends.len() {
-            let i = self.line.ends[k];
-            e!(self, i).prev_sel = NIL;
         }
         fine
     }
