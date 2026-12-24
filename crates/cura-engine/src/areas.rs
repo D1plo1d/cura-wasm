@@ -55,6 +55,8 @@ pub struct Layer {
     /// Areas with nothing right above or below them, if anything asks for those
     pub top: Shape,
     pub bottom: Shape,
+    /// Both of them, once somebody has asked
+    pub either: std::sync::OnceLock<Shape>,
     /// Whether there was anything here, even if it turned out too thin for a wall
     pub filled: bool,
     /// Where seams were painted
