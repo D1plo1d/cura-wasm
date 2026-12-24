@@ -317,7 +317,7 @@ fn layer(m: &Mesh, faces: &[u32], z: i32, segment_of: &mut [u32], s: &Settings) 
         closed.extend(open.iter().filter(|p| !p.is_empty() && length(p, true) >= min).cloned());
     }
     open.retain(|p| !p.is_empty() && length(p, false) >= min);
-    open.iter_mut().for_each(|p| p.dedup());
+    open.iter_mut().for_each(crate::geo::remove_spikes);
     let mut o = Shape(closed).simplify(&s.simplify);
     o.remove_degenerate();
     ((o, open), seen)

@@ -287,9 +287,10 @@ pub fn mold(models: &mut [Vec<Shape>], open: &mut [Vec<Vec<Poly>>], cs: &Cfgs) {
         let roof = (c.mold_roof_height / h).max(0) as usize;
         let roofs = if roof > 0 { m.par_iter().map(|s| s.offset_with(width, round)).collect() } else { vec![] };
         // Surfaces become as thick as a line.
-        for (i, (s, o)) in m.iter_mut().zip(&mut open[k]).enumerate().filter(|l| !l.1 .1.is_empty()) {
+        for (i, s) in m.iter_mut().enumerate() {
+            let o = open[k].get_mut(i).map(std::mem::take).unwrap_or_default();
             let w = c.first_width(c.wall_line_width_0, i, c.from.wide_wall_0);
-            *s = s.union(&offset_lines(&std::mem::take(o), w / 2, MITER));
+            *s = if o.is_empty() { s.merged() } else { s.union(&offset_lines(&o, w / 2, MITER)) };
         }
         all.push(One {
             model: k,
@@ -297,7 +298,7 @@ pub fn mold(models: &mut [Vec<Shape>], open: &mut [Vec<Vec<Poly>>], cs: &Cfgs) {
             roof,
             steep: c.mold_angle >= 90.0,
             roofs,
-            wide: m.par_iter().map(|s| s.merged().offset_with(width, round)).collect(),
+            wide: m.par_iter().map(|s| s.offset_with(width, round)).collect(),
             above: Shape::new(),
         });
     }
@@ -305,7 +306,7 @@ pub fn mold(models: &mut [Vec<Shape>], open: &mut [Vec<Vec<Poly>>], cs: &Cfgs) {
         let mut own = Shape::new();
         for o in &mut all {
             let m = &mut models[o.model];
-            own.push_all(&m[i].merged());
+            own.push_all(&m[i]);
             let mut s = if o.steep { o.wide[i].clone() } else { o.above.offset(-o.inset).union(&o.wide[i]) };
             if o.roof > 0 && i > 0 {
                 s = s.union(&o.roofs[i.saturating_sub(o.roof)]);

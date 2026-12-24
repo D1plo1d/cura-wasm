@@ -352,6 +352,27 @@ impl Join {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shape(pub Vec<Poly>);
 
+fn turns_back(a: Pt, b: Pt, c: Pt) -> bool {
+    let (l, n) = (sub(b, a), sub(c, b));
+    l.dot(n) == -(l.len() * n.len())
+}
+/// `LinesSet<OpenPolyline>::removeDegenerateVerts`
+pub fn remove_spikes(p: &mut Poly) {
+    let Some(end) = p.len().checked_sub(1).filter(|&e| e > 0) else { return };
+    let mut r = vec![p[0]];
+    for k in 1..end {
+        let next = p[k + 1];
+        if !turns_back(r[r.len() - 1], p[k], next) {
+            r.push(p[k]);
+            continue;
+        }
+        while r.len() > 1 && turns_back(r[r.len() - 2], r[r.len() - 1], next) {
+            r.pop();
+        }
+    }
+    r.push(p[end]);
+    *p = r;
+}
 /// `LinesSet<OpenPolyline>::offset`: the area within `d` of open lines.
 pub fn offset_lines(lines: &[Poly], d: C, join: Join) -> Shape {
     if lines.is_empty() || d == 0 {
@@ -719,10 +740,7 @@ impl Shape {
 
     /// `removeDegenerateVerts`: drops points where the outline turns straight back.
     pub fn remove_degenerate(&mut self) {
-        let back = |a: Pt, b: Pt, c: Pt| {
-            let (l, n) = (sub(b, a), sub(c, b));
-            l.dot(n) == -(l.len() * n.len())
-        };
+        let back = turns_back;
         let mut i = 0;
         while i < self.0.len() {
             let p = &self.0[i];
