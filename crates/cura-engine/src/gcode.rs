@@ -210,6 +210,8 @@ pub struct Planned<'a> {
     pub plan: LayerPlan<'a>,
     pub tools: Vec<Tool>,
     slowed: bool,
+    /// How many trips there were before that to the next layer was added
+    pub own: usize,
     /// Height of the next layer, where the last travel already goes
     next_z: C,
     /// Acceleration and jerk of the next layer's first line
@@ -220,7 +222,8 @@ impl<'a> Planned<'a> {
     /// `from`: where the nozzle is after the layer before
     pub fn new(plan: LayerPlan<'a>, from: Pt) -> Planned<'a> {
         let next_z = plan.z;
-        let mut p = Planned { plan, tools: vec![], slowed: false, next_z, next_how: None };
+        let own = plan.trips.len();
+        let mut p = Planned { plan, tools: vec![], slowed: false, own, next_z, next_how: None };
         p.time(from);
         p
     }
@@ -246,6 +249,7 @@ impl<'a> Planned<'a> {
             } else {
                 others += t.total();
             }
+            let c = l.done.get(k).map_or(c, |d| &cs.nozzles[d.2]);
             let over = overhang > c.cool_min_layer_time_overhang_min_segment_length;
             least = least.max(if over { c.cool_min_layer_time_overhang } else { c.cool_min_layer_time });
             t.first_fan(cs, l.number);

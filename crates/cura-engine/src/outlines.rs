@@ -10,7 +10,7 @@ use crate::walls::radians;
 use rayon::prelude::*;
 
 /// `AdaptiveLayerHeights`: where each layer ends and how thick it is. The flatter the surface, the thinner.
-pub fn adaptive(meshes: &[Mesh], c: &Cfg, tolerance: Tolerance) -> Vec<(C, C)> {
+pub fn adaptive(meshes: &[&Mesh], c: &Cfg, tolerance: Tolerance) -> Vec<(C, C)> {
     let (most, step) = (c.adaptive_layer_height_variation, c.adaptive_layer_height_variation_step.max(1));
     let mut allowed = vec![];
     let mut h = c.layer_height + most;

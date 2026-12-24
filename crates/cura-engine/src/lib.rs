@@ -200,7 +200,8 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
     let mut heights = Heights { first, step: c.layer_height, each: vec![] };
     let mut n = meshes.iter().zip(&cs.models).filter(|m| m.1.printed()).map(count).max().unwrap_or(0);
     if c.adaptive_layer_height_enabled && belt.is_none() {
-        heights.each = outlines::adaptive(&meshes, c, tolerance(c));
+        let real: Vec<&Mesh> = meshes.iter().zip(&cs.models).filter(|m| m.1.is_model()).map(|m| m.0).collect();
+        heights.each = outlines::adaptive(&real, c, tolerance(c));
         n = heights.each.len();
     }
     let mut n = n;

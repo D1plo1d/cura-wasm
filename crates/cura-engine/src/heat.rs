@@ -192,7 +192,10 @@ impl Window<'_, '_> {
 
     /// `insertPrintTempCommand`: from the temperature it starts with to that it prints with
     fn print(&mut self, k: usize, c: &Cfg) {
+        let (l, n) = self.all[k];
+        let own = if n == self.layers[l].plan.done.len() { self.layers[l].own } else { usize::MAX };
         let (t, trips) = self.both(k);
+        let trips = &trips[..trips.len().min(own)];
         let Some(heat) = t.heat.filter(|_| c.machine_nozzle_temp_enabled) else { return };
         let mut lead = 0.0;
         if c.material_initial_print_temperature != 0.0 {
@@ -300,7 +303,8 @@ pub fn heat(layers: &mut [Planned]) -> Option<Vec<f64>> {
     let count = layers.len();
     // The last layer has its turn twice, as in the original.
     for i in (0..count).chain([count - 1]) {
-        if (0..layers[i].tools.len()).all(|t| layers[i].plan.trips_of(t).is_empty()) {
+        // The travel to the next layer came later in the original.
+        if layers[i].plan.done.iter().all(|d| d.1.is_empty()) && layers[i].own == 0 {
             continue;
         }
         let from = (i + 1).saturating_sub(WINDOW);

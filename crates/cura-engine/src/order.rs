@@ -588,11 +588,8 @@ pub fn monotonic<'a>(
         order.extend(row_by_row(&mut paths, &lines, v, adjacent, from));
     }
     order.extend(rest.into_iter().map(|i| (i, paths[i as usize].start, paths[i as usize].backwards)));
-    let mut all: Vec<Option<Path>> = paths.into_iter().map(Some).collect();
-    order
-        .into_iter()
-        .filter_map(|(i, start, backwards)| all[i as usize].take().map(|p| Path { start, backwards, ..p }))
-        .collect()
+    // A line that two others lead to can be printed twice, as in the original.
+    order.into_iter().map(|(i, start, backwards)| Path { start, backwards, ..paths[i as usize].clone() }).collect()
 }
 
 /// `makeOrderedPath`

@@ -363,7 +363,7 @@ pub struct LayerPlan<'a> {
     pub nozzle: usize,
     before: usize,
     /// What was printed with other nozzles before: `extruder_plans_`, all but the last
-    pub done: Vec<(usize, Vec<Trip>)>,
+    pub done: Vec<(usize, Vec<Trip>, usize)>,
     pub trips: Vec<Trip>,
     /// By nozzle, whether its skirt and its part of the prime tower are there
     pub skirted: Vec<bool>,
@@ -481,7 +481,8 @@ impl<'a> LayerPlan<'a> {
         }
         // An empty one is taken over, and there is still another one after it.
         let last = if self.trips.is_empty() { nozzle } else { self.nozzle };
-        self.done.push((last, std::mem::take(&mut self.trips)));
+        // One without anything counts for the next nozzle, but goes on by the settings of its own.
+        self.done.push((last, std::mem::take(&mut self.trips), self.nozzle));
         self.nozzle = nozzle;
         let c = self.tool();
         self.c = c;

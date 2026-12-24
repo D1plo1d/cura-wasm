@@ -257,22 +257,23 @@ pub fn walls_of(layer: Layer, i: usize, cfg: &Cfg) -> Layer {
     let parts = parts
         .into_iter()
         .filter_map(|mut p| {
-            let outline = std::mem::take(&mut p.outline);
-            if count == 0 {
-                p.inner = outline.clone();
+            if cfg.wall_line_count <= 0 {
+                p.inner = p.outline.clone();
+                return (!p.outline.is_empty()).then_some(p);
             }
-            if count > 0 && cfg.magic_spiralize {
+            let outline = std::mem::take(&mut p.outline);
+            if cfg.magic_spiralize {
                 p.spiral = outline.offset(-s.width_0 / 2 - cfg.wall_0_inset).simplify(&spiral);
                 p.spiral.remove_degenerate();
             }
             // The spiral starts on top of a layer that has both.
-            if count > 0 && !(cfg.magic_spiralize && i > cfg.initial_bottom_layers as usize) {
+            if !(cfg.magic_spiralize && i > cfg.initial_bottom_layers as usize) {
                 let w = walls::generate(&outline, count, cfg.wall_0_inset, cfg.wall_x_inset, &s);
                 p.walls = w.lines;
                 p.inner = w.inner;
             }
             p.outline = outline.simplify(&plain);
-            let bare = cfg.wall_line_count >= 1 && !s.thin_walls && p.walls.is_empty() && p.spiral.is_empty();
+            let bare = !s.thin_walls && p.walls.is_empty() && p.spiral.is_empty();
             (!bare && !p.outline.is_empty()).then_some(p)
         })
         .collect();
