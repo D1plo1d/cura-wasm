@@ -573,11 +573,25 @@ pub struct Comb<'a> {
     least: Parts,
     best: Parts,
     /// `getLayerOutlines` of what is to be avoided
-    outlines: Box<dyn Fn() -> Shape + Send + Sync + 'a>,
+    outlines: Outlines<'a>,
     avoid: C,
     offset: C,
     move_in: C,
+    /// Whether the nozzle in use goes around what is printed already, and whether supports count
     avoid_others: bool,
+    supports: bool,
+    outside: Shape,
+    outside_edges: Option<Edges>,
+    model_edges: Option<Edges>,
+    seen_model: bool,
+    /// The same for the other kind of nozzle, if there is one
+    other: Option<Box<Outside>>,
+}
+
+type Outlines<'a> = Box<dyn Fn(bool) -> Shape + Send + Sync + 'a>;
+
+#[derive(Default)]
+struct Outside {
     outside: Shape,
     outside_edges: Option<Edges>,
     model_edges: Option<Edges>,
@@ -603,8 +617,8 @@ impl<'a> Comb<'a> {
         offset: C,
         avoid: C,
         move_in: C,
-        avoid_others: bool,
-        outlines: Box<dyn Fn() -> Shape + Send + Sync + 'a>,
+        (avoid_others, supports): (bool, bool),
+        outlines: Outlines<'a>,
     ) -> Comb<'a> {
         Comb {
             least: Parts::new(least, offset),
@@ -614,10 +628,25 @@ impl<'a> Comb<'a> {
             offset,
             move_in,
             avoid_others,
+            supports,
             outside: Shape::new(),
             outside_edges: None,
             model_edges: None,
             seen_model: false,
+            other: None,
+        }
+    }
+
+    /// Goes on with a nozzle that avoids other things
+    pub fn switch(&mut self, avoid_others: bool, supports: bool) {
+        self.avoid_others = avoid_others;
+        if self.supports != supports {
+            self.supports = supports;
+            let o = self.other.get_or_insert_default();
+            std::mem::swap(&mut self.outside, &mut o.outside);
+            std::mem::swap(&mut self.outside_edges, &mut o.outside_edges);
+            std::mem::swap(&mut self.model_edges, &mut o.model_edges);
+            std::mem::swap(&mut self.seen_model, &mut o.seen_model);
         }
     }
 
@@ -632,7 +661,7 @@ impl<'a> Comb<'a> {
     /// `getBoundaryOutside` and its grid
     fn need_outside(&mut self) {
         if self.outside.is_empty() {
-            self.outside = (self.outlines)().offset(self.avoid);
+            self.outside = (self.outlines)(self.supports).offset(self.avoid);
         }
     }
     fn need_outside_edges(&mut self) {

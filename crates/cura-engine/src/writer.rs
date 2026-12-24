@@ -4,7 +4,7 @@ use crate::adhesion::{shield_layers, Adhesion};
 use crate::arachne::{Inwards, Line};
 use crate::areas::{self, Belt, Heights, Layer, Part, REACH};
 use crate::bridge::{self, infill_angles, skin_angles};
-use crate::cfg::Cfg;
+use crate::cfg::{Cfg, Cfgs};
 use crate::comb::Comb;
 use crate::config::Config;
 use crate::connect::connect;
@@ -14,20 +14,26 @@ use crate::geo::*;
 use crate::infill::{degrees, Cubes, Filled, Infill, Turn};
 use crate::layer_plan::{BeforeOuter, Fill, LayerPlan, Lines, Override, Rings, WallConfigs, WallJob, BRIDGE, OVERHANG};
 use crate::lightning::{Plan, Trees};
-use crate::order::{Corner, Order, Path, Seam, SeamKind};
+use crate::order::{Corner, Order, Path, Seam, SeamKind, WallPart};
 use crate::rand::Rand;
 use crate::support::{Loose, SupportLayer, SupportPart};
+use crate::tower::{Prime, Tower, Use};
 use rayon::prelude::*;
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 /// Everything the layers are made from
 pub struct Scene<'a> {
-    pub c: &'a Cfg,
+    pub cs: &'a Cfgs,
     /// By model and layer
     pub layers: &'a [Vec<Layer>],
     pub outlines: &'a [Shape],
     pub support: &'a [SupportLayer],
+    /// The highest layer with support, or -1
+    pub support_top: C,
     pub around: &'a Adhesion,
+    pub tower: Option<&'a Tower>,
+    pub tools: &'a Tools,
     pub heights: Heights,
     pub belt: Option<Belt>,
     /// The middle of each model and that of all of them
@@ -36,16 +42,166 @@ pub struct Scene<'a> {
     pub made: Made,
 }
 
+/// Which nozzles print, and when
+pub struct Tools {
+    /// `getExtrudersUsed`
+    pub used: Vec<bool>,
+    /// `getStartExtruder`
+    pub first: usize,
+    /// How many layers there are below the model
+    pub raft: C,
+    /// `extruder_order_per_layer`, from the lowest layer of the raft
+    pub uses: Vec<Vec<Use>>,
+    /// `extruder_prime_layer_nr`
+    primes: Vec<C>,
+}
+
+impl Tools {
+    pub fn new(
+        cs: &Cfgs,
+        layers: &[Vec<Layer>],
+        support: &[SupportLayer],
+        around: &Adhesion,
+        tower: Option<&mut Tower>,
+        n: usize,
+    ) -> Tools {
+        let c = &cs.all;
+        let used = crate::adhesion::used(cs, &around.skirt);
+        let first = Tools::start(cs, &used);
+        let raft = Raft::of(cs).map_or(0, |r| r.layers());
+        // `getExtruderNeedPrimeBlobDuringFirstLayer`
+        let griffin = matches!(c.machine_gcode_flavor.as_str(), "Griffin" | "Cheetah");
+        let blob = |n: usize| griffin && used[n] && cs.nozzles[n].prime_blob_enable;
+        let on = |i: C| Tools::on(cs, layers, support, around, i);
+        let here: Vec<Vec<bool>> = (-raft..n as C).into_par_iter().map(on).collect();
+
+        // `getUsedExtrudersOnLayer`
+        let mut last = first;
+        let mut uses: Vec<Vec<Use>> = vec![];
+        for (i, here) in (-raft..).zip(&here) {
+            let mut out = vec![];
+            if Raft::part(cs, i) == Some(0) {
+                out.push(Use { nozzle: c.by.raft_base, prime: Prime::No });
+                let others = (0..used.len()).filter(|&n| n != c.by.raft_base && i == -raft && blob(n));
+                out.extend(others.map(|nozzle| Use { nozzle, prime: Prime::No }));
+            } else {
+                let here: Vec<bool> = here.iter().enumerate().map(|(n, &h)| h || i == -raft && blob(n)).collect();
+                let others = (0..used.len()).filter(|&n| n != last && used[n]);
+                let mut before = last;
+                for nozzle in std::iter::once(last).chain(others) {
+                    let prime = tower.as_ref().map_or(Prime::No, |t| t.prime(&here, nozzle, before, i));
+                    if here[nozzle] || prime != Prime::No {
+                        out.push(Use { nozzle, prime });
+                        before = nozzle;
+                    }
+                }
+            }
+            last = out.last().map_or(last, |u| u.nozzle);
+            uses.push(out);
+        }
+        if let Some(t) = tower {
+            t.plan(cs, &mut uses, first);
+        }
+
+        // `calculatePrimeLayerPerExtruder`
+        let mut primes = vec![C::MAX; used.len()];
+        if griffin {
+            primes[first] = C::MIN;
+        }
+        for (n, p) in primes.iter_mut().enumerate() {
+            if blob(n) {
+                *p = (*p).min(-raft);
+            }
+            if let Some(i) = here.iter().position(|h| h[n]) {
+                *p = (*p).min(i as C - raft);
+            }
+        }
+        Tools { used, first, raft, uses, primes }
+    }
+
+    fn start(cs: &Cfgs, used: &[bool]) -> usize {
+        let c = &cs.all;
+        if let Some(n) = c.by.skirt {
+            let s = &cs.nozzles[n];
+            let least = s.skirt_brim_minimal_length > 0;
+            if c.adhesion_type == "skirt" && (s.skirt_line_count > 0 || least)
+                || (c.adhesion_type == "brim" || c.prime_tower_brim_enable) && (s.brim_line_count > 0 || least)
+            {
+                return n;
+            }
+            if c.adhesion_type == "raft" {
+                return c.by.raft_base;
+            }
+        }
+        if (c.support_enable || cs.painted_support) && c.support_brim_enable {
+            return c.by.support_infill;
+        }
+        used.iter().position(|&u| u).unwrap_or(used.len() - 1)
+    }
+
+    /// `getExtrudersUsed` for a layer
+    fn on(cs: &Cfgs, layers: &[Vec<Layer>], support: &[SupportLayer], around: &Adhesion, i: C) -> Vec<bool> {
+        let by = &cs.all.by;
+        let mut out = vec![false; cs.nozzles.len()];
+        match Raft::part(cs, i) {
+            Some(0) => {
+                out[by.raft_base] = true;
+                out.iter_mut().zip(&cs.nozzles).filter(|n| n.1.prime_blob_enable).for_each(|n| *n.0 = true);
+            }
+            Some(1) => out[by.raft_middle] = true,
+            Some(2) => out[by.raft_top] = true,
+            _ if i == 0 && matches!(cs.all.adhesion_type.as_str(), "skirt" | "brim") => {
+                out.iter_mut().zip(&around.skirt).filter(|n| !n.1.is_empty()).for_each(|n| *n.0 = true);
+            }
+            _ => {}
+        }
+        if Raft::part(cs, i).is_none() {
+            if let Some(s) = support.get(i.max(0) as usize) {
+                if !s.parts.is_empty() {
+                    out[if i == 0 { by.support_0 } else { by.support_infill }] = true;
+                }
+                if !s.bottom.is_empty() {
+                    out[by.support_bottom] = true;
+                }
+                if !s.roof.is_empty() {
+                    out[by.support_roof] = true;
+                }
+            }
+        }
+        if i >= 0 {
+            for (m, c) in layers.iter().zip(&cs.models) {
+                let Some(l) = m.get(i as usize) else { continue };
+                out.iter_mut().enumerate().filter(|n| !*n.1).for_each(|(n, u)| *u = areas::prints(c, l, n));
+            }
+        }
+        out
+    }
+
+    /// The nozzles of a layer
+    pub fn of(&self, i: C) -> &[Use] {
+        usize::try_from(i + self.raft).ok().and_then(|i| self.uses.get(i)).map_or(&[], |u| &u[..])
+    }
+    /// `findUsedExtruderIndex`: the one that a layer begins with
+    fn begins(&self, i: C) -> usize {
+        if let Some(u) = self.of(i).first() {
+            return u.nozzle;
+        }
+        let below = self.uses[..(i + self.raft).max(0) as usize].iter().rev();
+        below.filter_map(|u| u.last()).next().map_or(self.first, |u| u.nozzle)
+    }
+}
+
 /// Worked out once for all layers
 #[derive(Default)]
 pub struct Made {
     bed: Shape,
-    border: Shape,
-    /// `calculateMeshOrder`
-    order: Vec<usize>,
+    /// Where each nozzle may go, by nozzle
+    borders: Vec<Shape>,
+    /// `calculateMeshOrder`, by nozzle
+    order: Vec<Vec<usize>>,
     cubes: Vec<Option<Cubes>>,
     /// The line of cross infill, by model, and that of supports
-    cross: Vec<Cross>,
+    cross: Vec<Option<Cross>>,
     cross_support: Option<Cross>,
     /// The trees of lightning infill, by model and layer, and those of supports
     trees: Vec<Vec<Trees>>,
@@ -54,8 +210,6 @@ pub struct Made {
     seams: Vec<Option<(usize, usize)>>,
     /// Infill that others depend on, by model, layer and part
     fills: Vec<Vec<Option<Vec<PartFill>>>>,
-    /// The highest layer with support
-    support_top: Option<usize>,
 }
 
 /// `InfillPartArea` and the lines there
@@ -83,21 +237,39 @@ pub struct Raft {
     pub filler: C,
 }
 impl Raft {
-    pub fn of(c: &Cfg) -> Option<Raft> {
-        (c.adhesion_type == "raft" && c.belt.is_none()).then(|| {
-            let gap = c.raft_airgap.max(0);
-            Raft { middle: c.raft_interface_layers, top: c.raft_surface_layers, filler: divide(gap, c.layer_height) }
+    pub fn of(cs: &Cfgs) -> Option<Raft> {
+        let (c, by) = (&cs.all, &cs.all.by);
+        (c.adhesion_type == "raft" && c.belt.is_none()).then(|| Raft {
+            middle: cs.nozzles[by.raft_middle].raft_interface_layers,
+            top: cs.nozzles[by.raft_top].raft_surface_layers,
+            filler: divide(cs.nozzles[by.raft_top].raft_airgap.max(0), c.layer_height),
         })
     }
     pub fn layers(&self) -> C {
         1 + self.middle + self.top + self.filler
     }
-    pub fn height(c: &Cfg) -> C {
-        c.raft_base_thickness
-            + c.raft_interface_layers * c.raft_interface_thickness
-            + c.raft_interface_z_offset
-            + c.raft_surface_layers * c.raft_surface_thickness
-            + c.raft_surface_z_offset
+    pub fn height(cs: &Cfgs) -> C {
+        let by = &cs.all.by;
+        let (base, middle, top) = (&cs.nozzles[by.raft_base], &cs.nozzles[by.raft_middle], &cs.nozzles[by.raft_top]);
+        base.raft_base_thickness
+            + middle.raft_interface_layers * middle.raft_interface_thickness
+            + middle.raft_interface_z_offset
+            + top.raft_surface_layers * top.raft_surface_thickness
+            + middle.raft_surface_z_offset
+    }
+    /// The part of the raft that a layer belongs to
+    pub fn part(cs: &Cfgs, number: C) -> Option<usize> {
+        if number >= 0 {
+            return None;
+        }
+        let r = Raft::of(cs)?;
+        if number < -(r.filler + r.top + r.middle) {
+            Some(0)
+        } else if number < -(r.filler + r.top) {
+            Some(1)
+        } else {
+            (number < -r.filler).then_some(2)
+        }
     }
 }
 
@@ -157,71 +329,87 @@ fn fill_of(kind: &str) -> Fill {
 }
 
 impl Made {
-    pub fn new(c: &Cfg, layers: &[Vec<Layer>], support: &[SupportLayer], places: &[(Pt, Box2)]) -> Made {
-        let middles: &[Pt] = &places.iter().map(|p| p.0).collect::<Vec<_>>();
-        let mut m = Made { bed: areas::bed(c), border: areas::border(c), ..Default::default() };
-        let mut left: Vec<usize> = (0..layers.len()).collect();
-        let mut at = pt(c.layer_start_x, c.layer_start_y);
-        while !left.is_empty() {
-            let k = (0..left.len()).min_by_key(|&k| dist(middles[left[k]], at)).unwrap();
-            let next = left.remove(k);
-            at = middles[next];
-            m.order.push(next);
-        }
-        m.support_top = support.iter().rposition(|l| !l.is_empty());
-        if c.infill_pattern == "cubicsubdiv" && c.infill_line_distance > 0 {
-            let square = |v: C| (v * v) as f64;
-            let far = (square(c.machine_height) + square(c.machine_depth / 2) + square(c.machine_width / 2)).sqrt();
-            let angle = c.infill_angles.first().map_or(0.0, |&a| degrees(a));
-            m.cubes = layers
-                .iter()
-                .zip(middles)
-                .map(|(l, mid)| {
-                    let areas: Vec<Shape> = l
-                        .iter()
-                        .map(|l| Shape(l.parts.iter().flat_map(|p| p.infill.0.iter().cloned()).collect()))
-                        .collect();
-                    let from = pt(mid.x as C + c.infill_offset_x, mid.y as C + c.infill_offset_y);
-                    let (d, add) = (c.infill_line_distance, c.sub_div_rad_add);
-                    Some(Cubes::new(&areas, c.layer_height, d, add, angle, from, far as C * 2))
-                })
-                .collect();
+    /// `places`: the middle and the box of each model. `middles`: as `calculateMeshOrder` sees them
+    pub fn new(
+        cs: &Cfgs,
+        layers: &[Vec<Layer>],
+        support: &[SupportLayer],
+        places: &[(Pt, Box2)],
+        middles: &[Pt],
+        tools: &Tools,
+    ) -> Made {
+        let c = &cs.all;
+        let nozzles = 0..cs.nozzles.len();
+        let mut m = Made {
+            bed: areas::bed(c),
+            borders: nozzles.clone().map(|n| areas::border(cs, Some(n), &tools.used)).collect(),
+            ..Default::default()
+        };
+        for n in nozzles {
+            let mut left: Vec<usize> =
+                (0..layers.len()).filter(|&k| crate::adhesion::prints(&cs.models[k], n)).collect();
+            let mut at = pt(cs.nozzles[n].layer_start_x, cs.nozzles[n].layer_start_y);
+            let mut order = vec![];
+            while !left.is_empty() {
+                let k = (0..left.len()).min_by_key(|&k| dist(middles[left[k]], at)).unwrap();
+                let next = left.remove(k);
+                at = middles[next];
+                order.push(next);
+            }
+            m.order.push(order);
         }
         let is_cross = |k: &str| matches!(k, "cross" | "cross_3d");
-        if is_cross(&c.infill_pattern) && c.infill_line_distance > 0 {
-            m.cross = places.iter().map(|p| Cross::new(&p.1, c.infill_line_distance, c.infill_line_width)).collect();
+        for ((l, (mid, place)), c) in layers.iter().zip(places).zip(&cs.models) {
+            let filled = c.infill_line_distance > 0;
+            let cubes = c.infill_pattern == "cubicsubdiv" && filled;
+            m.cubes.push(cubes.then(|| {
+                let square = |v: C| (v * v) as f64;
+                let far = (square(c.machine_height) + square(c.machine_depth / 2) + square(c.machine_width / 2)).sqrt();
+                let angle = c.infill_angles.first().map_or(0.0, |&a| degrees(a));
+                let areas: Vec<Shape> =
+                    l.iter().map(|l| Shape(l.parts.iter().flat_map(|p| p.infill.0.iter().cloned()).collect())).collect();
+                let from = pt(mid.x as C + c.infill_offset_x, mid.y as C + c.infill_offset_y);
+                Cubes::new(&areas, c.layer_height, c.infill_line_distance, c.sub_div_rad_add, angle, from, far as C * 2)
+            }));
+            let on = is_cross(&c.infill_pattern) && filled;
+            m.cross.push(on.then(|| Cross::new(place, c.infill_line_distance, c.infill_line_width)));
+            m.trees.push(if c.infill_pattern == "lightning" && filled {
+                let area = |l: &Layer| Shape(l.parts.iter().flat_map(|p| p.own_infill().0.iter().cloned()).collect());
+                // Everything but the condition is asked of the nozzle.
+                Plan::infill(&cs.nozzles[c.by.infill]).trees(&l.iter().map(area).collect::<Vec<_>>())
+            } else {
+                vec![]
+            });
         }
-        if c.infill_pattern == "lightning" && c.infill_line_distance > 0 {
-            let plan = Plan::infill(c);
-            let area = |l: &Layer| Shape(l.parts.iter().flat_map(|p| p.own_infill().0.iter().cloned()).collect());
-            m.trees = layers.iter().map(|l| plan.trees(&l.iter().map(area).collect::<Vec<_>>())).collect();
-        }
-        if m.support_top.is_some() && c.support_line_distance > 0 {
-            if is_cross(&c.support_pattern) {
+        if support.iter().any(|l| !l.is_empty()) {
+            let s = &cs.nozzles[c.by.support_infill];
+            if is_cross(&s.support_pattern) && s.support_line_distance > 0 {
                 let boxes: Vec<Box2> = places.iter().map(|p| p.1).collect();
-                let all = crate::support::cross_box(&boxes, c);
-                m.cross_support = Some(Cross::new(&all, c.support_line_distance, c.support_line_width));
+                let all = crate::support::cross_box(cs, &boxes);
+                m.cross_support = Some(Cross::new(&all, s.support_line_distance, s.support_line_width));
             }
-            if c.support_pattern == "lightning" {
+            if c.support_pattern == "lightning" && c.support_line_distance > 0 {
                 let first =
                     |p: &SupportPart| p.densities.first().and_then(|d| d.first()).map_or(vec![], |s| s.0.clone());
                 let area = |l: &SupportLayer| Shape(l.parts.iter().flat_map(first).collect());
-                m.tree_support = Plan::support(c).trees(&support.iter().map(area).collect::<Vec<_>>());
+                let plan = Plan::support(&cs.nozzles[c.by.support]);
+                m.tree_support = plan.trees(&support.iter().map(area).collect::<Vec<_>>());
             }
         }
         if c.magic_spiralize {
-            m.find_seams(c, layers, middles);
+            m.find_seams(cs, layers, &places.iter().map(|p| p.0).collect::<Vec<_>>(), tools);
         }
         m
     }
 
     /// `findLayerSeamsForSpiralize`
-    fn find_seams(&mut self, c: &Cfg, layers: &[Vec<Layer>], middles: &[Pt]) {
+    fn find_seams(&mut self, cs: &Cfgs, layers: &[Vec<Layer>], middles: &[Pt], tools: &Tools) {
         let n = layers.iter().map(Vec::len).max().unwrap_or(0);
         self.seams = vec![None; n];
         let mut last: Option<(&Poly, usize)> = None;
         for i in 0..n {
-            for &m in &self.order {
+            for &m in tools.of(i as C).iter().flat_map(|u| &self.order[u.nozzle]) {
+                let c = &cs.models[m];
                 let Some(p) = layers[m].get(i).and_then(|l| l.parts.first()).filter(|p| !p.spiral.is_empty()) else {
                     continue;
                 };
@@ -275,16 +463,20 @@ impl<'a> Scene<'a> {
         self.layers.iter().map(used).max().unwrap_or(0)
     }
 
-    fn plan(&self, number: C, z: C, thickness: C, offset: C, move_in: C, avoid: C) -> LayerPlan<'a> {
-        let c = self.c;
-        let boundary = |d: C| self.comb_boundary(number, d);
-        let half = c.wall_line_width_0 / 2 + 10;
-        let bounds = (boundary(c.machine_nozzle_size / 2 + half), boundary(c.retraction_combing_avoid_distance + half));
+    /// The settings of a model
+    fn of(&self, m: usize) -> &'a Cfg {
+        &self.cs.models[m]
+    }
+
+    fn plan(&self, nozzle: usize, number: C, z: C, thickness: C, [offset, move_in, avoid]: [C; 3]) -> LayerPlan<'a> {
+        let c = &self.cs.nozzles[nozzle];
+        let least = |c: &Cfg| c.machine_nozzle_size / 2 + c.wall_line_width_0 / 2 + 10;
+        let best = |c: &Cfg| c.retraction_combing_avoid_distance + c.wall_line_width_0 / 2 + 10;
+        let bounds = (self.comb_boundary(number, &least), self.comb_boundary(number, &best));
         // Copies of what the closure looks at, so that it can outlive this scene's borrow
-        let (all, support, around) = (self.outlines, self.support, self.around);
-        let supports = c.travel_avoid_supports;
-        let kind = self.raft_part(number);
-        let outlines = move || {
+        let (all, support, around, tower) = (self.outlines, self.support, self.around, self.tower);
+        let kind = Raft::part(self.cs, number);
+        let outlines = move |supports: bool| {
             if let Some(k) = kind {
                 return if supports { around.raft[k].clone() } else { Shape::new() };
             }
@@ -293,41 +485,32 @@ impl<'a> Scene<'a> {
                 if let Some(l) = support.get(number.max(0) as usize) {
                     s.push_all(&l.outlines(true));
                 }
+                tower.iter().for_each(|t| s.0.push(t.outline(number).clone()));
             }
             s
         };
-        LayerPlan::new(c, number, z, thickness, bounds, |least, best| {
-            Comb::new(least, best, offset, avoid, move_in, c.travel_avoid_other_parts, Box::new(outlines))
+        LayerPlan::new(self.cs, nozzle, number, z, thickness, bounds, |least, best| {
+            let others = (c.travel_avoid_other_parts, c.travel_avoid_supports);
+            Comb::new(least, best, offset, avoid, move_in, others, Box::new(outlines))
         })
     }
 
-    /// The part of the raft that a layer belongs to
-    fn raft_part(&self, number: C) -> Option<usize> {
-        let r = Raft::of(self.c)?;
-        if number < -(r.filler + r.top + r.middle) {
-            Some(0)
-        } else if number < -(r.filler + r.top) {
-            Some(1)
-        } else {
-            (number < -r.filler).then_some(2)
-        }
-    }
-
     /// `computeCombBoundary`
-    fn comb_boundary(&self, number: C, d: C) -> Shape {
-        let c = self.c;
-        let mode = c.retraction_combing.as_str();
+    fn comb_boundary(&self, number: C, d: &dyn Fn(&Cfg) -> C) -> Shape {
+        let mode = self.cs.all.retraction_combing.as_str();
         if mode == "off" || (number < 0 && mode == "noskin") {
             return Shape::new();
         }
-        if let Some(k) = self.raft_part(number) {
+        if let Some(k) = Raft::part(self.cs, number) {
             return self.around.raft[k].offset(100);
         }
         let mut all = Shape::new();
         if number < 0 {
             return all;
         }
-        for l in self.layers.iter().filter_map(|m| m.get(number as usize)) {
+        for (m, c) in self.layers.iter().zip(&self.cs.models).filter(|m| m.1.is_model()) {
+            let Some(l) = m.get(number as usize) else { continue };
+            let (mode, d) = (c.retraction_combing.as_str(), d(c));
             for p in &l.parts {
                 if mode == "infill" {
                     all.push_all(&p.infill);
@@ -349,50 +532,56 @@ impl<'a> Scene<'a> {
 
     /// `processLayer`. `number` is below zero between a raft and the model.
     pub fn layer(&self, number: C) -> LayerPlan<'a> {
-        let c = self.c;
+        let cs = self.cs;
         let i = number.max(0) as usize;
         dump::at(i, 1);
-        let raft = Raft::of(c);
         let (z, thickness) = if number < 0 {
-            let filler = raft.as_ref().map_or(1, |r| r.filler);
-            let h = divide(c.raft_airgap.max(0), filler);
-            (Raft::height(c) + (filler + number + 1) * h, h)
+            let gap = cs.nozzles[cs.all.by.raft_top].raft_airgap.max(0);
+            let filler = Raft::of(cs).map_or(1, |r| r.filler);
+            let h = divide(gap, filler);
+            (Raft::height(cs) + (filler + number + 1) * h, h)
         } else {
-            let mut z = self.heights.top(i);
-            if raft.is_some() {
-                z += Raft::height(c) + c.raft_airgap - if i == 0 { 0 } else { c.layer_0_z_overlap };
-            }
-            (z, self.heights.thickness(i))
+            (self.height(i), self.heights.thickness(i))
         };
-        let avoid = if c.travel_avoid_other_parts { c.travel_avoid_distance.max(0) } else { 0 };
-        let offset = c.retraction_combing_avoid_distance.max(0);
+        let (mut avoid, mut offset) = (0, 0);
+        for c in cs.nozzles.iter().zip(&self.tools.used).filter(|n| *n.1).map(|n| n.0) {
+            if c.travel_avoid_other_parts {
+                avoid = avoid.max(c.travel_avoid_distance);
+            }
+            offset = offset.max(c.retraction_combing_avoid_distance);
+        }
         // Nothing is the first layer on a belt.
         let as_if = if self.belt.is_some() { number + BELT } else { number };
-        let mut l = self.plan(number, z, thickness, offset, c.wall_line_width_0, avoid);
+        let first = self.tools.begins(number);
+        let far = [offset, cs.nozzles[first].wall_line_width_0, avoid];
+        let mut l = self.plan(first, number, z, thickness, far);
         if as_if != number {
             l.number = as_if;
-            *l.configs = crate::config::Configs::new(c, as_if, thickness);
+            l.configs = Arc::new(crate::config::Configs::new(cs, as_if, thickness));
             self.belt_brim(&mut l, i);
         } else {
-            self.skirt(&mut l, number);
-            if number <= 0 && !self.around.support_brim.is_empty() {
-                let config = l.configs.skirt;
-                let lines: Vec<&Loose> = self.around.support_brim.iter().collect();
-                l.loose(
-                    &lines,
-                    &config,
-                    &Lines { optimize_travel: true, near: Some(l.at()), ..Lines::new(Fill::PolyLines) },
-                );
+            if self.around.skirt.get(first).is_some_and(|s| !s.is_empty()) {
+                self.skirt(&mut l, number);
             }
-            self.shield(&mut l, i);
+            self.support_brim(&mut l, number);
+            self.shields(&mut l, i);
         }
-        self.supports(&mut l, number);
-        if number >= 0 {
-            for &m in &self.made.order {
-                if self.c.magic_mesh_surface_mode == "surface" {
-                    self.surface(&mut l, m, i);
-                } else {
-                    self.model(&mut l, m, i);
+        let by = &cs.all.by;
+        let infill = if number <= 0 { by.support_0 } else { by.support_infill };
+        for u in self.tools.of(number) {
+            let n = u.nozzle;
+            self.tool(&mut l, n, number, true);
+            if n == infill || n == by.support_roof || n == by.support_bottom {
+                self.supports(&mut l, number, [n == infill, n == by.support_roof, n == by.support_bottom]);
+            }
+            if number >= 0 {
+                for &m in &self.made.order[n] {
+                    let c = self.of(m);
+                    if c.magic_mesh_surface_mode == "surface" && c.by.wall_0 == n {
+                        self.surface(&mut l, m, i);
+                    } else {
+                        self.model(&mut l, m, i);
+                    }
                 }
             }
         }
@@ -401,13 +590,50 @@ impl<'a> Scene<'a> {
         l
     }
 
-    /// `processSkirtBrim`
-    fn skirt(&self, l: &mut LayerPlan, number: C) {
-        let c = self.c;
-        let skirt = &self.around.skirt;
-        if skirt.is_empty() || number != 0 && (number >= c.skirt_height || c.adhesion_type != "skirt") {
+    /// `setExtruder_addPrime`
+    fn tool(&self, l: &mut LayerPlan<'a>, nozzle: usize, number: C, tower: bool) {
+        let before = l.nozzle;
+        if l.switch(nozzle) {
+            let c = l.tool();
+            if self.tools.primes[nozzle] == number {
+                if c.prime_blob_enable {
+                    let p = pt(c.extruder_prime_pos_x, c.extruder_prime_pos_y);
+                    let p = if c.extruder_prime_pos_abs { p } else { add(l.at(), sub(p, Pt::default())) };
+                    l.travel(p);
+                    l.prime(10_000);
+                } else {
+                    l.prime(0);
+                }
+            }
+            if !l.skirted[nozzle] {
+                self.skirt(l, number);
+                self.support_brim(l, number);
+            }
+        }
+        if let Some(t) = self.tower.filter(|_| tower) {
+            t.print(l, self.tools.of(number), before);
+        }
+    }
+
+    /// `processSupportBrim`
+    fn support_brim(&self, l: &mut LayerPlan<'a>, number: C) {
+        if number > 0 || l.nozzle != self.cs.all.by.support_0 || self.around.support_brim.is_empty() {
             return;
         }
+        let config = l.configs.skirt[l.nozzle];
+        let lines: Vec<&Loose> = self.around.support_brim.iter().collect();
+        let o = Lines { optimize_travel: true, near: Some(l.at()), ..Lines::new(Fill::PolyLines) };
+        l.loose(&lines, &config, &o);
+    }
+
+    /// `processSkirtBrim`
+    fn skirt(&self, l: &mut LayerPlan<'a>, number: C) {
+        let c = l.tool();
+        if number != 0 && (number >= c.skirt_height || c.adhesion_type != "skirt") || l.skirted[l.nozzle] {
+            return;
+        }
+        l.skirted[l.nozzle] = true;
+        let Some(skirt) = self.around.skirt.get(l.nozzle).filter(|s| !s.is_empty()) else { return };
         let start = match pt(c.extruder_prime_pos_x, c.extruder_prime_pos_y) {
             _ if !c.prime_blob_enable => l.at(),
             p if c.extruder_prime_pos_abs => p,
@@ -448,7 +674,7 @@ impl<'a> Scene<'a> {
                 }
             }
         }
-        let config = l.configs.skirt;
+        let config = l.configs.skirt[l.nozzle];
         let lines: Vec<&Loose> = lines.into_iter().map(|l| l.1).collect();
         l.loose(
             &lines,
@@ -457,32 +683,45 @@ impl<'a> Scene<'a> {
         );
     }
 
-    /// `processDraftShield`
-    fn shield(&self, l: &mut LayerPlan, i: usize) {
-        let c = self.c;
-        if self.around.shield.is_empty() || (i == 0 && c.adhesion_type == "brim") || i > shield_layers(c, usize::MAX) {
+    /// `processOozeShield` and `processDraftShield`
+    fn shields(&self, l: &mut LayerPlan<'a>, i: usize) {
+        let c = &self.cs.all;
+        if i == 0 && c.adhesion_type == "brim" {
             return;
         }
-        let config = l.configs.skirt;
-        l.rings(&self.around.shield, &config, &Rings::default());
+        let config = l.configs.skirt[0];
+        let own = std::mem::replace(&mut l.c, c);
+        if let Some(s) = self.around.ooze.get(i) {
+            l.rings(s, &config, &Rings::default());
+        }
+        if i <= shield_layers(c, usize::MAX) {
+            l.rings(&self.around.shield, &config, &Rings::default());
+        }
+        l.c = own;
     }
 
     /// `addSupportToGCode`
-    fn supports(&self, l: &mut LayerPlan, number: C) {
+    fn supports(&self, l: &mut LayerPlan<'a>, number: C, [infill, roof, bottom]: [bool; 3]) {
         let i = number.max(0) as usize;
-        if self.made.support_top.is_none_or(|top| i > top) || self.support[i].is_empty() {
+        if number > self.support_top || self.support.get(i).is_none_or(|s| s.is_empty()) {
             return;
         }
         let s = &self.support[i];
         dump::section(4);
         let configs = l.configs.clone();
         // A belt cannot go back for part of a layer.
-        if self.belt.is_none() {
+        if self.belt.is_none() && roof {
             self.support_roof(l, s, &s.fractional_roof, &configs.support_roof_fractional);
         }
-        self.support_infill(l, s);
-        self.support_roof(l, s, &s.roof.difference(&s.fractional_roof), &configs.support_roof);
-        self.support_bottom(l, s);
+        if infill {
+            self.support_infill(l, s);
+        }
+        if roof {
+            self.support_roof(l, s, &s.roof.difference(&s.fractional_roof), &configs.support_roof);
+        }
+        if bottom {
+            self.support_bottom(l, s);
+        }
         dump::section(1);
     }
 
@@ -491,8 +730,8 @@ impl<'a> Scene<'a> {
     }
 
     /// `processSupportInfill`
-    fn support_infill(&self, l: &mut LayerPlan, s: &SupportLayer) {
-        let c = self.c;
+    fn support_infill(&self, l: &mut LayerPlan<'a>, s: &SupportLayer) {
+        let c = l.tool();
         if s.parts.is_empty() {
             return;
         }
@@ -501,14 +740,16 @@ impl<'a> Scene<'a> {
         let fractional = l.configs.support_fractional;
         l.loose(&s.base.iter().collect::<Vec<_>>(), &normal, &Lines::new(Fill::PolyLines));
         let distance = if number == 0 { c.support_initial_layer_line_distance } else { c.support_line_distance };
-        let angles = &c.support_infill_angles;
+        let by = &self.cs.all.by;
+        let angles = if number <= 0 { by.support_0 } else { by.support_infill };
+        let angles = &self.cs.nozzles[angles].support_infill_angles;
         let angle =
             if angles.is_empty() { 0.0 } else { degrees(angles[number.rem_euclid(angles.len() as C) as usize]) };
         let denser = if number <= 0 { c.support_infill_density_multiplier_initial_layer } else { 1 };
         // Read as whole millimetres, but used as microns, as in the original
         let walls = c.support_wall_thickness / 1000;
         let mut width = c.support_line_width;
-        if number == 0 && c.adhesion_type != "raft" {
+        if number == 0 && self.cs.all.adhesion_type != "raft" {
             width = (width as f64 * c.initial_layer_line_width_factor) as C;
         }
         let kind = match c.support_pattern.as_str() {
@@ -525,7 +766,7 @@ impl<'a> Scene<'a> {
         }
         let ws = c.walls(false);
         let mut away: Option<Shape> = None;
-        let mut spiral = c.magic_spiralize && number > c.initial_bottom_layers;
+        let mut spiral = self.cs.all.magic_spiralize && number > c.initial_bottom_layers;
         for i in order {
             let p = &s.parts[i];
             let config = if p.fractional { fractional } else { normal };
@@ -574,7 +815,7 @@ impl<'a> Scene<'a> {
                         simplify: c.simplify(),
                         connected_zigzags: c.support_connect_zigzags,
                         endpieces: true,
-                        times: c.support_infill_multiplier,
+                        times: self.cs.all.support_infill_multiplier,
                         cross: self.made.cross_support.as_ref(),
                         trees: self.made.tree_support.get(number.max(0) as usize),
                         skip_zags: if c.support_skip_some_zags { c.support_zag_skip_count as usize } else { 0 },
@@ -595,7 +836,9 @@ impl<'a> Scene<'a> {
                 let config = config.times(k + 1);
                 if !f.polygons.is_empty() {
                     l.travel(f.polygons.0[0][0]);
+                    let own = std::mem::replace(&mut l.c, &self.cs.all);
                     l.rings(&f.polygons, &config, &Rings { reverse: turned, ..Rings::default() });
+                    l.c = own;
                 }
                 l.lines(&f.lines, &config, &Lines { reverse: turned, ..Lines::new(fill_of(kind)) });
                 if walls == 0 || !f.walls.is_empty() {
@@ -608,23 +851,28 @@ impl<'a> Scene<'a> {
     }
 
     /// `getInterfaceAngles`
-    fn interface_angle(&self, own: &[f64], kind: &str, height: C, number: C) -> f64 {
+    fn interface_angle(&self, own: &[f64], kind: &str, height: fn(&Cfg) -> C, number: C) -> f64 {
         let mut a: Vec<f64> = own.iter().map(|&a| degrees(a)).collect();
         if a.is_empty() {
             a = match kind {
                 "concentric" => vec![0.0],
                 "triangles" => vec![90.0],
                 // Once for each model
-                _ if height >= 2 * self.c.layer_height => [45.0, 135.0].repeat(self.layers.len()),
-                _ => vec![90.0],
+                _ => {
+                    let thick = |c: &&Cfg| height(c) >= 2 * self.cs.all.layer_height;
+                    match self.cs.models.iter().filter(thick).count() {
+                        0 => vec![90.0],
+                        n => [45.0, 135.0].repeat(n),
+                    }
+                }
             };
         }
         a[number.rem_euclid(a.len() as C) as usize]
     }
 
     /// `addSupportRoofsToGCode`
-    fn support_roof(&self, l: &mut LayerPlan, s: &SupportLayer, area: &Shape, config: &Config) {
-        let c = self.c;
+    fn support_roof(&self, l: &mut LayerPlan<'a>, s: &SupportLayer, area: &Shape, config: &Config) {
+        let c = l.tool();
         if s.roof.is_empty() {
             return;
         }
@@ -646,7 +894,7 @@ impl<'a> Scene<'a> {
             zigzag: kind == "zigzag",
             width: config.width,
             distance,
-            angle: self.interface_angle(&c.support_roof_angles, kind, c.support_roof_height, number),
+            angle: self.interface_angle(&c.support_roof_angles, kind, |c| c.support_roof_height, number),
             z: l.z + config.z,
             simplify: c.simplify(),
             walls: c.support_roof_wall_count * config.width,
@@ -667,8 +915,8 @@ impl<'a> Scene<'a> {
     }
 
     /// `addSupportBottomsToGCode`
-    fn support_bottom(&self, l: &mut LayerPlan, s: &SupportLayer) {
-        let c = self.c;
+    fn support_bottom(&self, l: &mut LayerPlan<'a>, s: &SupportLayer) {
+        let c = l.tool();
         if s.bottom.is_empty() {
             return;
         }
@@ -679,7 +927,7 @@ impl<'a> Scene<'a> {
             zigzag: kind == "zigzag",
             width: config.width,
             distance: c.support_bottom_line_distance,
-            angle: self.interface_angle(&c.support_bottom_angles, kind, c.support_bottom_height, l.number),
+            angle: self.interface_angle(&c.support_bottom_angles, kind, |c| c.support_bottom_height, l.number),
             z: l.z,
             simplify: c.simplify(),
             walls: c.support_bottom_wall_count * config.width,
@@ -695,7 +943,7 @@ impl<'a> Scene<'a> {
         }
     }
 
-    fn print_support(&self, l: &mut LayerPlan, f: Filled, config: &Config, kind: &str) {
+    fn print_support(&self, l: &mut LayerPlan<'a>, f: Filled, config: &Config, kind: &str) {
         if !f.polygons.is_empty() {
             l.travel(f.polygons.0[0][0]);
             l.rings(&f.polygons, config, &Rings::default());
@@ -708,51 +956,66 @@ impl<'a> Scene<'a> {
     }
 
     /// `addMeshLayerToGCode`
-    fn model(&self, l: &mut LayerPlan, m: usize, i: usize) {
+    fn model(&self, l: &mut LayerPlan<'a>, m: usize, i: usize) {
         let Some(layer) = self.layers[m].get(i).filter(|l| !l.parts.is_empty()) else { return };
-        l.mesh = Some(m);
-        let seam = seam_of(self.c, self.middles[m]);
+        let c = self.of(m);
+        l.set_model(Some(m));
+        let seam = seam_of(c, self.middles[m]);
         let mut order = Order { precompute: false, chance: Some(&l.chance), ..Order::new(l.at(), seam) };
         let paths = layer.parts.iter().enumerate().map(|(i, p)| Path::new(&p.outline.0[0][..], i, true)).collect();
         for k in order.optimize(paths).into_iter().map(|p| p.id) {
             self.part(l, m, i, k);
         }
-        self.iron(l, m, i, layer);
-        self.open_lines(l, layer);
-        l.mesh = None;
+        if l.nozzle == if c.roofing_layer_count > 0 { c.by.roofing } else { c.by.skin } {
+            self.iron(l, m, i, layer);
+        }
+        if c.has_surfaces() && l.nozzle == c.by.wall_0 {
+            self.open_lines(l, m, layer);
+        }
+        l.set_model(None);
     }
 
     /// `addMeshOpenPolyLinesToGCode`
-    fn open_lines(&self, l: &mut LayerPlan, layer: &Layer) {
-        let config = l.configs.walls[0];
+    fn open_lines(&self, l: &mut LayerPlan<'a>, m: usize, layer: &Layer) {
+        let config = l.configs.models[m].walls[0];
         l.lines(&layer.open, &config, &Lines::new(Fill::PolyLines));
     }
 
     /// `addMeshLayerToGCode_meshSurfaceMode`: only outlines, right where they are
-    fn surface(&self, l: &mut LayerPlan, m: usize, i: usize) {
-        let c = self.c;
+    fn surface(&self, l: &mut LayerPlan<'a>, m: usize, i: usize) {
+        let c = self.of(m);
         let Some(layer) = self.layers[m].get(i) else { return };
-        let config = l.configs.walls[0];
+        let config = l.configs.models[m].walls[0];
         let rings = Rings {
             seam: seam_of(c, self.middles[m]),
             wipe: c.wall_0_wipe_dist,
-            spiral: c.magic_spiralize,
+            spiral: self.cs.all.magic_spiralize,
             own: true,
             ..Rings::default()
         };
+        let own = std::mem::replace(&mut l.c, c);
         l.rings(&layer.outlines().simplify(&c.simplify()), &config, &rings);
-        self.open_lines(l, layer);
+        l.c = own;
+        self.open_lines(l, m, layer);
     }
 
     /// `addMeshPartToGCode`
-    fn part(&self, l: &mut LayerPlan, m: usize, i: usize, k: usize) {
-        let c = self.c;
+    fn part(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, k: usize) {
+        let c = self.of(m);
         let part = &self.layers[m][i].parts[k];
         let late = c.infill_before_walls && c.infill_start_end_preference == "end_close_to_seam";
-        let overrides = self.masks(l, i, part);
+        let overrides = self.masks(l, m, i, part);
         let vase = c.magic_spiralize && i >= c.initial_bottom_layers as usize;
+        let n = l.nozzle;
+        let walls = match (n == c.by.wall_0, n == c.by.wall_x) {
+            _ if c.wall_line_count <= 0 => None,
+            (true, true) => Some(WallPart::All),
+            (true, false) => Some(WallPart::Outer),
+            (false, true) => Some(WallPart::Inner),
+            _ => None,
+        };
         let seam_overhang = std::mem::take(&mut l.seam_overhang);
-        let configs = l.configs.clone();
+        let configs = l.configs.models[m].clone();
         let two = |c: &'_ [Config; 2]| -> [Config; 2] { *c };
         let (w, r, f, b) = (
             two(&configs.walls),
@@ -772,6 +1035,7 @@ impl<'a> Scene<'a> {
                 _ => BeforeOuter::Auto,
             },
             overrides: &overrides,
+            part: walls.unwrap_or(WallPart::All),
             ..WallJob::new(
                 WallConfigs {
                     normal: [&w[0], &w[1]],
@@ -783,7 +1047,7 @@ impl<'a> Scene<'a> {
                 self.middles[m],
             )
         };
-        let sorted = if c.wall_line_count > 0 && !vase { Some(l.sort_walls(&part.walls, &job)) } else { None };
+        let sorted = walls.filter(|_| !vase).map(|_| l.sort_walls(&part.walls, &job));
         let mut any = false;
         let mut filled = false;
         if c.infill_before_walls {
@@ -797,13 +1061,17 @@ impl<'a> Scene<'a> {
                 job.before_outer = BeforeOuter::Auto;
             }
             any |= l.walls(sorted, &job);
-        } else if c.wall_line_count > 0 {
+        } else if walls.is_some() && n == c.by.wall_0 {
             any |= self.vase(l, m, i, k);
         }
         if !c.infill_before_walls {
             any |= self.infill(l, m, i, k, None);
         }
-        any |= self.skins(l, m, i, part);
+        let roofs = n == c.by.roofing && c.roofing_layer_count.min(c.top_layers) > 0;
+        let floors = n == c.by.flooring && c.flooring_layer_count.min(c.bottom_layers) > 0;
+        if n == c.by.skin || n == c.by.wall_0 || roofs || floors {
+            any |= self.skins(l, m, i, part);
+        }
         if any && (!c.magic_spiralize || (i as C) < c.initial_bottom_layers) {
             l.move_inside(l.inner_width(), Some(&part.outline));
         }
@@ -811,14 +1079,14 @@ impl<'a> Scene<'a> {
     }
 
     /// `endProcessInsets` for a vase
-    fn vase(&self, l: &mut LayerPlan, m: usize, i: usize, k: usize) -> bool {
-        let c = self.c;
+    fn vase(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, k: usize) -> bool {
+        let c = self.of(m);
         let part = &self.layers[m][i].parts[k];
         if part.spiral.is_empty() {
             return false;
         }
         let seams = &self.made.seams;
-        let config = l.configs.walls[0];
+        let config = l.configs.models[m].walls[0];
         let bottom = i as C == c.initial_bottom_layers;
         let seam = seams[i].map_or(0, |s| s.1);
         if bottom {
@@ -858,15 +1126,18 @@ impl<'a> Scene<'a> {
     }
 
     /// `makeLayerMasks`
-    fn masks(&self, l: &mut LayerPlan, i: usize, part: &Part) -> Vec<Override> {
-        let c = self.c;
+    fn masks(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, part: &Part) -> Vec<Override> {
+        let c = self.of(m);
         l.set_bridges(Shape::new());
         (l.seam_overhang, l.roofing, l.flooring) = Default::default();
-        if c.magic_spiralize || i == 0 {
+        if self.cs.all.magic_spiralize || i == 0 {
             return vec![];
         }
-        let w = l.configs.walls[0].width;
-        let h = l.configs.walls[0].thickness;
+        let configs = l.configs.clone();
+        let configs = &configs.models[m];
+        let border = &self.made.borders[c.by.wall_0];
+        let w = configs.walls[0].width;
+        let h = configs.walls[0].thickness;
         let half = w / 2;
         let mut below = Shape::new();
         for p in self.layers.iter().filter_map(|m| m.get(i - 1)).flat_map(|l| &l.parts) {
@@ -877,7 +1148,7 @@ impl<'a> Scene<'a> {
         if c.bridge_settings_enabled {
             let mut held = below.clone();
             let down = (c.support_top_distance / h) as usize + 1;
-            if c.support_enable && i > down {
+            if (self.cs.all.support_enable || self.cs.painted_support) && i > down {
                 let s = &self.support[i - down];
                 if !s.roof.is_empty() {
                     if part.bounds.hit(&s.roof.bounds()) {
@@ -891,7 +1162,7 @@ impl<'a> Scene<'a> {
             let steep = (degrees(c.wall_overhang_angle) * TAU / 360.0).min(PI / 2.0 - 0.001);
             let gap = ((h as f64 * steep.tan()) as C).clamp(half, w);
             let air = part.outline.difference(&held).offset(-gap);
-            let more = if l.configs.walls_bridge[0].flow < 1.0 { half } else { 0 };
+            let more = if configs.walls_bridge[0].flow < 1.0 { half } else { 0 };
             l.set_bridges(air.offset(gap + more).difference(&held));
         }
         let mut firm: Option<Shape> = None;
@@ -921,23 +1192,23 @@ impl<'a> Scene<'a> {
         }
         let seam = degrees(c.seam_overhang_angle);
         if seam < 90.0 {
-            l.seam_overhang = self.made.border.difference(&supported(seam));
+            l.seam_overhang = border.difference(&supported(seam));
         }
         // The surfaces are only looked at where their walls are printed in another way.
         let exposed = |to: Option<usize>| {
-            let mut s = self.made.border.clone();
+            let mut s = border.clone();
             let Some(to) = to else { return s };
-            for p in self.layers[l.mesh.unwrap_or(0)].get(to).into_iter().flat_map(|l| &l.parts) {
+            for p in self.layers[m].get(to).into_iter().flat_map(|l| &l.parts) {
                 if part.bounds.hit(&p.bounds) {
                     s = s.difference(&p.outline.offset(-c.wall_line_width_0 / 4));
                 }
             }
             s
         };
-        let k = &l.configs;
+        let k = configs;
         let roofing = (k.walls_roofing != k.walls).then(|| {
             let up = c.roofing_layer_count.min(c.top_layers) as usize;
-            exposed(Some(i + up).filter(|&i| i < self.layers[l.mesh.unwrap_or(0)].len()))
+            exposed(Some(i + up).filter(|&i| i < self.layers[m].len()))
         });
         let flooring = (k.walls_flooring != k.walls && !l.bridges.is_empty())
             .then(|| exposed(i.checked_sub(c.flooring_layer_count.min(c.bottom_layers) as usize)));
@@ -947,7 +1218,10 @@ impl<'a> Scene<'a> {
     }
 
     /// `processInfill`
-    fn infill(&self, l: &mut LayerPlan, m: usize, i: usize, k: usize, near: Option<Pt>) -> bool {
+    fn infill(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, k: usize, near: Option<Pt>) -> bool {
+        if l.nozzle != self.of(m).by.infill {
+            return false;
+        }
         dump::section(2);
         let mut any = self.thick_infill(l, m, i, k, near);
         any |= self.thin_infill(l, m, i, k, near);
@@ -955,14 +1229,14 @@ impl<'a> Scene<'a> {
         any
     }
 
-    fn infill_angle(&self, i: usize) -> f64 {
-        let c = self.c;
+    fn infill_angle(&self, m: usize, i: usize) -> f64 {
+        let c = self.of(m);
         let angles = infill_angles(c);
         let every = divide(c.infill_sparse_thickness, c.layer_height.max(1)).max(1) as usize;
         angles[i / every % angles.len()]
     }
     fn infill_pattern(&self, m: usize, width: C, distance: C, z: C, i: usize) -> Infill<'_> {
-        let c = self.c;
+        let c = self.of(m);
         let mid = self.middles[m];
         Infill {
             kind: &c.infill_pattern,
@@ -970,13 +1244,13 @@ impl<'a> Scene<'a> {
             width,
             distance,
             overlap: c.infill_overlap_mm,
-            angle: self.infill_angle(i),
+            angle: self.infill_angle(m, i),
             z,
             simplify: c.simplify(),
             origin: pt(mid.x as C + c.infill_offset_x, mid.y as C + c.infill_offset_y),
             endpieces: true,
             cubes: self.made.cubes.get(m).and_then(Option::as_ref),
-            cross: self.made.cross.get(m),
+            cross: self.made.cross.get(m).and_then(Option::as_ref),
             pocket: c.cross_infill_pocket_size,
             trees: self.made.trees.get(m).and_then(|t| t.get(i)),
             times: c.infill_multiplier,
@@ -984,27 +1258,28 @@ impl<'a> Scene<'a> {
         }
     }
     /// How far apart lines are, and how far they are shifted, in the area of a density
-    fn spacing(&self, d: usize, last: usize) -> (C, C) {
-        let far = self.c.infill_line_distance << (d + 1);
-        let whole = d == last || matches!(self.c.infill_pattern.as_str(), "cross" | "cross_3d");
+    fn spacing(&self, m: usize, d: usize, last: usize) -> (C, C) {
+        let far = self.of(m).infill_line_distance << (d + 1);
+        let whole = d == last || matches!(self.of(m).infill_pattern.as_str(), "cross" | "cross_3d");
         (if whole { far / 2 } else { far }, far / 2)
     }
 
     /// Whether infill lines start or end further inside
-    fn inwards(&self) -> bool {
-        self.c.infill_start_move_inwards_length > 0 || self.c.infill_end_move_inwards_length > 0
+    fn inwards(&self, m: usize) -> bool {
+        let c = self.of(m);
+        c.infill_start_move_inwards_length > 0 || c.infill_end_move_inwards_length > 0
     }
-    fn ways_in(&self, inner: &Shape) -> Option<Inwards> {
-        self.inwards().then(|| Inwards::new(&crate::walls::mend(inner, &self.c.walls(false))))
+    fn ways_in(&self, m: usize, inner: &Shape) -> Option<Inwards> {
+        self.inwards(m).then(|| Inwards::new(&crate::walls::mend(inner, &self.of(m).walls(false))))
     }
-    fn lengths_in<'b>(&self, ways: &'b Option<Inwards>) -> Option<(C, C, &'b Inwards)> {
-        let c = self.c;
+    fn lengths_in<'b>(&self, m: usize, ways: &'b Option<Inwards>) -> Option<(C, C, &'b Inwards)> {
+        let c = self.of(m);
         ways.as_ref().map(|w| (c.infill_start_move_inwards_length, c.infill_end_move_inwards_length, w))
     }
 
     /// `processMultiLayerInfill`: lines as thick as several layers
-    fn thick_infill(&self, l: &mut LayerPlan, m: usize, i: usize, k: usize, near: Option<Pt>) -> bool {
-        let c = self.c;
+    fn thick_infill(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, k: usize, near: Option<Pt>) -> bool {
+        let c = self.of(m);
         let part = &self.layers[m][i].parts[k];
         if c.infill_line_distance <= 0 || part.densities.is_empty() {
             return false;
@@ -1012,15 +1287,15 @@ impl<'a> Scene<'a> {
         let mut any = false;
         let last = part.densities.len() - 1;
         for n in 1..part.densities[0].len() {
-            let config = l.configs.infill.times(n + 1);
+            let config = l.configs.models[m].infill.times(n + 1);
             let mut f = Filled::default();
             let mut inner = Shape::new();
             for d in (0..=last).rev() {
                 let Some(area) = part.densities[d].get(n) else { continue };
-                let (distance, shift) = self.spacing(d, last);
+                let (distance, shift) = self.spacing(m, d, last);
                 let p = Infill { shift, ..self.infill_pattern(m, config.width, distance, l.z, i) };
                 let g = p.generate(area, &c.walls(false), &Shape::new(), c.minimum_infill_line_length);
-                if self.inwards() {
+                if self.inwards(m) {
                     inner = inner.union(&g.inner);
                 }
                 f.add(g);
@@ -1033,7 +1308,7 @@ impl<'a> Scene<'a> {
             }
             any = true;
             l.set_inside(true);
-            let ways = self.ways_in(&inner);
+            let ways = self.ways_in(m, &inner);
             if ways.is_some() {
                 f.lines.extend(l.opened_rings(&f.polygons, &f.shut, None, false));
             } else {
@@ -1046,7 +1321,7 @@ impl<'a> Scene<'a> {
                     Fill::Lines
                 });
                 o.optimize_travel = c.infill_enable_travel_optimization;
-                o.inwards = self.lengths_in(&ways);
+                o.inwards = self.lengths_in(m, &ways);
                 if c.infill_start_end_preference == "start_random" {
                     o.near = Some(f.lines[Rand::new(i as C).next() % f.lines.len()][0]);
                 } else {
@@ -1060,7 +1335,7 @@ impl<'a> Scene<'a> {
 
     /// `partitionInfillBySkinAbove`: the areas under skin that nothing dense holds, the rest, and those between skins
     fn under_skin(&self, m: usize, i: usize, part: &Part, width: C) -> [Shape; 3] {
-        let c = self.c;
+        let c = self.of(m);
         if !c.skin_support() || i == 0 {
             return Default::default();
         }
@@ -1100,13 +1375,13 @@ impl<'a> Scene<'a> {
 
     /// The infill lines of a part: the first half of `processSingleLayerInfill`. `below` lists those of the layer below.
     fn fill_part(&self, m: usize, i: usize, k: usize, z: C, below: Option<&[PartFill]>) -> PartFill {
-        let c = self.c;
+        let c = self.of(m);
         let part = &self.layers[m][i].parts[k];
         let mut out = PartFill::default();
         if c.infill_line_distance == 0 || part.densities.is_empty() || part.densities[0].is_empty() {
             return out;
         }
-        let width = if self.belt.is_some() { c.infill_line_width } else { c.first_width(c.infill_line_width, i) };
+        let width = if self.belt.is_some() { c.infill_line_width } else { c.first_width(c.infill_line_width, i, c.from.wide_infill) };
         let last = part.densities.len() - 1;
         let [mut under, mut rest, between] = self.under_skin(m, i, part, width);
         let ws = c.walls(false);
@@ -1130,7 +1405,7 @@ impl<'a> Scene<'a> {
             if area.is_empty() {
                 continue;
             }
-            let (distance, shift) = self.spacing(d, last);
+            let (distance, shift) = self.spacing(m, d, last);
             if !under.is_empty() {
                 let density = c.skin_support_density;
                 let distance = if density > 0.0 { (width as f64 / density) as C } else { 0 };
@@ -1155,7 +1430,7 @@ impl<'a> Scene<'a> {
             out.lines.extend(f.lines);
             out.rings.push_all(&f.polygons);
             out.shut.extend(&f.shut);
-            if self.inwards() {
+            if self.inwards(m) {
                 out.inner = out.inner.union(&f.inner);
             }
             if c.connect_infill_polygons {
@@ -1170,17 +1445,18 @@ impl<'a> Scene<'a> {
 
     /// Works out infill in advance where that of the layer above depends on it
     pub fn prepare(&mut self) {
-        let c = self.c;
-        if !c.skin_support() {
-            return;
-        }
         let mut fills = vec![];
         for (m, layers) in self.layers.iter().enumerate() {
+            let c = self.of(m);
+            if !c.skin_support() {
+                fills.push(vec![]);
+                continue;
+            }
             let needs: Vec<bool> = (0..layers.len())
                 .into_par_iter()
                 .map(|i| {
                     let w =
-                        if self.belt.is_some() { c.infill_line_width } else { c.first_width(c.infill_line_width, i) };
+                        if self.belt.is_some() { c.infill_line_width } else { c.first_width(c.infill_line_width, i, c.from.wide_infill) };
                     let has = |p: &&Part| p.densities.first().is_some_and(|d| !d.is_empty());
                     i > 0 && layers[i].parts.iter().filter(has).any(|p| !self.under_skin(m, i, p, w)[0].is_empty())
                 })
@@ -1218,19 +1494,19 @@ impl<'a> Scene<'a> {
         self.made.fills = fills;
     }
     fn height(&self, i: usize) -> C {
-        let c = self.c;
+        let c = &self.cs.nozzles[self.cs.all.by.raft_top];
         let mut z = self.heights.top(i);
-        if Raft::of(c).is_some() {
-            z += Raft::height(c) + c.raft_airgap - if i == 0 { 0 } else { c.layer_0_z_overlap };
+        if Raft::of(self.cs).is_some() {
+            z += Raft::height(self.cs) + c.raft_airgap - if i == 0 { 0 } else { c.layer_0_z_overlap };
         }
         z
     }
 
     /// `processSingleLayerInfill` and `InfillOrderOptimizer`
-    fn thin_infill(&self, l: &mut LayerPlan, m: usize, i: usize, k: usize, near_end: Option<Pt>) -> bool {
-        let c = self.c;
+    fn thin_infill(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, k: usize, near_end: Option<Pt>) -> bool {
+        let c = self.of(m);
         let own;
-        let f = match self.made.fills.get(m).and_then(|f| f[i].as_ref()) {
+        let f = match self.made.fills.get(m).and_then(|f| f.get(i)?.as_ref()) {
             Some(f) => &f[k],
             None => {
                 own = self.fill_part(m, i, k, l.z, None);
@@ -1334,13 +1610,13 @@ impl<'a> Scene<'a> {
                 _ => None,
             };
         }
-        let config = l.configs.infill;
-        let holds = l.configs.skin_support;
+        let config = l.configs.models[m].infill;
+        let holds = l.configs.models[m].skin_support;
         let wide = if c.skin_support_density > 0.0 { (config.width as f64 / c.skin_support_density) as C } else { 0 };
         let fan = if c.cool_fan_enabled { c.skin_support_fan_speed } else { -1.0 };
         let count = parts.len();
         let ways =
-            if parts.iter().any(|p| matches!(p, What::Lines | What::Rings)) { self.ways_in(&f.inner) } else { None };
+            if parts.iter().any(|p| matches!(p, What::Lines | What::Rings)) { self.ways_in(m, &f.inner) } else { None };
         for (n, p) in parts.into_iter().enumerate() {
             let (near, reverse) = match near_end {
                 Some(e) if n + 1 == count => (Some(e), true),
@@ -1352,7 +1628,7 @@ impl<'a> Scene<'a> {
                 wipe: if straight(&c.infill_pattern) { c.infill_wipe_dist } else { 0 },
                 near,
                 reverse,
-                inwards: self.lengths_in(&ways),
+                inwards: self.lengths_in(m, &ways),
                 ..Lines::new(fill_of(&c.infill_pattern))
             };
             match p {
@@ -1387,25 +1663,28 @@ impl<'a> Scene<'a> {
     }
 
     /// `processSkin`
-    fn skins(&self, l: &mut LayerPlan, m: usize, i: usize, part: &Part) -> bool {
+    fn skins(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, part: &Part) -> bool {
         dump::section(3);
-        let c = self.c;
+        let c = self.of(m);
         let paths = part.skins.iter().enumerate();
         let paths = paths.map(|(i, s)| Path::new(&s.outline.0[0][..], i, true)).collect();
         let order: Vec<usize> = Order::new(l.at(), Seam::SHORTEST).optimize(paths).into_iter().map(|p| p.id).collect();
         let mut any = false;
         for s in order.into_iter().map(|k| &part.skins[k]) {
-            let (roofing, flooring, skin) = (l.configs.roofing, l.configs.flooring, l.configs.skin);
+            let k = &l.configs.models[m];
+            let (roofing, flooring, skin) = (k.roofing, k.flooring, k.skin);
+            let by = &c.by;
             let first = l.number == 0;
             let body = if first { &c.top_bottom_pattern_0 } else { &c.top_bottom_pattern };
             let kinds = [
-                (&s.roofing, roofing, &c.roofing_pattern, &c.roofing_angles, c.roofing_monotonic, true),
-                (&s.flooring, flooring, &c.flooring_pattern, &c.flooring_angles, c.flooring_monotonic, true),
-                (&s.fill, skin, body, &c.skin_angles, c.skin_monotonic, false),
+                (&s.roofing, roofing, &c.roofing_pattern, &c.roofing_angles, c.roofing_monotonic, by.roofing),
+                (&s.flooring, flooring, &c.flooring_pattern, &c.flooring_angles, c.flooring_monotonic, by.flooring),
+                (&s.fill, skin, body, &c.skin_angles, c.skin_monotonic, by.skin),
             ];
-            for (area, config, kind, angles, monotonic, surface) in kinds {
-                if !area.is_empty() {
+            for (n, (area, config, kind, angles, monotonic, nozzle)) in kinds.into_iter().enumerate() {
+                if !area.is_empty() && l.nozzle == nozzle {
                     let angles = skin_angles(angles);
+                    let surface = n < 2;
                     any |= self.skin(l, m, i, area, config, kind, angles[i % angles.len()], monotonic, surface);
                 }
             }
@@ -1418,7 +1697,7 @@ impl<'a> Scene<'a> {
     #[allow(clippy::too_many_arguments)]
     fn skin(
         &self,
-        l: &mut LayerPlan,
+        l: &mut LayerPlan<'a>,
         m: usize,
         i: usize,
         area: &Shape,
@@ -1428,18 +1707,18 @@ impl<'a> Scene<'a> {
         monotonic: bool,
         surface: bool,
     ) -> bool {
-        let c = self.c;
+        let c = self.of(m);
         let mut density = 1.0;
         let mut over_air: Option<Config> = None;
         let mut overrides: Vec<Override> = vec![];
-        let h = l.configs.walls[0].thickness;
+        let h = l.configs.models[m].walls[0].thickness;
         let first = l.number == 0;
         let held_by = |down: usize| -> Option<&SupportLayer> {
             let k = i as C - (c.support_top_distance / h + 1) - (down as C - 1);
-            (c.support_enable && k >= 0).then(|| &self.support[k as usize])
+            ((self.cs.all.support_enable || self.cs.painted_support) && k >= 0).then(|| &self.support[k as usize])
         };
         if c.bridge_settings_enabled && !first {
-            let bridges = l.configs.bridge_skin;
+            let bridges = l.configs.models[m].bridge_skin;
             let densities = [c.bridge_skin_density, c.bridge_skin_density_2, c.bridge_skin_density_3];
             let more = c.bridge_enable_more_layers;
             let mut support = None;
@@ -1450,7 +1729,7 @@ impl<'a> Scene<'a> {
                 }
                 // The last one looked for stays, as in the original.
                 support = held_by(down).or(support);
-                if let Some((a, air)) = bridge::angle(self.layers, area, c, i, down, support) {
+                if let Some((a, air)) = bridge::angle(self.layers, &self.cs.models, area, c, i, down, support) {
                     let turn = match down {
                         1 => 0.0,
                         2 if c.bottom_layers > 2 => 45.0,
@@ -1558,9 +1837,9 @@ impl<'a> Scene<'a> {
     }
 
     /// `processIroning` and `TopSurface::ironing`
-    fn iron(&self, l: &mut LayerPlan, m: usize, i: usize, layer: &Layer) {
-        let c = self.c;
-        let top = || self.layers[m].iter().rposition(|l| !l.parts.is_empty()) == Some(i);
+    fn iron(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, layer: &Layer) {
+        let c = self.of(m);
+        let top = || self.layers[m].iter().rposition(|l| l.filled) == Some(i);
         if !c.ironing_enabled || (c.ironing_only_highest_layer && !top()) {
             return;
         }
@@ -1568,15 +1847,14 @@ impl<'a> Scene<'a> {
         self.iron_top(l, m, i, layer);
         l.set_inside(false);
     }
-    fn iron_top(&self, l: &mut LayerPlan, m: usize, i: usize, layer: &Layer) {
-        let _ = m;
-        let c = self.c;
+    fn iron_top(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, layer: &Layer) {
+        let c = self.of(m);
         if layer.top.is_empty() {
             return;
         }
         dump::section(6);
         let kind = c.ironing_pattern.as_str();
-        let config = l.configs.ironing;
+        let config = l.configs.models[m].ironing;
         let angles =
             skin_angles(if c.roofing_layer_count.min(c.top_layers) > 0 { &c.roofing_angles } else { &c.skin_angles });
         let angle = degrees(angles[i % angles.len()] + 90.0);
@@ -1632,13 +1910,14 @@ impl<'a> Scene<'a> {
 
     /// `processRaft`, from the bed up
     pub fn raft(&self) -> Vec<LayerPlan<'a>> {
-        let c = self.c;
-        let Some(raft) = Raft::of(c) else { return vec![] };
+        let (cs, by) = (self.cs, &self.cs.all.by);
+        let Some(raft) = Raft::of(cs) else { return vec![] };
+        let nozzles = [by.raft_base, by.raft_middle, by.raft_top];
+        let mut current = by.raft_base;
         let total = raft.layers();
         let mut out: Vec<LayerPlan> = vec![];
         let mut z = 0;
         let mut last: Option<Pt> = None;
-        let ws = c.walls(false);
         for n in 0..1 + raft.middle + raft.top {
             let number = n - total;
             dump::at(0, 5);
@@ -1649,6 +1928,9 @@ impl<'a> Scene<'a> {
             } else {
                 2
             };
+            let nozzle = nozzles[part];
+            let c = &cs.nozzles[nozzle];
+            let ws = c.walls(false);
             let (height, spacing, walls, overlap) = [
                 (
                     c.raft_base_thickness,
@@ -1670,15 +1952,23 @@ impl<'a> Scene<'a> {
                 ),
             ][part];
             if n == 1 {
-                z += c.raft_interface_z_offset;
+                z += cs.nozzles[by.raft_middle].raft_interface_z_offset;
             }
             if n == raft.middle + 1 {
-                z += c.raft_surface_z_offset;
+                z += cs.nozzles[by.raft_middle].raft_surface_z_offset;
             }
             z += height;
             let width = [c.raft_base_line_width, c.raft_interface_line_width, c.raft_surface_line_width][part];
-            let mut l = self.plan(number, z, height, spacing.max(width), width, c.travel_avoid_distance);
+            let mut l = self.plan(current, number, z, height, [spacing.max(width), width, c.travel_avoid_distance]);
             l.set_inside(true);
+            if part > 0 {
+                // `startRaftLayer`
+                self.tool(&mut l, current, number, true);
+                if current != nozzle {
+                    self.tool(&mut l, nozzle, number, true);
+                    current = nozzle;
+                }
+            }
             let config = l.configs.raft[part];
             let mut area = self.around.raft[part].clone();
             let odd = match part {
@@ -1688,7 +1978,7 @@ impl<'a> Scene<'a> {
             } != 0;
             if part > 0 {
                 // Even for the top the width of the middle
-                area = area.offset(-(l.configs.raft[1].width / 2)).simplify(&c.simplify());
+                area = area.offset(-(l.configs.raft[1].width / 2)).simplify(&cs.nozzles[by.raft_middle].simplify());
             }
             let angle = if odd { 45.0 } else { 135.0 };
             let monotonic = part == 2 && n == raft.middle + raft.top && c.raft_surface_monotonic;
@@ -1706,11 +1996,30 @@ impl<'a> Scene<'a> {
                 endpieces: true,
                 ..Default::default()
             };
-            for area in if part == 2 { area.parts(false) } else { vec![area] } {
+            // The tower stands in it.
+            let mut areas = vec![(area, spacing)];
+            if let Some(t) = self.tower {
+                let own = Shape(vec![t.printed(number).clone()]);
+                let area = std::mem::take(&mut areas[0].0);
+                if part == 0 && c.prime_tower_raft_base_line_spacing == spacing {
+                    areas[0].0 = area.union(&own);
+                } else {
+                    areas[0].0 = area.difference(&own);
+                    if part == 0 {
+                        areas.push((own, c.prime_tower_raft_base_line_spacing));
+                    }
+                }
+            }
+            if part == 2 {
+                areas = areas[0].0.parts(false).into_iter().map(|a| (a, spacing)).collect();
+            }
+            for (area, distance) in areas {
+                let p = Infill { distance, ..p.clone() };
                 let mut f = p.generate(&area, &ws, &Shape::new(), 0);
                 if part < 2 {
                     connect(&mut f.polygons, &mut f.shut, &mut f.walls, config.width);
                 }
+                l.c = c;
                 if !f.walls.is_empty() {
                     let j = self.support_job(&l, &config);
                     l.sort_and_print(&f.walls, &j);
@@ -1722,7 +2031,21 @@ impl<'a> Scene<'a> {
                 }
                 l.lines(&f.lines, &config, &Lines { near: last, ..Lines::new(Fill::Lines) });
                 last = Some(l.at());
+                l.c = &cs.all;
                 l.rings(&f.polygons, &config, &Rings { near: last, ..Rings::default() });
+                l.c = c;
+                last = Some(l.at());
+            }
+            // `endRaftLayer`
+            l.c = l.tool();
+            self.tool(&mut l, current, number, part > 0);
+            for u in self.tools.of(number) {
+                if part == 0 || !l.primed[u.nozzle] && u.prime != Prime::No {
+                    self.tool(&mut l, u.nozzle, number, part > 0);
+                    current = u.nozzle;
+                }
+            }
+            if part == 1 {
                 last = Some(l.at());
             }
             out.push(l);
@@ -1731,10 +2054,10 @@ impl<'a> Scene<'a> {
     }
 
     /// Lines on the belt beside the part, a strip on each layer
-    fn belt_brim(&self, l: &mut LayerPlan, i: usize) {
-        let c = self.c;
+    fn belt_brim(&self, l: &mut LayerPlan<'a>, i: usize) {
+        let c = l.tool();
         let (Some(belt), "brim") = (self.belt, c.adhesion_type.as_str()) else { return };
-        let config = l.configs.skirt;
+        let config = l.configs.skirt[l.nozzle];
         let w = config.width;
         let reach = (c.brim_line_count * w).max(0);
         if reach == 0 || self.heights.step == 0 {

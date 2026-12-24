@@ -780,6 +780,16 @@ pub struct InsetOrder<'a> {
     pub overhang: Option<&'a Shape>,
     pub longest_first: bool,
     pub chance: Option<&'a Mutex<Rand>>,
+    pub part: WallPart,
+}
+
+/// Which walls a nozzle prints, if outer and inner ones have a nozzle each
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum WallPart {
+    #[default]
+    All,
+    Outer,
+    Inner,
 }
 
 /// A wall, where on it to start and which way to go
@@ -791,9 +801,13 @@ pub struct Wall {
 }
 
 impl InsetOrder<'_> {
-    /// `optimize`, with one nozzle for all walls
+    /// `optimize`
     pub fn sort(&self, paths: &[Vec<Line>]) -> Vec<Wall> {
-        let reverse = !self.outer_first;
+        let (reverse, paths) = match self.part {
+            WallPart::All => (!self.outer_first, paths),
+            WallPart::Outer => (false, &paths[..paths.len().min(1)]),
+            WallPart::Inner => (true, &paths[paths.len().min(1)..]),
+        };
         let all = |l: &Vec<Line>| l.iter().filter(|l| !l.j.is_empty()).cloned().collect::<Vec<_>>();
         let mut lines: Vec<Line> =
             if reverse { paths.iter().rev().flat_map(all).collect() } else { paths.iter().flat_map(all).collect() };

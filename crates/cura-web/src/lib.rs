@@ -80,7 +80,7 @@ impl Slicer {
 
     pub fn set_printer(&mut self, json: &str) -> Result<(), JsError> {
         let p = Printer::new(&self.base, parse(json)?).map_err(|e| JsError::new(&e))?;
-        self.works = p.definition.feeding(cura_engine::cfg::Cfg::READ);
+        self.works = p.definition.feeding(&cura_engine::cfg::read());
         self.choice = p.default_choice();
         self.printer = Some(p);
         Ok(())
@@ -215,7 +215,7 @@ impl Slicer {
                 *v = p[1][i].as_f64().unwrap_or(0.0);
             }
             if let Some((model, name)) = self.models.get(&id) {
-                models.push(Placed { model, place, name: name.clone() });
+                models.push(Placed { model, place, name: name.clone(), own: Map::new() });
             }
         }
         let (mut settings, _) = self.with_stack(|_, s, _| s.all()).map_err(|e| JsError::new(&e))?;
@@ -223,7 +223,8 @@ impl Slicer {
         for (to, from) in [("filament_type", "type"), ("filament_colour", "color")] {
             settings.insert(to.into(), self.material()[from].clone());
         }
-        let out = cura_engine::slice(&models, &settings, &|p, _| {
+        let all = cura_engine::cfg::Settings::one(settings.clone());
+        let out = cura_engine::slice(&models, &all, &|p, _| {
             // Threads report out of order; the bar must not go back.
             PROGRESS.fetch_max(p.to_bits(), Ordering::Relaxed);
             STOP.load(Ordering::Relaxed) == 0

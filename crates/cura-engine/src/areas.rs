@@ -2,7 +2,7 @@
 //! CuraEngine's `FffPolygonGenerator`, `WallsComputation` and `SkinInfillAreaComputation`.
 
 use crate::arachne::{Junction, Line};
-use crate::cfg::Cfg;
+use crate::cfg::{Cfg, Cfgs};
 use crate::clipper::Fill;
 use crate::geo::*;
 use crate::rand::Rand;
@@ -55,6 +55,8 @@ pub struct Layer {
     /// Areas with nothing right above or below them, if anything asks for those
     pub top: Shape,
     pub bottom: Shape,
+    /// Whether there was anything here, even if it turned out too thin for a wall
+    pub filled: bool,
 }
 
 impl Layer {
@@ -200,9 +202,8 @@ pub fn fuzz(layers: &mut [Layer], cfg: &Cfg, r: &mut Rand) {
     }
 }
 
-/// Outlines to parts with walls, for one layer of one model.
-pub fn walls_of(outline: &Shape, open: &[Poly], i: usize, cfg: &Cfg) -> Layer {
-    crate::dump::at(i, 1);
+/// `createLayerWithParts`: outlines to parts, for one layer of one model
+pub fn parts_of(outline: &Shape, open: &[Poly], cfg: &Cfg) -> Layer {
     // Lines whose ends are close make outlines after all.
     let joined;
     let (mut outline, mut open) = (outline, open.to_vec());
@@ -230,7 +231,16 @@ pub fn walls_of(outline: &Shape, open: &[Poly], i: usize, cfg: &Cfg) -> Layer {
     } else {
         outline.parts(cfg.meshfix_union_all)
     };
-    parts.iter().for_each(|p| crate::dump::shape("parts", i, p));
+    let part = |outline: Shape| Part { bounds: outline.bounds(), outline, ..Default::default() };
+    let filled = !parts.is_empty() || !open.is_empty();
+    Layer { parts: parts.into_iter().map(part).collect(), open, filled, ..Default::default() }
+}
+
+/// `processWalls`
+pub fn walls_of(layer: Layer, i: usize, cfg: &Cfg) -> Layer {
+    crate::dump::at(i, 1);
+    let Layer { parts, open, filled, .. } = layer;
+    parts.iter().for_each(|p| crate::dump::shape("parts", i, &p.outline));
     let mut count = cfg.wall_line_count.max(0) as usize;
     let vase = cfg.magic_spiralize && i >= cfg.initial_bottom_layers as usize;
     if cfg.magic_spiralize && !vase && i % 2 == 1 {
@@ -241,15 +251,16 @@ pub fn walls_of(outline: &Shape, open: &[Poly], i: usize, cfg: &Cfg) -> Layer {
     }
     let s = cfg.walls(i == 0);
     let plain = cfg.simplify_plain();
+    let spiral = Simplify { area_deviation: 0, ..cfg.from.simplify_wall_0 };
     let parts = parts
         .into_iter()
-        .filter_map(|outline| {
-            let mut p = Part { bounds: outline.bounds(), ..Default::default() };
+        .filter_map(|mut p| {
+            let outline = std::mem::take(&mut p.outline);
             if count == 0 {
                 p.inner = outline.clone();
             }
             if count > 0 && cfg.magic_spiralize {
-                p.spiral = outline.offset(-s.width_0 / 2 - cfg.wall_0_inset).simplify(&plain);
+                p.spiral = outline.offset(-s.width_0 / 2 - cfg.wall_0_inset).simplify(&spiral);
                 p.spiral.remove_degenerate();
             }
             // The spiral starts on top of a layer that has both.
@@ -263,7 +274,78 @@ pub fn walls_of(outline: &Shape, open: &[Poly], i: usize, cfg: &Cfg) -> Layer {
             (!bare && !p.outline.is_empty()).then_some(p)
         })
         .collect();
-    Layer { parts, open, ..Default::default() }
+    Layer { parts, open, filled, ..Default::default() }
+}
+
+/// `processInfillMesh`: a model that is only there to change the infill of others gets as much of that as it covers.
+/// `before`: the models that have theirs already
+pub fn take_infill(layers: &mut [Vec<Layer>], me: usize, before: &[usize], cfg: &Cfg) {
+    let (areas, lines) = (cfg.magic_mesh_surface_mode != "surface", cfg.has_surfaces());
+    let mut own = std::mem::take(&mut layers[me]);
+    let old = &*layers;
+    let changed: Vec<Vec<(usize, usize, Shape)>> = own
+        .par_iter_mut()
+        .enumerate()
+        .map(|(i, l)| {
+            if !areas {
+                let closed = l.parts.iter().flat_map(|p| p.outline.iter());
+                l.open.extend(closed.map(|p| p.iter().chain(&p[..1]).copied().collect::<Poly>()));
+                l.parts.clear();
+            }
+            let (mut parts, mut open, mut out) = (vec![], vec![], vec![]);
+            for &k in before {
+                let Some(other) = old[k].get(i) else { continue };
+                for (n, o) in other.parts.iter().enumerate() {
+                    let mut left = None;
+                    for p in l.parts.iter().filter(|p| areas && p.bounds.hit(&o.bounds)) {
+                        let had = left.as_ref().unwrap_or(o.own_infill());
+                        let s = p.outline.intersection(had);
+                        parts.extend(if s.0.len() > 1 { s.parts(false) } else { vec![s] });
+                        left = Some(had.difference(&p.outline));
+                    }
+                    if lines {
+                        let had = left.as_ref().unwrap_or(o.own_infill());
+                        open.extend(had.keep_lines(&l.open));
+                        if !had.is_empty() {
+                            left = Some(had.difference(&offset_lines(&l.open, cfg.wall_line_width_0 / 2, MITER)));
+                        }
+                    }
+                    out.extend(left.map(|s| (k, n, s)));
+                }
+            }
+            let part = |outline: Shape| Part { bounds: outline.bounds(), outline, ..Default::default() };
+            l.parts = parts.into_iter().filter(|p| !p.is_empty()).map(part).collect();
+            if lines {
+                l.open = open;
+            }
+            l.filled = !l.parts.is_empty() || lines && !l.open.is_empty();
+            out
+        })
+        .collect();
+    layers[me] = own;
+    for (i, all) in changed.into_iter().enumerate() {
+        for (k, n, s) in all {
+            layers[k][i].parts[n].own = Some(s);
+        }
+    }
+}
+
+/// `SliceMeshStorage::getExtruderIsUsed` for one layer
+pub fn prints(c: &Cfg, l: &Layer, nozzle: usize) -> bool {
+    if !c.printed() || c.support_mesh {
+        return false;
+    }
+    let by = &c.by;
+    let wall = |k: usize| l.parts.iter().any(|p| p.walls.iter().flatten().any(|w| w.inset as usize == k));
+    let skin = |f: fn(&Skin) -> &Shape| l.parts.iter().flat_map(|p| &p.skins).any(|s| !f(s).is_empty());
+    let first = c.wall_line_count > 0 || c.skin_outline_count > 0;
+    (by.wall_0 == nozzle && first && (wall(0) || l.parts.iter().any(|p| !p.spiral.is_empty())))
+        || (by.wall_0 == nozzle && c.has_surfaces() && !l.open.is_empty())
+        || (by.wall_x == nozzle && (c.wall_line_count > 1 || c.alternate_extra_perimeter) && wall(1))
+        || (by.infill == nozzle && c.infill_line_distance > 0 && l.parts.iter().any(|p| !p.own_infill().is_empty()))
+        || (by.skin == nozzle && skin(|s| &s.fill))
+        || (by.roofing == nozzle && skin(|s| &s.roofing))
+        || (by.flooring == nozzle && skin(|s| &s.flooring))
 }
 
 /// CuraEngine's `MIN_AREA_SIZE`
@@ -274,6 +356,8 @@ struct SkinJob<'a> {
     layers: &'a [Layer],
     bed: &'a Shape,
     i: usize,
+    /// Whether there is sparse fill, of this model or of one in it
+    fill: bool,
 }
 
 impl SkinJob<'_> {
@@ -306,7 +390,7 @@ impl SkinJob<'_> {
     /// `generateSkinAndInfillAreas` and `generateSkinRoofingFlooringFill`
     fn run(&self, part: &Part) -> (Shape, Vec<Skin>) {
         let (c, i) = (self.cfg, self.i as isize);
-        let fill = c.infill_line_distance > 0;
+        let fill = self.fill;
         if !fill && c.bottom_layers == 0 && c.top_layers == 0 {
             return Default::default();
         }
@@ -344,7 +428,7 @@ impl SkinJob<'_> {
         skin.remove_small(LEAST_AREA, false);
         let mut infill = part.inner.difference(&skin);
         // Slits of sparse fill between skins are not worth keeping.
-        let d = c.first_width(c.skin_line_width, self.i) * 2;
+        let d = c.first_width(c.skin_line_width, self.i, c.from.wide_skin) * 2;
         let filled = skin.offset(d).offset(-d - 5).difference(&skin);
         let filled = filled.intersection(&infill).offset(5);
         skin = skin.union(&filled);
@@ -468,34 +552,67 @@ pub fn bed(cfg: &Cfg) -> Shape {
     Shape(vec![p])
 }
 
-/// `getMachineBorder`: the bed without the places where the nozzle must not go
-pub fn border(cfg: &Cfg) -> Shape {
+/// `getMachineBorder`: the bed without the places where a nozzle must not go, or none of those that are `used`
+pub fn border(cs: &Cfgs, only: Option<usize>, used: &[bool]) -> Shape {
+    let cfg = &cs.all;
     let mut off = Shape(cfg.disallowed.clone()).merged();
     if !cfg.machine_center_is_zero {
         for p in off.0.iter_mut().flatten() {
             *p = pt(cfg.machine_width / 2 + p.x as C, cfg.machine_depth / 2 - p.y as C);
         }
     }
-    let offset = V { x: cfg.machine_nozzle_offset_x, y: cfg.machine_nozzle_offset_y };
-    let blob = pt(cfg.extruder_prime_pos_x, cfg.extruder_prime_pos_y);
-    if cfg.prime_blob_enable && cfg.extruder_prime_pos_abs && blob != Pt::default() {
-        let middle = add(blob, -offset);
-        let wrap = crate::walls::wrap;
-        let step = wrap(std::f64::consts::TAU / 64.0);
-        let round = |i| {
-            let a = wrap(i as f64 * step);
-            pt(middle.x as C + near(6500.0 * a.cos()), middle.y as C + near(6500.0 * a.sin()))
-        };
-        off = off.union(&Shape(vec![(0..64).map(round).collect()]));
+    let nozzles: Vec<&Cfg> = cs
+        .nozzles
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| only.is_none_or(|o| o == *n) && used.get(*n) == Some(&true))
+        .map(|n| n.1)
+        .collect();
+    let offset = |c: &Cfg| V { x: c.machine_nozzle_offset_x, y: c.machine_nozzle_offset_y };
+    for c in &nozzles {
+        let blob = pt(c.extruder_prime_pos_x, c.extruder_prime_pos_y);
+        if c.prime_blob_enable && cfg.extruder_prime_pos_abs && blob != Pt::default() {
+            off = off.union(&disc(add(blob, -offset(c)), 6500, 64));
+        }
     }
-    off.translate(V { x: cfg.machine_nozzle_offset_x, y: cfg.machine_nozzle_offset_y });
-    bed(cfg).difference(&off.process_fill(Fill::NonZero))
+    let mut all: Option<Shape> = None;
+    for c in &nozzles {
+        let mut s = off.clone();
+        s.translate(offset(c));
+        all = Some(match all {
+            Some(a) => a.union(&s),
+            None => s,
+        });
+    }
+    let whole = bed(cfg);
+    let mut reach = whole.clone();
+    if cfg.nozzle_offsetting_for_disallowed_areas {
+        for c in &nozzles {
+            for o in cs.nozzles.iter().filter(|o| o.by.own != c.by.own) {
+                let mut s = whole.clone();
+                s.translate(V { x: offset(c).x - offset(o).x, y: offset(c).y - offset(o).y });
+                reach = reach.intersection(&s);
+            }
+        }
+    }
+    reach.difference(&all.unwrap_or_default().process_fill(Fill::NonZero))
+}
+
+/// `makeDisc`
+pub fn disc(middle: Pt, r: C, steps: usize) -> Shape {
+    let wrap = crate::walls::wrap;
+    let step = wrap(std::f64::consts::TAU / steps as f64);
+    Shape(vec![(0..steps).map(|i| on_circle(middle, r, wrap(i as f64 * step))).collect()])
+}
+/// `makeCirclePoint`
+pub fn on_circle(middle: Pt, r: C, angle: f64) -> Pt {
+    pt(middle.x as C + near(r as f64 * angle.cos()), middle.y as C + near(r as f64 * angle.sin()))
 }
 
 /// Splits what is inside the walls into skin and sparse fill, on every layer.
-pub fn skins(layers: &mut [Layer], cfg: &Cfg) {
+pub fn skins(layers: &mut [Layer], cfg: &Cfg, fill: bool) {
     let bed = bed(cfg);
-    let last = layers.iter().rposition(|l| !l.parts.is_empty()).unwrap_or(0);
+    let last = layers.iter().rposition(|l| l.filled).unwrap_or(usize::MAX);
     type Out = (Vec<(Shape, Vec<Skin>, Shape, Shape)>, Shape, Shape);
     let out: Vec<Out> = (0..layers.len())
         .into_par_iter()
@@ -503,7 +620,7 @@ pub fn skins(layers: &mut [Layer], cfg: &Cfg) {
             if cfg.magic_spiralize && i >= cfg.initial_bottom_layers as usize {
                 return (vec![], Shape::new(), Shape::new());
             }
-            let j = SkinJob { cfg, layers, bed: &bed, i };
+            let j = SkinJob { cfg, layers, bed: &bed, i, fill };
             let parts = layers[i].parts.iter();
             let parts = parts
                 .map(|p| {
@@ -596,7 +713,7 @@ fn gradual(layers: &mut [Layer], cfg: &Cfg) {
     let (min, max) = (cfg.initial_bottom_layers, layers.len() as i64 - 1 - cfg.top_layers);
     let connected = cfg.zig_zaggify_infill || cfg.infill_pattern == "zigzag";
     let walls = cfg.infill_wall_line_count.max(0) as usize;
-    let plain = cfg.simplify();
+    let plain = cfg.from.simplify_infill;
     let s = cfg.walls(false).uniform(cfg.infill_line_width);
     let out: Vec<Vec<(Vec<Vec<Shape>>, Vec<Vec<Line>>)>> = (0..layers.len())
         .into_par_iter()

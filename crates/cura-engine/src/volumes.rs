@@ -23,6 +23,7 @@ pub enum Avoid {
 }
 
 /// `TreeSupportSettings`
+#[derive(PartialEq)]
 pub struct Sizes {
     pub line_width: C,
     pub layer_height: C,
@@ -54,7 +55,8 @@ pub struct Sizes {
 }
 
 impl Sizes {
-    pub fn new(c: &Cfg) -> Sizes {
+    /// `careful`: whether some model cannot rely on the distance above or below it
+    pub fn new(c: &Cfg, careful: bool) -> Sizes {
         let lh = c.layer_height;
         let (branch, tip) = (c.support_tree_branch_diameter / 2, c.support_tree_tip_diameter / 2);
         let bed = c.support_tree_bp_diameter / 2;
@@ -70,7 +72,7 @@ impl Sizes {
         let foot_growth = (0.7f64.sin() * lh as f64 / branch as f64).min(1.0 / (branch as f64 / (w as f64 / 2.0)));
         let over_z = c.support_xy_overrides_z != "z_overrides_xy";
         let mut near = if over_z { c.support_xy_distance } else { c.support_xy_distance_overhang };
-        if c.support_top_distance == 0 || c.support_bottom_distance == 0 || c.min_feature_size < FUDGE * 2 {
+        if careful {
             near = near.max(100);
         }
         let on_model = c.support_type == "everywhere";
@@ -125,6 +127,29 @@ impl Sizes {
     }
 }
 
+/// The outlines of the models that have the same settings: `layer_outlines_`
+pub struct Group {
+    /// By layer
+    pub outlines: Vec<Shape>,
+    /// How far to stay away from them
+    pub apart: C,
+    pub gap_layers: usize,
+    pub under_layers: usize,
+    pub on_model: bool,
+}
+
+impl Group {
+    pub fn new(c: &Cfg, outlines: Vec<Shape>) -> Group {
+        Group {
+            outlines,
+            apart: c.support_xy_distance,
+            gap_layers: ceil_div(c.support_top_distance, c.layer_height),
+            under_layers: ceil_div(c.support_bottom_distance, c.layer_height),
+            on_model: c.support_type == "everywhere",
+        }
+    }
+}
+
 type Cache = Mutex<FxMap<(C, C), Arc<Shape>>>;
 
 fn find(c: &Cache, key: (C, C)) -> Option<Arc<Shape>> {
@@ -149,7 +174,15 @@ fn last(c: &Cache, radius: C) -> C {
 
 pub struct Volumes<'a> {
     z: &'a Sizes,
-    outlines: Vec<Shape>,
+    groups: Vec<Group>,
+    /// `anti_overhang_`: where nothing may be, by layer, and the last layer below any of that
+    blocked: Vec<Shape>,
+    free: C,
+    /// Whether a branch can stand on any model
+    on_model: bool,
+    simplify: Simplify,
+    /// Until `prepare` is done
+    early: bool,
     border: Shape,
     bed: Shape,
     fast: C,
@@ -166,16 +199,31 @@ pub struct Volumes<'a> {
     under: Mutex<FxMap<C, Arc<Shape>>>,
     /// For each kind of [`Avoid`] but the last, to the bed and to the model
     avoidance: [[Cache; 2]; 3],
+    around: Cache,
     walls: [Cache; 2],
 }
 
 impl<'a> Volumes<'a> {
-    /// `outlines`: of each model by layer. `bed`: where can be printed
-    pub fn new(z: &'a Sizes, outlines: Vec<Shape>, bed: &Shape) -> Volumes<'a> {
+    /// `current`: the group that this is for. `bed`: where can be printed
+    pub fn new(
+        z: &'a Sizes,
+        mut groups: Vec<Group>,
+        current: usize,
+        blocked: Vec<Shape>,
+        simplify: Simplify,
+        bed: &Shape,
+    ) -> Volumes<'a> {
         let (near, extra) = if z.over_z { (z.apart, 0) } else { (z.near, (z.apart - z.near).max(0)) };
+        groups[current].apart = near;
+        let free = blocked.iter().skip(1).position(|b| !b.is_empty()).unwrap_or(blocked.len().max(1) - 1) as C;
         Volumes {
             z,
-            outlines,
+            on_model: groups.iter().any(|g| g.on_model),
+            groups,
+            blocked,
+            free,
+            simplify,
+            early: false,
             border: bed.offset(1_000_000).difference(bed),
             bed: bed.clone(),
             fast: (z.fast - 2).max(0),
@@ -189,12 +237,14 @@ impl<'a> Volumes<'a> {
             placeable: Cache::default(),
             under: Mutex::default(),
             avoidance: Default::default(),
+            around: Cache::default(),
             walls: Default::default(),
         }
     }
 
     /// `precalculate`
     pub fn prepare(&mut self, top: C) {
+        self.early = true;
         let z = self.z;
         let mut tips = BTreeSet::new();
         for d in 0..=z.tip_layers {
@@ -234,18 +284,26 @@ impl<'a> Volumes<'a> {
         // The original goes on to the top layer for all of them.
         let top = open.iter().map(|k| k.1).max().unwrap_or(0);
         open.par_iter().for_each(|k| me.make_collision_open((k.0, top)));
-        if z.on_model {
+        let blocked = me.free < top && me.on_model;
+        if blocked {
+            me.make_under(top);
+        }
+        if me.on_model {
             until.par_iter().for_each(|&k| me.make_placeable(k));
         }
         let mut jobs = vec![];
         for &k in &until {
             for a in [Avoid::Slow, Avoid::Safe, Avoid::Fast] {
                 jobs.extend(z.to_bed.then_some((k, a, false)));
-                jobs.extend(z.on_model.then_some((k, a, true)));
+                jobs.extend(me.on_model.then_some((k, a, true)));
             }
         }
         until.par_iter().for_each(|&k| me.make_walls(k));
         jobs.par_iter().for_each(|&(k, a, to_model)| me.make_avoidance(k, a, to_model));
+        if blocked {
+            until.par_iter().for_each(|&k| me.make_around(k));
+        }
+        self.early = false;
     }
 
     fn may_be_open(&self, radius: C) -> bool {
@@ -321,8 +379,14 @@ impl<'a> Volumes<'a> {
             return self.collision(radius, 0, near);
         }
         if kind == Avoid::Collision {
-            // There are no blockers here, so there is nothing to get around either.
-            return self.collision(self.ceil(radius + self.ceil_extra(near)), layer, true);
+            let r = self.ceil(radius + self.ceil_extra(near));
+            if layer <= self.free {
+                return self.collision(r, layer, true);
+            }
+            return find(&self.around, (r, layer)).unwrap_or_else(|| {
+                self.make_around((r, layer));
+                find(&self.around, (r, layer)).unwrap_or_default()
+            });
         }
         let r = self.ceil(radius + self.ceil_extra(near));
         let kind = if kind == Avoid::Safe && !self.may_be_open(r) { Avoid::Fast } else { kind };
@@ -361,20 +425,44 @@ impl<'a> Volumes<'a> {
 
     /// `calculateCollision`
     fn make_collision(&self, (radius, layer): (C, C)) {
-        let z = self.z;
-        let (under, over) = (z.under_layers as C, z.gap_layers as C);
+        let known = last(&self.collision, radius);
+        let mut all: Vec<(C, Shape)> = vec![];
+        let mut stand: Vec<(C, Shape)> = vec![];
+        for g in &self.groups {
+            let (own, own_stand) = self.collide(g, radius, layer, known);
+            for (to, from) in [(&mut all, own), (&mut stand, own_stand)] {
+                for (l, s) in from {
+                    match to.iter_mut().find(|t| t.0 == l) {
+                        Some(t) => t.1 = t.1.union(&s),
+                        None => to.push((l, s.merged())),
+                    }
+                }
+            }
+        }
+        put(&self.collision, radius, all);
+        if radius == 0 {
+            put(&self.placeable, 0, stand);
+        }
+    }
+    /// The same for one group: where its models are in the way, and what can be stood on
+    #[allow(clippy::type_complexity)]
+    fn collide(&self, g: &Group, radius: C, layer: C, known: C) -> (Vec<(C, Shape)>, Vec<(C, Shape)>) {
+        let (under, over) = (g.under_layers as C, g.gap_layers as C);
         let end = layer + over.max(1);
-        let from = (last(&self.collision, radius) - under).max(0);
+        let from = (known - under).max(0);
+        let blocked = |l: C| self.blocked.get(l as usize).filter(|b| !b.is_empty());
+        let highest = self.blocked.len() as C - 1;
         let mut data: Vec<Shape> = (from..=end)
             .map(|l| {
                 let mut s = self.border.clone();
-                if let Some(o) = self.outlines.get(l as usize) {
+                if let Some(o) = g.outlines.get(l as usize) {
                     s.push_all(o);
                 }
-                s.offset(radius + self.near)
+                s.offset(radius + g.apart)
             })
             .collect();
         let mut stand = vec![];
+        let stands = g.on_model || !self.early || self.groups.len() == 1;
         for l in (from..=end).rev() {
             let k = (l - from) as usize;
             for d in 1..=under {
@@ -383,14 +471,17 @@ impl<'a> Volumes<'a> {
                     b[0].push_all(&a[k - d as usize]);
                 }
             }
-            if radius == 0 && l < 1 + layer {
+            if radius == 0 && l < 1 + layer && stands {
                 data[k] = data[k].merged();
-                let above = data[k + 1].merged();
+                let mut above = data[k + 1].merged();
+                if let Some(b) = blocked(l).filter(|_| highest > l) {
+                    above = above.union(b);
+                }
                 let s = data[k].merged().difference(&above);
-                stand.push((l + 1, Shape::new().union(&s).simplify(&z.simplify)));
+                stand.push((l + 1, Shape::new().union(&s).simplify(&self.simplify)));
             }
         }
-        let n = self.outlines.len() as C;
+        let n = g.outlines.len() as C;
         for l in from..=end {
             let s = &mut data[(l - from) as usize];
             for d in 1..=over {
@@ -398,17 +489,16 @@ impl<'a> Volumes<'a> {
                     break;
                 }
                 let part = d as f64 - if over == 1 { 0.5 } else { 0.0 };
-                let sideways = (self.near as f64 - part * self.near as f64 / over as f64) as C;
-                s.push_all(&self.outlines[(l + d) as usize].offset(radius + sideways));
+                let sideways = (g.apart as f64 - part * g.apart as f64 / over as f64) as C;
+                s.push_all(&g.outlines[(l + d) as usize].offset(radius + sideways));
             }
-            *s = s.merged();
+            *s = match blocked(l) {
+                Some(b) => s.union(&b.offset(radius)),
+                None => s.merged(),
+            };
         }
         data.truncate((layer - from + 1).max(0) as usize);
-        let data = data.into_iter().zip(from..).map(|(s, l)| (l, s.simplify(&z.simplify).merged()));
-        put(&self.collision, radius, data);
-        if radius == 0 {
-            put(&self.placeable, 0, stand.into_iter().map(|(l, s)| (l, s.merged())));
-        }
+        (data.into_iter().zip(from..).map(|(s, l)| (l, s.simplify(&self.simplify))).collect(), stand)
     }
     /// `calculateCollisionHolefree`
     fn make_collision_open(&self, (radius, layer): (C, C)) {
@@ -417,7 +507,7 @@ impl<'a> Volumes<'a> {
             .into_par_iter()
             .map(|l| {
                 let s = self.collision(self.z.branch, l, false).offset_with(EPS - much, Join::Round);
-                (l, s.merged().simplify(&self.z.simplify))
+                (l, s.merged().simplify(&self.simplify))
             })
             .collect();
         put(&self.collision_open, radius, data);
@@ -442,7 +532,9 @@ impl<'a> Volumes<'a> {
         let mut s = if start == 1 { self.bed.clone() } else { m[&(start - 1)].offset(FUDGE + far) };
         let mut data = vec![];
         for l in start..=layer {
-            s = s.union(&self.placeable(0, l).offset(FUDGE)).difference(&Shape::new()).simplify(&self.z.simplify);
+            let none = Shape::new();
+            let off = self.blocked.get(l as usize).unwrap_or(&none);
+            s = s.union(&self.placeable(0, l).offset(FUDGE)).difference(off).simplify(&self.simplify);
             data.push((l, s.clone()));
         }
         let data: Vec<_> = data.into_par_iter().map(|(l, s)| (l, Arc::new(s.offset(-far)))).collect();
@@ -480,10 +572,28 @@ impl<'a> Volumes<'a> {
             if to_model {
                 s = s.difference(&self.placeable(radius, l));
             }
-            s = s.simplify(&self.z.simplify).union(&s);
+            s = s.simplify(&self.simplify).union(&s);
             data.push((l, s.clone()));
         }
         put(cache, radius, data);
+    }
+    /// `calculateCollisionAvoidance`: from where a branch cannot get around what blocks it
+    fn make_around(&self, (radius, layer): (C, C)) {
+        let start = 1 + last(&self.around, radius).max(self.free);
+        if start > layer {
+            return;
+        }
+        let mut s = (*self.avoid(radius, start - 1, Avoid::Collision, true, true)).clone();
+        let mut data = vec![];
+        for l in start..=layer {
+            let off = self.collision(radius, l, true);
+            s = Self::shrink(&s, self.fast, &off);
+            let stand = self.under(l).offset_with(-radius.max(self.z.branch), Join::Round);
+            s = s.difference(&stand).union(&off);
+            s = s.simplify(&self.simplify).union(&s);
+            data.push((l, s.clone()));
+        }
+        put(&self.around, radius, data);
     }
     /// `calculatePlaceables`
     fn make_placeable(&self, (radius, layer): (C, C)) {
@@ -493,7 +603,7 @@ impl<'a> Volumes<'a> {
             let s = if l == 0 {
                 self.border.difference(&self.collision(radius, 0, true))
             } else {
-                let s = self.placeable(0, l).simplify(&self.z.simplify);
+                let s = self.placeable(0, l).simplify(&self.simplify);
                 s.offset(-(radius + self.near + self.extra)).merged()
             };
             data.push((l, s));
@@ -511,7 +621,7 @@ impl<'a> Volumes<'a> {
                 .into_par_iter()
                 .map(|l| {
                     let s = self.collision(0, l, near).intersection(&self.collision(radius, l - 1, true));
-                    (l, s.simplify(&self.z.simplify))
+                    (l, s.simplify(&self.simplify))
                 })
                 .collect();
             put(&self.walls[near as usize], radius, data);

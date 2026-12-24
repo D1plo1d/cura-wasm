@@ -5,7 +5,7 @@
 //! so it draws other trees each time. Here they are sorted by when they were made, for eight cores.
 
 use crate::areas::Layer;
-use crate::cfg::Cfg;
+use crate::cfg::{Cfg, Cfgs};
 use crate::comb::move_to;
 use crate::cross::Cross;
 use crate::dump;
@@ -1169,7 +1169,7 @@ fn clip(s: &Shape, b: &Box2) -> Shape {
 
 /// What the trees are made for
 pub struct Plan<'a> {
-    pub c: &'a Cfg,
+    pub cs: &'a Cfgs,
     /// The outlines of each model by layer
     pub layers: &'a [Vec<Layer>],
     /// Those of all together
@@ -1178,8 +1178,40 @@ pub struct Plan<'a> {
     pub hanging: &'a [Vec<(Shape, Shape)>],
     pub bed: Shape,
     pub tops: Vec<C>,
-    /// For a model and a distance
-    pub cross: &'a (dyn Fn(Option<usize>, C) -> Option<Cross> + Sync),
+    /// Where no support may be, by layer
+    pub anti: &'a [Shape],
+    /// For all supports, and for a model and a distance
+    pub cross_all: Option<&'a Cross>,
+    pub cross: &'a (dyn Fn(usize, C) -> Option<Cross> + Sync),
+}
+
+/// `TreeSupportSettings::operator==`
+fn same(a: &Cfg, b: &Cfg) -> bool {
+    let nums = |c: &Cfg| {
+        [
+            c.support_roof_line_width,
+            c.support_bottom_offset,
+            c.support_wall_thickness,
+            c.support_enlarged_wall_thickness,
+            c.support_roof_line_distance,
+            c.support_zag_skip_count,
+            c.min_wall_line_width,
+            c.support_tree_smooth_layers,
+            c.support_wall_thickness_bottom_layers,
+            c.support_wall_thickness_top_layers,
+            c.support_wall_thickness_layer_smooth,
+            c.support_skip_some_zags as C,
+            c.support_connect_zigzags as C,
+            c.fill_outline_gaps as C,
+        ]
+    };
+    Sizes::new(a, false) == Sizes::new(b, false)
+        && nums(a) == nums(b)
+        && a.support_pattern == b.support_pattern
+        && a.support_roof_pattern == b.support_roof_pattern
+        && a.support_roof_angles == b.support_roof_angles
+        && a.support_infill_angles == b.support_infill_angles
+        && a.support_interface_priority == b.support_interface_priority
 }
 
 fn dump(stage: &str, all: &[Elem], on: &[Vec<u32>], area: bool) {
@@ -1209,62 +1241,119 @@ fn dump_shapes<'a>(stage: &str, all: impl Iterator<Item = (usize, &'a Shape)>) {
 }
 
 impl Plan<'_> {
-    /// `generateSupportAreas`
+    /// Whether trees hold a model
+    pub fn holds(cs: &Cfgs, c: &Cfg) -> bool {
+        c.is_model() && !c.support_mesh && c.support_structure == "tree" && (c.support_enable || cs.painted_support)
+    }
+
+    /// `generateSupportAreas`, for models with the same settings at a time
     pub fn grow(&self, out: &mut [SupportLayer]) {
-        let c = self.c;
+        let cs = self.cs;
         let n = self.outlines.len();
-        let z = Sizes::new(c);
-        // `precalculate`
-        let gap = z.gap_layers + 1;
-        let mut top = -1;
-        for m in self.hanging.iter().filter(|m| m.len() > gap) {
-            if let Some(i) = (1..m.len() - gap).rev().find(|&i| !m[i + gap].0.is_empty()) {
-                if i as C > top {
-                    top = i as C + 1;
-                }
-            }
-        }
-        if top < 0 {
-            return;
-        }
-        let simple = (0..n).into_par_iter().map(|i| {
-            let mut s = Shape::new();
-            for l in self.layers {
-                let mut one = l[i].outlines();
-                if c.has_surfaces() {
-                    one = one.union(&offset_lines(&l[i].open, FUDGE * 2, MITER));
-                }
-                s.push_all(&one.simplify(&c.simplify()));
-            }
-            s.merged()
+        let any = |f: fn(&Cfg) -> bool| cs.models.iter().any(f);
+        let careful = any(|c| {
+            c.support_top_distance == 0 || c.support_bottom_distance == 0 || c.min_feature_size < FUDGE * 2
         });
-        let simple = simple.collect();
-        let mut v = Volumes::new(&z, simple, &self.bed);
-        v.prepare(top);
-        let v = &v;
-        let pattern = Pattern { c, walls: c.walls(false), tops: self.tops.clone() };
-        let mut extra = vec![Shape::new(); n];
+        let thick = any(|c| c.support_roof_height >= 2 * c.layer_height);
         let mut fakes: Vec<Vec<Fake>> = (0..n).map(|_| vec![]).collect();
-        let mut tips: Vec<Vec<Elem>> = vec![vec![]; n];
-        for (k, m) in self.hanging.iter().enumerate() {
-            let (basic, full): (Vec<&Shape>, Vec<&Shape>) = m.iter().map(|h| (&h.0, &h.1)).unzip();
-            let t = Tips::new(c, &z, v, &pattern, n, |far| (self.cross)(Some(k), far));
-            for (a, b) in tips.iter_mut().zip(t.make(&basic, &full, out, &mut extra, &mut fakes)) {
-                a.extend(b);
+        // The models by their settings, all of them and those with trees
+        let mut kinds: Vec<Vec<usize>> = vec![];
+        for (k, c) in cs.models.iter().enumerate() {
+            match kinds.iter_mut().find(|g| same(&cs.models[g[0]], c)) {
+                Some(g) => g.push(k),
+                None => kinds.push(vec![k]),
             }
         }
-        if dump::on() {
-            let all: Vec<Elem> = tips.iter().flatten().cloned().collect();
-            let mut k = 0;
-            let on = tips.iter().map(|t| (0..t.len()).map(|_| (k, k += 1).0).collect()).collect::<Vec<_>>();
-            dump("tips", &all, &on, true);
+        let mut turns: Vec<(usize, Vec<usize>)> = vec![];
+        for (k, c) in cs.models.iter().enumerate().filter(|m| Plan::holds(cs, m.1)) {
+            match turns.iter_mut().find(|t| same(&cs.models[t.1[0]], c)) {
+                Some(t) => t.1.push(k),
+                None => turns.push((kinds.iter().position(|g| g.contains(&k)).unwrap(), vec![k])),
+            }
         }
-        let mut t = Tree { z: &z, v, all: vec![] };
-        let mut on = t.paths(tips);
-        dump("paths", &t.all, &on, true);
-        t.place(&mut on);
-        dump("place", &t.all, &on, false);
-        self.draw(t, on, extra, fakes, &pattern, out);
+        for (current, own) in turns {
+            let c = &cs.models[own[0]];
+            let z = Sizes::new(c, careful);
+            let blocked = (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    let mut s = Shape::new();
+                    s.push_all(&out[i].bottom);
+                    s.push_all(&out[i].roof);
+                    out[i].parts.iter().for_each(|p| s.push_all(&p.outline));
+                    s = s.merged();
+                    self.anti.get(i).into_iter().for_each(|a| s.push_all(a));
+                    s.merged()
+                })
+                .collect();
+            // `precalculate`
+            let gap = z.gap_layers + 1;
+            let mut top = -1;
+            for m in own.iter().map(|&k| &self.hanging[k]).filter(|m| m.len() > gap) {
+                if let Some(i) = (1..m.len() - gap).rev().find(|&i| !m[i + gap].0.is_empty()) {
+                    if i as C > top {
+                        top = i as C + 1;
+                    }
+                }
+            }
+            if top < 0 {
+                continue;
+            }
+            let groups: Vec<Group> = kinds
+                .iter()
+                .map(|g| {
+                    let outline = |i: usize| {
+                        let mut s = Shape::new();
+                        for &k in g {
+                            let (c, Some(l)) = (&cs.models[k], self.layers[k].get(i)) else { continue };
+                            if !c.is_model() {
+                                continue;
+                            }
+                            let mut one = l.outlines();
+                            if c.has_surfaces() {
+                                one = one.union(&offset_lines(&l.open, FUDGE * 2, MITER));
+                            }
+                            s.push_all(&one.simplify(&c.simplify()));
+                        }
+                        s.merged()
+                    };
+                    Group::new(&cs.models[g[0]], (0..n).into_par_iter().map(outline).collect())
+                })
+                .collect();
+            let least = |f: fn(Simplify) -> C| kinds.iter().map(|g| f(cs.models[g[0]].simplify())).min().unwrap();
+            let simplify = Simplify {
+                resolution: least(|s| s.resolution),
+                deviation: least(|s| s.deviation),
+                area_deviation: least(|s| s.area_deviation),
+            };
+            let mut v = Volumes::new(&z, groups, current, blocked, simplify, &self.bed);
+            v.prepare(top);
+            let v = &v;
+            let mut extra = vec![Shape::new(); n];
+            let mut tips: Vec<Vec<Elem>> = vec![vec![]; n];
+            for &k in &own {
+                let c = &cs.models[k];
+                let pattern = Pattern { c, walls: c.walls(false), tops: self.tops.clone(), thick };
+                let (basic, full): (Vec<&Shape>, Vec<&Shape>) = self.hanging[k].iter().map(|h| (&h.0, &h.1)).unzip();
+                let t = Tips::new(c, &z, v, &pattern, n, |far| (self.cross)(k, far));
+                for (a, b) in tips.iter_mut().zip(t.make(&basic, &full, out, &mut extra, &mut fakes)) {
+                    a.extend(b);
+                }
+            }
+            if dump::on() {
+                let all: Vec<Elem> = tips.iter().flatten().cloned().collect();
+                let mut k = 0;
+                let on = tips.iter().map(|t| (0..t.len()).map(|_| (k, k += 1).0).collect()).collect::<Vec<_>>();
+                dump("tips", &all, &on, true);
+            }
+            let mut t = Tree { z: &z, v, all: vec![] };
+            let mut on = t.paths(tips);
+            dump("paths", &t.all, &on, true);
+            t.place(&mut on);
+            dump("place", &t.all, &on, false);
+            let pattern = Pattern { c, walls: c.walls(false), tops: self.tops.clone(), thick };
+            self.draw(t, on, extra, &fakes, &pattern, out);
+        }
     }
 
     /// `drawAreas`
@@ -1273,11 +1362,11 @@ impl Plan<'_> {
         mut t: Tree,
         on: Vec<Vec<u32>>,
         extra: Vec<Shape>,
-        fakes: Vec<Vec<Fake>>,
+        fakes: &[Vec<Fake>],
         pattern: &Pattern,
         out: &mut [SupportLayer],
     ) {
-        let c = self.c;
+        let c = pattern.c;
         let (z, v) = (t.z, t.v);
         let n = on.len();
         // Which one is below each
@@ -1403,8 +1492,7 @@ impl Plan<'_> {
         dump_shapes("sfrac", fractional.iter().enumerate());
 
         // `finalizeInterfaceAndSupportAreas`
-        let cross = (self.cross)(None, c.support_line_distance);
-        let cross = cross.as_ref();
+        let cross = self.cross_all;
         support.par_iter_mut().zip(out.par_iter_mut()).enumerate().for_each(|(i, (s, l))| {
             let mut lines = Shape::new();
             for f in &fakes[i] {

@@ -44,10 +44,11 @@ struct Segment {
 }
 
 /// How many layers a mesh this high takes.
-pub fn layer_count(height: C, first: C, step: C, tolerance: Tolerance) -> usize {
+/// `highest`: how high the highest model is
+pub fn layer_count(height: C, highest: C, first: C, step: C, tolerance: Tolerance) -> usize {
     let h = height - first;
     let n = match tolerance {
-        Tolerance::Middle if height < first => return (height > first / 2) as usize,
+        Tolerance::Middle if highest < first => return (height > first / 2) as usize,
         Tolerance::Middle => (h + if h < 0 { -step / 2 } else { step / 2 }) / step + 1,
         Tolerance::Exclusive if h < 0 => 0,
         Tolerance::Exclusive => {

@@ -334,6 +334,7 @@ pub fn over_sparse(
 #[allow(clippy::too_many_arguments)]
 pub fn angle(
     layers: &[Vec<Layer>],
+    models: &[Cfg],
     skin: &Shape,
     c: &Cfg,
     layer: usize,
@@ -346,9 +347,9 @@ pub fn angle(
     let bounds = skin.bounds();
     let mut infill = Shape::new();
     let mut held = Shape::new();
-    // Named the other way around in the original: this is so without any infill.
-    let sparse = c.infill_line_distance == 0;
-    for p in layers.iter().flat_map(|m| &m[layer - down].parts) {
+    for (p, c) in layers.iter().zip(models).flat_map(|(m, c)| m[layer - down].parts.iter().map(move |p| (p, c))) {
+        // Named the other way around in the original: this is so without any infill.
+        let sparse = c.infill_line_distance == 0;
         infill = infill.union(p.own_infill());
         let mut solid = p.outline.clone();
         if down == 1 && sparse {

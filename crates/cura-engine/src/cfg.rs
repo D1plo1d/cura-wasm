@@ -26,6 +26,10 @@ macro_rules! settings {
             /// Whether the topmost and the lowest skin are printed in another way than the rest
             pub roofing_differs: bool,
             pub flooring_differs: bool,
+            /// Which nozzle prints what
+            pub by: By,
+            /// What comes from the nozzles that print it, not from these settings themselves
+            pub from: FromNozzles,
         }
         impl Cfg {
             /// The settings that change what comes out
@@ -59,6 +63,8 @@ macro_rules! settings {
                     disallowed: areas(m, "machine_disallowed_areas"),
                     roofing_differs: differs(m, "roofing"),
                     flooring_differs: differs(m, "flooring"),
+                    by: By::new(m),
+                    from: Default::default(),
                     wall_small_area: (number(m, "wall_line_width_0") / 2.0).powi(2),
                 };
                 // What the original does not know it takes for a skirt.
@@ -69,6 +75,150 @@ macro_rules! settings {
             }
         }
     };
+}
+
+macro_rules! nozzles {
+    ($($name:ident: $key:literal,)*) => {
+        /// The numbers of the nozzles for each kind of line. Those that are not set are the nozzle's own.
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        #[allow(missing_docs)]
+        pub struct By {
+            pub own: usize,
+            /// None for all of them
+            pub skirt: Option<usize>,
+            $(pub $name: usize,)*
+        }
+        impl By {
+            pub const READ: &[&str] = &["extruder_nr", "skirt_brim_extruder_nr", $($key,)*];
+            fn new(m: &Map<String, Json>) -> By {
+                let own = number(m, "extruder_nr").max(0.0) as usize;
+                let of = |k| match number(m, k) as i64 {
+                    n if n < 0 => own,
+                    n => n as usize,
+                };
+                let skirt = number(m, "skirt_brim_extruder_nr") as i64;
+                By { own, skirt: (skirt >= 0).then_some(skirt as usize), $($name: of($key),)* }
+            }
+            /// Whether there is a nozzle for each, of `n`
+            fn fits(&self, n: usize) -> bool {
+                self.own < n && self.skirt.is_none_or(|s| s < n) $(&& self.$name < n)*
+            }
+        }
+    };
+}
+nozzles! {
+    wall_0: "wall_0_extruder_nr",
+    wall_x: "wall_x_extruder_nr",
+    infill: "infill_extruder_nr",
+    skin: "top_bottom_extruder_nr",
+    roofing: "roofing_extruder_nr",
+    flooring: "flooring_extruder_nr",
+    support: "support_extruder_nr",
+    support_infill: "support_infill_extruder_nr",
+    support_0: "support_extruder_nr_layer_0",
+    support_roof: "support_roof_extruder_nr",
+    support_bottom: "support_bottom_extruder_nr",
+    raft_base: "raft_base_extruder_nr",
+    raft_middle: "raft_interface_extruder_nr",
+    raft_top: "raft_surface_extruder_nr",
+}
+
+/// Settings that are asked of the nozzle for a kind of line, even where a model has its own
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FromNozzles {
+    /// `initial_layer_line_width_factor`
+    pub wide_wall_0: f64,
+    pub wide_wall_x: f64,
+    pub wide_skin: f64,
+    pub wide_infill: f64,
+    pub simplify_wall_0: Simplify,
+    pub simplify_infill: Simplify,
+}
+
+/// The settings of a printer, its nozzles and what is on the bed, as `cura_settings` or Cura itself works them out
+#[derive(Clone, Default)]
+pub struct Settings {
+    pub global: Map<String, Json>,
+    /// Of each nozzle. What is not there is as in `global`.
+    pub extruders: Vec<Map<String, Json>>,
+    /// Some settings are those of one nozzle, except where a model or a nozzle has its own.
+    pub limit: Map<String, Json>,
+}
+
+impl Settings {
+    /// For a printer with one nozzle
+    pub fn one(global: Map<String, Json>) -> Settings {
+        Settings { global, extruders: vec![Map::new()], limit: Map::new() }
+    }
+    /// All settings of a nozzle
+    pub fn extruder(&self, n: usize) -> Map<String, Json> {
+        let mut m = self.global.clone();
+        m.extend(self.extruders[n].iter().map(|(k, v)| (k.clone(), v.clone())));
+        m.insert("extruder_nr".into(), n.into());
+        m
+    }
+    /// All settings of a model with some of its own
+    fn model(&self, own: &Map<String, Json>) -> Map<String, Json> {
+        let n = own.get("extruder_nr").map_or(0, |_| number(own, "extruder_nr") as usize);
+        let mut m = self.limited(self.extruder(n.min(self.extruders.len() - 1)));
+        m.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        m
+    }
+    fn limited(&self, mut m: Map<String, Json>) -> Map<String, Json> {
+        for (k, v) in &self.limit {
+            // Cura writes `extruder.1` here.
+            let n = v.as_str().map_or(v.as_i64(), |s| s.rsplit('.').next()?.parse().ok());
+            if let Some(e) = n.and_then(|n| self.extruders.get(usize::try_from(n).ok()?)) {
+                if let Some(v) = e.get(k).or_else(|| self.global.get(k)) {
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        m
+    }
+}
+
+/// The settings that apply to what: `Scene::settings`, `ExtruderTrain::settings_` and `Mesh::settings_`
+pub struct Cfgs {
+    pub all: Cfg,
+    pub nozzles: Vec<Cfg>,
+    pub models: Vec<Cfg>,
+    /// `has_painted_support`
+    pub painted_support: bool,
+}
+
+impl Cfgs {
+    pub fn new(s: &Settings, models: &[&Map<String, Json>]) -> Result<Cfgs, String> {
+        let count = s.extruders.len();
+        let mut c = Cfgs {
+            all: Cfg::new(&s.limited(s.global.clone())),
+            nozzles: (0..count).map(|n| Cfg::new(&s.extruder(n))).collect(),
+            models: models.iter().map(|m| Cfg::new(&s.model(m))).collect(),
+            painted_support: false,
+        };
+        let each = std::iter::once(&c.all).chain(&c.nozzles).chain(&c.models);
+        if count == 0 || each.into_iter().any(|c| !c.by.fits(count)) {
+            return Err("The settings ask for a nozzle that the printer does not have.".into());
+        }
+        let plain: Vec<Cfg> = c.nozzles.clone();
+        for c in std::iter::once(&mut c.all).chain(&mut c.nozzles).chain(&mut c.models) {
+            let wide = |n: usize| plain[n].initial_layer_line_width_factor;
+            c.from = FromNozzles {
+                wide_wall_0: wide(c.by.wall_0),
+                wide_wall_x: wide(c.by.wall_x),
+                wide_skin: wide(c.by.skin),
+                wide_infill: wide(c.by.infill),
+                simplify_wall_0: plain[c.by.wall_0].simplify(),
+                simplify_infill: plain[c.by.infill].simplify(),
+            };
+        }
+        Ok(c)
+    }
+}
+
+/// All settings that change what comes out
+pub fn read() -> Vec<&'static str> {
+    Cfg::READ.iter().chain(By::READ).copied().collect()
 }
 
 /// Outlines given in millimetres
@@ -104,6 +254,8 @@ fn differs(m: &Map<String, Json>, kind: &str) -> bool {
     for of in ["acceleration_wall_0", "acceleration_wall_x", "jerk_wall_0", "jerk_wall_x"] {
         any |= other(&format!("{of}_{kind}"), of);
     }
+    let nozzle = number(m, &format!("{kind}_extruder_nr")) as i64;
+    any |= nozzle >= 0 && nozzle != number(m, "extruder_nr") as i64;
     any |= kind == "roofing" && number(m, "material_delta_temperature_roofing") != 0.0;
     any |= word(m, &format!("{kind}_pattern")) != word(m, "top_bottom_pattern");
     any |= truth(m, &format!("{kind}_monotonic")) != truth(m, "skin_monotonic");
@@ -148,6 +300,10 @@ fn list(m: &Map<String, Json>, k: &str) -> Vec<f64> {
 
 settings! {
     um {
+        prime_tower_size prime_tower_position_x prime_tower_position_y prime_tower_base_size prime_tower_base_height
+        prime_tower_line_width prime_tower_max_bridging_distance prime_tower_min_shell_thickness
+        prime_tower_raft_base_line_spacing ooze_shield_dist retraction_hop_after_extruder_switch_height
+        machine_extruder_end_pos_x machine_extruder_end_pos_y interlocking_beam_width
         multiple_mesh_overlap
         cross_infill_pocket_size
         flooring_line_width support_z_seam_min_distance small_feature_max_length scarf_joint_seam_length scarf_split_distance
@@ -197,6 +353,11 @@ settings! {
         magic_fuzzy_skin_thickness magic_fuzzy_skin_point_dist
     }
     num {
+        prime_tower_base_curve_magnitude prime_tower_min_volume switch_extruder_retraction_amount
+        switch_extruder_retraction_speed switch_extruder_prime_speed switch_extruder_extra_prime_amount
+        material_standby_temperature material_final_print_temperature machine_min_cool_heat_time_window ooze_shield_angle
+        speed_prime_tower acceleration_prime_tower jerk_prime_tower machine_extruder_change_duration
+        machine_extruder_end_code_duration interlocking_orientation
         lightning_infill_overhang_angle lightning_infill_prune_angle lightning_infill_straightening_angle
         support_lightning_overhang_angle support_lightning_prune_angle support_lightning_straightening_angle
         material_delta_temperature_roofing
@@ -245,6 +406,7 @@ settings! {
         wall_overhang_angle bridge_skin_support_threshold machine_belt_advance_after
     }
     pct {
+        prime_tower_flow material_adhesion_tendency
         coasting_speed
         build_volume_fan_speed build_volume_fan_speed_0 skin_support_density skin_support_material_flow wall_0_start_speed_ratio wall_0_end_speed_ratio
         small_feature_speed_factor small_feature_speed_factor_0 scarf_joint_seam_start_height_ratio
@@ -263,6 +425,7 @@ settings! {
         material_shrinkage_percentage_xy material_shrinkage_percentage_z speed_equalize_flow_width_factor
     }
     int {
+        infill_mesh_order interlocking_beam_layer_count interlocking_depth interlocking_boundary_avoidance
         infill_multiplier support_infill_multiplier         build_volume_fan_nr build_fan_full_layer support_zag_skip_count support_infill_density_multiplier_initial_layer raft_base_wall_count
         raft_interface_wall_count raft_surface_wall_count machine_extruder_cooling_fan_number
         gradual_support_infill_steps wipe_repeat_count
@@ -274,6 +437,10 @@ settings! {
         support_wall_thickness_layer_smooth support_brim_line_count support_wall_count support_roof_wall_count support_bottom_wall_count
     }
     flag {
+        cutting_mesh anti_overhang_mesh force_support_overhang_mesh support_mesh support_mesh_drop_down infill_mesh
+        prime_tower_enable prime_tower_brim_enable prime_tower_wipe_enabled ooze_shield_enabled
+        retraction_hop_after_extruder_switch machine_extruder_start_pos_abs machine_extruder_end_pos_abs interlocking_enable
+        machine_always_write_active_tool nozzle_offsetting_for_disallowed_areas
         clean_between_layers wipe_retraction_enable wipe_hop_enable ppr_enable
         prime_blob_enable extruder_prime_pos_abs machine_extruders_share_nozzle
         coasting_enable gradual_flow_enabled machine_use_extruder_offset_to_offset_coords
@@ -307,6 +474,7 @@ settings! {
         skin_support remove_empty_first_layers machine_belt_flip_x
     }
     word {
+        prime_tower_mode cool_during_extruder_switch
         material_guid machine_nozzle_id infill_start_end_preference travel_retract_before_outer_wall machine_extruder_prestart_code
         machine_extruder_start_code machine_extruder_end_code flooring_pattern
         draft_shield_height_limitation
@@ -327,6 +495,14 @@ settings! {
 }
 
 impl Cfg {
+    /// `isPrinted`
+    pub fn printed(&self) -> bool {
+        !self.cutting_mesh && !self.anti_overhang_mesh && !self.force_support_overhang_mesh
+    }
+    /// `isModelMesh`
+    pub fn is_model(&self) -> bool {
+        self.printed() && !self.infill_mesh
+    }
     pub fn skin_support(&self) -> bool {
         self.skin_support && self.infill_line_distance > 0
     }
@@ -343,11 +519,13 @@ impl Cfg {
     }
     pub fn walls(&self, first_layer: bool) -> WallSettings {
         // Lines on the bed may be wider. A belt has no layer that lies on it as a whole.
-        let f = if first_layer && self.belt.is_none() { self.initial_layer_line_width_factor } else { 1.0 };
-        let wide = |w: C| ((w as f64 * f) as C).max(10);
+        let wide = |w: C, f: f64| {
+            let f = if first_layer && self.belt.is_none() { f } else { 1.0 };
+            ((w as f64 * f) as C).max(10)
+        };
         WallSettings {
-            width_0: wide(self.wall_line_width_0),
-            width_x: wide(self.wall_line_width_x),
+            width_0: wide(self.wall_line_width_0, self.from.wide_wall_0),
+            width_x: wide(self.wall_line_width_x, self.from.wide_wall_x),
             thin_walls: self.fill_outline_gaps,
             min_feature: self.min_feature_size,
             mend_feature: self.min_feature_size,
@@ -373,9 +551,10 @@ impl Cfg {
     pub fn has_surfaces(&self) -> bool {
         matches!(self.magic_mesh_surface_mode.as_str(), "surface" | "both")
     }
-    pub fn first_width(&self, w: C, layer: usize) -> C {
+    /// `factor`: how much wider the lines on the bed are
+    pub fn first_width(&self, w: C, layer: usize, factor: f64) -> C {
         if layer == 0 && self.belt.is_none() {
-            (w as f64 * self.initial_layer_line_width_factor) as C
+            (w as f64 * factor) as C
         } else {
             w
         }

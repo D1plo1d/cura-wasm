@@ -271,6 +271,18 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// Leaves only the box around it.
+    pub fn empty(&mut self) {
+        *self = Mesh {
+            v: vec![],
+            f: vec![],
+            other: vec![],
+            start: vec![],
+            faces: vec![],
+            min: self.min,
+            max: self.max,
+        };
+    }
     /// Corners within 30 microns of each other become one, as in CuraEngine.
     pub fn new(corners: impl Iterator<Item = [f64; 3]>) -> Mesh {
         const MELD: C = 30;

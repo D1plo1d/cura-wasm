@@ -940,7 +940,7 @@ impl Vertex for Pt {
 }
 
 /// Drops points that hardly change a line, the least important first.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Simplify {
     pub resolution: C,
     pub deviation: C,

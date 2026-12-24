@@ -16,6 +16,7 @@ pub mod dump;
 pub mod gcode;
 pub mod geo;
 mod gradual;
+mod heat;
 pub mod infill;
 mod layer_plan;
 mod lightning;
@@ -28,6 +29,7 @@ pub mod stl;
 mod support;
 pub mod time;
 mod tips;
+mod tower;
 mod tree;
 mod volumes;
 pub mod wagyu;
@@ -35,7 +37,7 @@ pub mod walls;
 mod writer;
 
 use areas::{Belt, Heights, Layer};
-use cfg::Cfg;
+use cfg::{Cfg, Cfgs};
 use gcode::{Output, Writer};
 use geo::*;
 use mesh::{apply, compose, Mesh, Model, Transform};
@@ -48,6 +50,9 @@ pub struct Placed<'a> {
     pub model: &'a Model,
     pub place: Transform,
     pub name: String,
+    /// Settings that this model has of its own, with `extruder_nr` for the nozzle that prints it. They may make it
+    /// something else than a model: see `Cfg::printed`.
+    pub own: Map<String, Json>,
 }
 
 /// Tells how far along the work is, from 0 to 1. Returning false stops it.
@@ -68,17 +73,19 @@ fn lap(t: &mut Option<Timer>, what: &str) {
     }
 }
 
-pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress) -> Result<Output, String> {
+pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) -> Result<Output, String> {
     let mut timer = now();
-    let mut c = Cfg::new(settings);
+    let own: Vec<&Map<String, Json>> = models.iter().map(|m| &m.own).collect();
+    let mut cs = Cfgs::new(settings, &own)?;
     let mut warnings = vec![];
+    tidy(&mut cs, &mut warnings);
+    let c = &cs.all;
     if c.layer_height < 10 || c.layer_height_0 < 10 {
         return Err("The layer height is too small.".into());
     }
-    if c.wall_line_width_0 < 50 || c.infill_line_width < 50 {
+    if cs.nozzles.iter().chain(&cs.models).any(|c| c.wall_line_width_0 < 50 || c.infill_line_width < 50) {
         return Err("The line width is too small.".into());
     }
-    tidy(&mut c, &mut warnings);
     let stop = || Err("Stopped.".to_string());
 
     // Where the models are, turned for a belt if there is one
@@ -113,20 +120,34 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
             mesh.shift(by[0], by[1], by[2]);
             mesh
         })
-        .filter(|m| !m.f.is_empty())
         .collect();
-    if meshes.is_empty() {
-        return Err("There is nothing to slice.".into());
+    let mut names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+    for k in (0..meshes.len()).rev() {
+        if meshes[k].f.is_empty() {
+            meshes.remove(k);
+            names.remove(k);
+            cs.models.remove(k);
+        }
     }
+    let c = &cs.all;
+    // `isModelMesh`: what is not only there to change others
+    let real = |meshes: &'_ [Mesh], f: fn(&Mesh) -> [i32; 3], g: fn(i32, i32) -> i32| {
+        let all = meshes.iter().zip(&cs.models).filter(|m| m.1.is_model()).map(|m| f(m.0));
+        all.reduce(|a, b| [g(a[0], b[0]), g(a[1], b[1]), g(a[2], b[2])])
+    };
     let shrink = [c.material_shrinkage_percentage_xy, c.material_shrinkage_percentage_z];
     if shrink.iter().all(|s| *s > 0.5) && shrink.iter().any(|s| *s != 1.0) {
-        let edge = |f: fn(&Mesh) -> [i32; 2], g: fn(i32, i32) -> i32| {
-            meshes.iter().map(f).reduce(|a, b| [g(a[0], b[0]), g(a[1], b[1])]).unwrap().map(|c| c as C)
-        };
-        let (a, b) = (edge(|m| [m.min.x, m.min.y], i32::min), edge(|m| [m.max.x, m.max.y], i32::max));
-        meshes.iter_mut().for_each(|m| m.scale(shrink[0], shrink[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2));
+        let a = real(&meshes, |m| [m.min.x, m.min.y, m.min.z], i32::min);
+        let b = real(&meshes, |m| [m.max.x, m.max.y, m.max.z], i32::max);
+        if let (Some(a), Some(b)) = (a, b) {
+            let mid = |k: usize| (a[k] as C + b[k] as C) / 2;
+            meshes.iter_mut().for_each(|m| m.scale(shrink[0], shrink[1], mid(0), mid(1)));
+        }
     }
-    let low = meshes.iter().map(|m| m.min.z).min().unwrap();
+    let Some([_, _, low]) = real(&meshes, |m| [m.min.x, m.min.y, m.min.z], i32::min) else {
+        return Err("There is nothing to slice.".into());
+    };
+    let high = real(&meshes, |m| [m.max.x, m.max.y, m.max.z], i32::max).unwrap()[2] as C;
     // On a bed, height zero is the bed. On a belt the first layer is wherever the model begins.
     let base = if angle.is_some() { low as C } else { 0 };
     let belt = angle.map(|angle| Belt { angle, start: base, flip_x: c.machine_belt_flip_x });
@@ -136,42 +157,48 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
     }
 
     let first = if belt.is_some() { c.layer_height } else { c.layer_height_0 };
-    let tolerance = match c.slicing_tolerance.as_str() {
+    let tolerance = |c: &Cfg| match c.slicing_tolerance.as_str() {
         "exclusive" => slicer::Tolerance::Exclusive,
         "inclusive" => slicer::Tolerance::Inclusive,
         _ => slicer::Tolerance::Middle,
     };
-    let count = |m: &Mesh| slicer::layer_count(m.max.z as C - base, first, c.layer_height, tolerance);
+    let count = |(m, o): (&Mesh, &Cfg)| {
+        slicer::layer_count(m.max.z as C - base, high - base, first, c.layer_height, tolerance(o))
+    };
     let mut heights = Heights { first, step: c.layer_height, each: vec![] };
-    let mut n = meshes.iter().map(count).max().unwrap();
+    let mut n = meshes.iter().zip(&cs.models).filter(|m| m.1.printed()).map(count).max().unwrap_or(0);
     if c.adaptive_layer_height_enabled && belt.is_none() {
-        heights.each = outlines::adaptive(&meshes, &c, tolerance);
+        heights.each = outlines::adaptive(&meshes, c, tolerance(c));
         n = heights.each.len();
     }
-    let n = n;
+    let mut n = n;
     if n == 0 {
         return Err("The model lies below the bed.".into());
     }
     if n > 100_000 {
         return Err("There are too many layers.".into());
     }
-    let cutting = slicer::Settings {
-        first,
-        step: c.layer_height,
-        at: (!heights.each.is_empty()).then(|| heights.each.iter().map(|l| l.0).collect()),
-        tolerance,
-        simplify: c.simplify_plain(),
-        min_length: c.minimum_polygon_circumference,
-        stitch: !c.has_surfaces(),
-        stitch_more: c.meshfix_extensive_stitching,
-        keep_open: c.meshfix_keep_open_polygons,
-        xy_offset: c.xy_offset,
-        xy_offset_0: if belt.is_some() { c.xy_offset } else { c.xy_offset_layer_0 },
-        hole_offset: c.hole_xy_offset,
-        hole_offset_max_diameter: c.hole_xy_offset_max_diameter,
+    let cut = |(m, c): (&Mesh, &Cfg)| {
+        let cutting = slicer::Settings {
+            first,
+            step: cs.all.layer_height,
+            at: (!heights.each.is_empty()).then(|| heights.each.iter().map(|l| l.0).collect()),
+            tolerance: tolerance(c),
+            simplify: c.simplify_plain(),
+            min_length: c.minimum_polygon_circumference,
+            stitch: !c.has_surfaces(),
+            stitch_more: c.meshfix_extensive_stitching,
+            keep_open: c.meshfix_keep_open_polygons,
+            xy_offset: c.xy_offset,
+            xy_offset_0: if belt.is_some() { c.xy_offset } else { c.xy_offset_layer_0 },
+            hole_offset: c.hole_xy_offset,
+            hole_offset_max_diameter: c.hole_xy_offset_max_diameter,
+        };
+        slicer::slice(m, n, base, &cutting)
     };
     type Cut = (Vec<Vec<Shape>>, Vec<Vec<Vec<Poly>>>);
-    let (mut outlines, mut open): Cut = meshes.iter().map(|m| slicer::slice(m, n, base, &cutting)).unzip();
+    let (mut outlines, mut open): Cut = meshes.iter().zip(&cs.models).map(cut).unzip();
+    meshes.iter_mut().for_each(Mesh::empty);
     outlines.iter().flat_map(|o| o.iter().enumerate()).for_each(|(i, s)| dump::shape("slice", i, s));
     if let Some(b) = &belt {
         // What reaches through the belt cannot be printed.
@@ -184,26 +211,47 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
             });
         }
     }
-    if c.mold_enabled {
-        outlines::mold(&mut outlines, &mut open, &c);
+    outlines::mold(&mut outlines, &mut open, &cs);
+    for (m, c) in meshes.iter_mut().zip(&cs.models).filter(|m| m.1.mold_enabled) {
         // The box around a model grows with it, but only here.
-        for m in &mut meshes {
-            let w = c.mold_width as i32;
-            (m.min.x, m.min.y, m.max.x, m.max.y) = (m.min.x - w, m.min.y - w, m.max.x + w, m.max.y + w);
+        let w = c.mold_width as i32;
+        (m.min.x, m.min.y, m.max.x, m.max.y) = (m.min.x - w, m.min.y - w, m.max.x + w, m.max.y + w);
+    }
+    let cone = |c: &Cfg| c.conical_overhang_enabled && !c.anti_overhang_mesh && !c.force_support_overhang_mesh;
+    outlines.par_iter_mut().zip(&cs.models).filter(|m| cone(m.1)).for_each(|(o, c)| outlines::conical(o, c));
+    outlines::cut(&mut outlines, &mut open, &mut cs.models);
+    outlines::share(&mut outlines, &meshes, &cs);
+
+    // What only says where supports go is no model any more. The original still looks some things up by the number that
+    // a model had before that, so those that follow get the box of another one.
+    let mut mods = support::Modifiers::default();
+    let mut kept = vec![];
+    for k in 0..outlines.len() {
+        if mods.take(&cs.models[k], &outlines[k]) {
+            if !cs.models[k].support_mesh {
+                continue;
+            }
+            outlines[k].fill(Shape::new());
+            open[k].fill(vec![]);
         }
+        kept.push(k);
     }
-    if c.conical_overhang_enabled {
-        outlines.par_iter_mut().for_each(|o| outlines::conical(o, &c));
+    let mut at = 0..kept.len();
+    if kept.len() < outlines.len() {
+        (outlines, open) = kept.iter().map(|&k| (std::mem::take(&mut outlines[k]), std::mem::take(&mut open[k]))).unzip();
+        names = kept.iter().map(|&k| std::mem::take(&mut names[k])).collect();
+        at.end = kept.len();
+        let mut k = 0;
+        cs.models.retain(|_| (kept.contains(&k), k += 1).0);
     }
-    outlines::share(&mut outlines, &meshes, &c);
-    let centers: Vec<(Pt, Box2)> = meshes
-        .iter()
-        .map(|m| {
-            let (a, b) = (pt(m.min.x as C, m.min.y as C), pt(m.max.x as C, m.max.y as C));
-            (pt((a.x as C + b.x as C) / 2, (a.y as C + b.y as C) / 2), Box2::of([&a, &b]))
-        })
-        .collect();
-    drop(meshes);
+    let cs = cs;
+    let c = &cs.all;
+    let place = |m: &Mesh| {
+        let (a, b) = (pt(m.min.x as C, m.min.y as C), pt(m.max.x as C, m.max.y as C));
+        (pt((a.x as C + b.x as C) / 2, (a.y as C + b.y as C) / 2), Box2::of([&a, &b]))
+    };
+    let places: Vec<(Pt, Box2)> = kept.iter().map(|&k| place(&meshes[k])).collect();
+    let wrong_places: Vec<Pt> = at.map(|k| place(&meshes[k]).0).collect();
     lap(&mut timer, "slice");
     if !progress(0.08, "Walls") {
         return stop();
@@ -217,34 +265,41 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
             progress(from + (to - from) * k as f32 / all as f32, what);
         }
     };
+    // `slices2polygons`
+    let mut order: Vec<usize> = (0..outlines.len()).collect();
+    order.sort_by_key(|&k| cs.models[k].infill_mesh_order);
     let mut layers: Vec<Vec<Layer>> = outlines
         .iter()
         .zip(&open)
-        .map(|(o, open)| {
-            o.par_iter()
-                .zip(open)
-                .enumerate()
-                .map(|(i, (s, open))| {
-                    let l = areas::walls_of(s, open, i, &c);
-                    step(0.08, 0.45, "Walls", total);
-                    l
-                })
-                .collect()
+        .zip(&cs.models)
+        .map(|((o, open), c)| {
+            o.par_iter().zip(open).map(|(s, open)| areas::parts_of(s, open, c)).collect()
         })
         .collect();
     drop((outlines, open));
-    lap(&mut timer, "walls");
-    if !progress(0.45, "Skin and infill") {
-        return stop();
+    for (rank, &k) in order.iter().enumerate() {
+        let c = &cs.models[k];
+        if c.infill_mesh {
+            areas::take_infill(&mut layers, k, &order[..rank], c);
+        }
+        layers[k].par_iter_mut().enumerate().for_each(|(i, l)| {
+            *l = areas::walls_of(std::mem::take(l), i, c);
+            step(0.08, 0.6, "Walls, skin and infill", total);
+        });
+        let later = |&&o: &&usize| cs.models[o].infill_mesh && outlines::touch(&meshes[k], &meshes[o]);
+        let fill = c.infill_line_distance > 0 || order[rank + 1..].iter().any(|o| later(&o));
+        if c.magic_mesh_surface_mode != "surface" {
+            areas::skins(&mut layers[k], c, fill);
+        }
+        if !progress(0.08 + 0.52 * (rank + 1) as f32 / order.len() as f32, "Walls, skin and infill") {
+            return stop();
+        }
     }
-    for l in layers.iter_mut().filter(|_| c.magic_mesh_surface_mode != "surface") {
-        areas::skins(l, &c);
-    }
-    let mut n = n;
-    if c.remove_empty_first_layers && !c.support_enable && belt.is_none() {
+    if c.remove_empty_first_layers && !c.support_enable && !c.support_mesh && !cs.painted_support && belt.is_none() {
         // Slivers too thin to print would leave the rest hanging in the air.
         let empty = (0..n).take_while(|&i| layers.iter().all(|m| m[i].is_empty())).count();
         layers.iter_mut().for_each(|m| drop(m.drain(..empty)));
+        mods.skip(empty);
         n -= empty;
         if n == 0 {
             return Err("There is nothing thick enough to print.".into());
@@ -257,63 +312,98 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
             heights.each[0].1 = thick;
         }
     }
-    if c.magic_fuzzy_skin_enabled {
-        let mut r = rand::Rand::new(1);
-        layers.iter_mut().for_each(|l| areas::fuzz(l, &c, &mut r));
-    }
-    lap(&mut timer, "skin");
+    let n = n;
+    lap(&mut timer, "areas");
     if !progress(0.6, "Support") {
         return stop();
     }
-    let all: Vec<Shape> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let mut s = Shape::new();
-            for m in &layers {
-                s.push_all(&m[i].outlines());
-                if c.has_surfaces() {
-                    s = s.union(&offset_lines(&m[i].open, 100, MITER));
-                }
+    let all: Vec<Shape> = (0..n).into_par_iter().map(|i| adhesion::outlines_of(&cs, &layers, i, None)).collect();
+    let boxes: Vec<Box2> = places.iter().map(|m| m.1).collect();
+    let (mut support, support_top) = support::support(&cs, &layers, &all, &boxes, mods, &heights, belt);
+
+    // `computePrintHeightStatistics`: how far up each nozzle is needed
+    let raft = writer::Raft::of(&cs).map_or(0, |r| r.layers());
+    let mut tops = vec![-(raft + 1); cs.nozzles.len()];
+    for (nozzle, top) in tops.iter_mut().enumerate() {
+        for (m, c) in layers.iter().zip(&cs.models) {
+            if let Some(i) = m.iter().rposition(|l| areas::prints(c, l, nozzle)) {
+                *top = (*top).max(i as C);
             }
-            s
-        })
-        .collect();
-    let boxes: Vec<Box2> = centers.iter().map(|m| m.1).collect();
-    let mut support = support::support(&layers, &all, &boxes, &heights, &c, belt);
-    support::base(&mut support, &all, &c);
-    let around = if belt.is_none() { adhesion::generate(&layers, &all, &mut support, &c) } else { Default::default() };
-    layers.iter_mut().for_each(|l| areas::infills(l, &c));
-    support::finish(&mut support, &c);
+        }
+    }
+    let by = &c.by;
+    for n in [by.support_infill, by.support_roof, by.support_bottom] {
+        tops[n] = tops[n].max(support_top);
+    }
+    match c.adhesion_type.as_str() {
+        "skirt" | "brim" => {
+            tops.iter_mut().enumerate().filter(|t| by.skirt.is_none_or(|s| s == t.0)).for_each(|t| *t.1 = (*t.1).max(0));
+        }
+        "raft" => {
+            for (n, least) in [(by.raft_base, -raft), (by.raft_middle, 1 - raft), (by.raft_top, -1)] {
+                tops[n] = tops[n].max(least);
+            }
+        }
+        _ => {}
+    }
+    let mut sorted = tops.clone();
+    sorted.sort_unstable();
+    let second = if sorted.len() > 1 { sorted[sorted.len() - 2] } else { -(raft + 1) };
+
+    let used = adhesion::used(&cs, &[]);
+    let mut tower = tower::Tower::new(&cs, &used, second, raft);
+    if let Some(t) = &tower {
+        t.clear(&mut support);
+    }
+    support::base(&mut support, &all, &cs, tower.as_ref(), &used);
+    let around = if belt.is_none() {
+        let print = adhesion::Print { cs: &cs, layers: &layers, all: &all, tower: tower.as_ref() };
+        adhesion::generate(print, &mut support, second)
+    } else {
+        Default::default()
+    };
+    let mut r = rand::Rand::new(1);
+    for (l, c) in layers.iter_mut().zip(&cs.models) {
+        areas::infills(l, c);
+        if c.magic_fuzzy_skin_enabled && !c.interlocking_enable {
+            areas::fuzz(l, c, &mut r);
+        }
+    }
+    support::finish(&mut support, &cs);
     lap(&mut timer, "support");
     if !progress(0.65, "Paths") {
         return stop();
     }
 
-    let whole = centers.iter().fold(Box2::default(), |mut b, m| {
+    let whole = places.iter().fold(Box2::default(), |mut b, m| {
         b.join(&m.1);
         b
     });
-    let middles: Vec<Pt> = centers.iter().map(|m| m.0).collect();
+    let middles: Vec<Pt> = places.iter().map(|m| m.0).collect();
+    let tools = writer::Tools::new(&cs, &layers, &support, &around, tower.as_mut(), n);
     let mut scene = writer::Scene {
-        c: &c,
+        cs: &cs,
         layers: &layers,
         outlines: &all,
         support: &support,
+        support_top,
         around: &around,
+        tower: tower.as_ref(),
+        tools: &tools,
         heights,
         belt,
         middles: &middles,
         middle: whole.middle(),
-        made: writer::Made::new(&c, &layers, &support, &centers),
+        made: writer::Made::new(&cs, &layers, &support, &places, &wrong_places, &tools),
     };
     scene.prepare();
     lap(&mut timer, "bridges");
-    let raft = scene.raft();
+    let below = scene.raft();
     let count = scene.layer_count() as C;
     // Between a raft and the model there is only support.
-    let fillers = writer::Raft::of(&c).filter(|_| support.iter().any(|s| !s.is_empty())).map_or(0, |r| r.filler);
+    let fillers = writer::Raft::of(&cs).filter(|_| !support[0].is_empty()).map_or(0, |r| r.filler);
     done.store(0, std::sync::atomic::Ordering::Relaxed);
-    let mut plans: Vec<layer_plan::LayerPlan> = raft;
+    let mut plans: Vec<layer_plan::LayerPlan> = below;
     plans.par_extend((-fillers..count).into_par_iter().map(|i| {
         let l = scene.layer(i);
         step(0.65, 0.95, "Paths", n);
@@ -324,29 +414,22 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
         plans.into_par_iter().zip(&ends[..ends.len() - 1]).map(|(p, &from)| gcode::Planned::new(p, from)).collect();
     let starts: Vec<gcode::Next> = plans.iter().skip(1).map(|p| p.begins()).collect();
     plans.par_iter_mut().zip(&starts).for_each(|(p, next)| p.join(next));
-    gcode::heat(&c, &mut plans);
+    let heat = heat::heat(&mut plans);
     lap(&mut timer, "paths");
     if !progress(0.95, "G-code") {
         return stop();
     }
-    let mut w = Writer::new(&c, belt);
-    w.names = models.iter().map(|m| m.name.clone()).collect();
-    let fill = |s: &str| gcode::template(s, settings);
-    let codes = gcode::Codes {
-        start: fill(&c.machine_start_gcode),
-        end: fill(&c.machine_end_gcode),
-        extruder_prestart: fill(&c.machine_extruder_prestart_code),
-        extruder_start: fill(&c.machine_extruder_start_code),
-        extruder_end: fill(&c.machine_extruder_end_code),
-    };
-    w.begin(&codes, count as usize);
-    if let Some(p) = plans.first() {
-        w.first_heat(p);
+    let mut w = Writer::new(&cs, settings, belt, tools.first);
+    w.names = names;
+    w.tops = tops;
+    w.begin(&tools.used, count as usize);
+    if let Some(h) = heat {
+        w.first_heat(&h);
     }
     for p in &mut plans {
         w.layer(p);
     }
-    let mut out = w.finish(&codes, &c.machine_name);
+    let mut out = w.finish();
     out.warnings = warnings;
     lap(&mut timer, "gcode");
     progress(1.0, "Done");
@@ -354,15 +437,19 @@ pub fn slice(models: &[Placed], settings: &Map<String, Json>, progress: Progress
 }
 
 /// Puts right what this engine or a belt cannot do, and says so.
-fn tidy(c: &mut Cfg, warnings: &mut Vec<String>) {
-    if c.support_enable && c.support_structure == "tree" && c.belt.is_some() {
+fn tidy(cs: &mut Cfgs, warnings: &mut Vec<String>) {
+    if cs.all.belt.is_none() {
+        return;
+    }
+    if cs.models.iter().any(|c| c.support_enable && c.support_structure == "tree") {
         warnings.push("Tree support does not know belts yet. Normal support is used instead.".into());
     }
-    if c.belt.is_some() {
-        if c.magic_spiralize {
-            warnings.push("A vase cannot be printed in one spiral on a belt.".into());
-            c.magic_spiralize = false;
-        }
+    if cs.all.magic_spiralize {
+        warnings.push("A vase cannot be printed in one spiral on a belt.".into());
+    }
+    let Cfgs { all, nozzles, models, .. } = cs;
+    for c in std::iter::once(all).chain(nozzles).chain(models) {
+        c.magic_spiralize = false;
         // Lifting the nozzle off a tilted layer would move the belt back and forth.
         c.retraction_hop_enabled = false;
         if matches!(c.adhesion_type.as_str(), "raft" | "skirt") {
