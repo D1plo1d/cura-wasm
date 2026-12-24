@@ -92,6 +92,7 @@ version = "0.1.0"
 dependencies = [
  "cura-engine",
  "cura-settings",
+ "gcode-pack",
  "miniz_oxide",
  "rayon",
  "roxmltree",
@@ -104,6 +105,7 @@ version = "0.1.0"
 dependencies = [
  "boostvoronoi",
  "cura-settings",
+ "gcode-pack",
  "miniz_oxide",
  "rayon",
  "roxmltree",
@@ -171,6 +173,13 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gcode-pack"
+version = "0.1.0"
+dependencies = [
+ "libm",
 ]
 
 [[package]]

@@ -195,6 +195,27 @@ fn place<'a>(
 
 /// Slices the models of the first file for the printers of all of them, first together and then each alone, and says
 /// whether that made a difference.
+/// How small the files get in one, and whether they come out of it as they were
+fn pack_sizes(made: &[cura_engine::gcode::Output]) {
+    let file = |o: &'_ cura_engine::gcode::Output| gcode_pack::File { name: "", about: "", gcode: unsafe { &*(&o.gcode[..] as *const [u8]) }, flow: unsafe { &*(&o.flow[..] as *const [(usize, f64)]) }, areas: unsafe { &*(&o.areas[..] as *const [f64]) } };
+    for n in [1, made.len()] {
+        let files: Vec<_> = made[..n].iter().map(file).collect();
+        let t = std::time::Instant::now();
+        let p = gcode_pack::pack(&files);
+        let packed = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        let read = gcode_pack::Pack::new(&p).unwrap();
+        let mut good = 0;
+        for (k, o) in made[..n].iter().enumerate() {
+            let g = read.unpack(&p, k);
+            if g.as_ref() == Some(&o.gcode) { good += 1 } else { fs::write(format!("/tmp/pack.{k}"), g.unwrap_or_default()).unwrap() }
+        }
+        let raw: usize = made[..n].iter().map(|o| o.gcode.len()).sum();
+        let all: usize = read.parts.iter().map(|p| p.all.len()).sum();
+        println!("{n}: {} kB to {} kB ({} for all) in {packed:.0} ms, back in {:.0} ms, {good} right", raw / 1000, p.len() / 1000, all / 1000, t.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 fn many(files: &[&str], alike: bool, check: bool) {
     let first = Path::new(files[0]);
     let (models, found, settings, paints) = read_run(first);
@@ -211,7 +232,14 @@ fn many(files: &[&str], alike: bool, check: bool) {
     let together = t.elapsed().as_secs_f64();
     let (mut each, mut bad) = (vec![], 0);
     if !check {
-        return println!("{} printers, {together:.2} s together", files.len());
+        // Kept for a look at them
+        for (k, made) in made.iter().enumerate() {
+            let made = made.as_ref().unwrap_or_else(|e| panic!("{e}"));
+            fs::write(format!("/tmp/many.{k}.together"), &made.gcode).unwrap();
+        }
+        println!("{} printers, {together:.2} s together", files.len());
+        let made: Vec<_> = made.into_iter().map(Result::unwrap).collect();
+        return pack_sizes(&made);
     }
     for (k, (s, made)) in all.iter().zip(made).enumerate() {
         let made = made.unwrap_or_else(|e| panic!("{e}"));
@@ -326,6 +354,18 @@ fn main() {
         }
         // What `CuraEngine slice -r` reads: the settings of the printer, its extruders and each model
         (Some("run"), [file, out]) => run(Path::new(file), out),
+        (Some("repack"), [file]) => {
+            let g = fs::read(file).unwrap();
+            let p = gcode_pack::pack(&[gcode_pack::File { name: "a", about: "", gcode: &g, flow: &[], areas: &[2.405] }]);
+            let read = gcode_pack::Pack::new(&p).unwrap();
+            let mut out = vec![];
+            for part in &read.parts {
+                let mut u = gcode_pack::Unpacker::new(&p[part.all.clone()], &p[part.own[0].0.clone()], &read.files[0]);
+                while u.next(&mut out) {}
+            }
+            println!("{} to {}, {}, {:?}", g.len(), p.len(), out == g, read.files);
+            fs::write("/tmp/pack.0", out).unwrap();
+        }
         (Some("many"), files) if !files.is_empty() => {
             let has = |k: &str| changes.iter().any(|c| c.0 == k);
             many(files, has("alike"), !has("unchecked"))
