@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::f64::consts::PI;
 
 /// What the app shows and tells about a finished slice.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Output {
     pub gcode: Vec<u8>,
     /// In seconds

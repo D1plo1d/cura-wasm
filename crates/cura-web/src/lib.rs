@@ -401,6 +401,7 @@ impl Slicer {
         let clear = clear || middle;
         let count = groups.len() as f32;
         let (mut files, mut made) = (vec![], vec![]);
+        let mut raw: Vec<Vec<Result<Output, String>>> = vec![];
         self.names = groups
             .iter()
             .map(|g| g.iter().find(|&&k| objects[k].role.is_none()).map_or(String::new(), |&k| objects[k].name.clone()))
@@ -424,16 +425,23 @@ impl Slicer {
                 .iter()
                 .map(|s| Settings { objects: group.iter().map(|&k| s.objects[k].clone()).collect(), ..s.clone() })
                 .collect();
+            // Copies in the middle of the bed are the same file.
+            let what = |g: &[usize]| -> Vec<_> {
+                let all = g.iter().map(|&k| &objects[k]);
+                all.map(|o| (o.thing, o.place, &o.name, o.nozzle, &o.own, o.role)).collect()
+            };
+            let before = (0..n).find(|&k| middle && what(&groups[order[k]]) == what(group));
             let outs = match &some[..] {
+                _ if before.is_some() => raw[before.unwrap()].clone(),
                 [one] => vec![cura_engine::slice(&placed, one, &on)],
                 all => cura_engine::slice_for_all(&placed, all, &on),
             };
+            raw.push(if middle { outs.clone() } else { vec![] });
             for (k, out) in outs.into_iter().enumerate() {
                 let s = &self.setups[k];
                 let j = &s.printer.json;
                 let mut file = json!({ "printer": k, "printer_id": j["id"], "printer_name": j["name"], "group": n,
-                    "title": self.names[order[n]],
- "objects": group.iter().map(|&k| objects[k].index).collect::<Vec<_>>() });
+                    "title": self.names[order[n]], "objects": group.iter().map(|&k| objects[k].index).collect::<Vec<_>>() });
                 let models = group.iter().map(|&k| &objects[k]).filter(|o| o.role.is_none());
                 let out = out.and_then(|o| fits(models, o.moved, &settings[k].global).map(|_| o));
                 match out {
@@ -464,19 +472,33 @@ impl Slicer {
         let grams: Vec<f64> = grams.collect();
         let mut warnings = out.warnings.clone();
         warnings.extend(self.idle(s, objects, &settings.global));
+        let size = ["machine_width", "machine_depth", "machine_height"].map(|k| number(&settings.global, k));
         let more = json!({
             "time": out.time, "layers": out.layers, "filament": out.filament, "times": out.time_by_feature,
             "filaments": out.filaments, "grams": grams.iter().sum::<f64>(), "grams_each": grams,
             "bytes": out.gcode.len(), "warnings": warnings, "moved": out.moved,
+            "layer_height": number(&settings.global, "layer_height"),
+            "bed": {
+                "size": size,
+                "belt": belt(&settings.global).then(|| number(&settings.global, "machine_belt_angle")),
+                "round": settings.global.get("machine_shape").is_some_and(|s| s == "elliptic"),
+            },
         });
         to.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
     }
 }
 
+fn number(s: &Map<String, Json>, k: &str) -> f64 {
+    s.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(0.0)
+}
+fn belt(s: &Map<String, Json>) -> bool {
+    s.get("machine_belt").is_some_and(|b| *b == true || *b == "True")
+}
+
 /// Whether models that were moved like this are on the bed. Belts have room for all.
 fn fits<'a>(models: impl Iterator<Item = &'a Object>, by: [f64; 2], s: &Map<String, Json>) -> Result<(), String> {
-    let v = |k: &str| s.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(0.0);
-    if s.get("machine_belt").is_some_and(|b| *b == true || *b == "True") {
+    let v = |k: &str| number(s, k);
+    if belt(s) {
         return Ok(());
     }
     let most = [v("machine_width") / 2.0, v("machine_depth") / 2.0];
@@ -588,6 +610,11 @@ impl Slicer {
     /// Makes another model like this one that can be painted.
     pub fn paintable(&mut self, id: u32) -> Result<u32, JsError> {
         let t = self.things.get(&id).ok_or_else(|| wrong("There is no such model."))?;
+        if let Some(p) = &t.paint {
+            let paint = Painted { at: p.at.clone(), data: p.data.clone(), ..*p };
+            let (model, name) = (t.model.clone(), t.name.clone());
+            return Ok(self.put(Thing { model, name, paint: Some(paint) }));
+        }
         let corners = paint::split(&t.model.corners);
         let p = paint::unwrap(&corners).ok_or_else(|| wrong("This model has too many triangles to paint it."))?;
         let data = vec![0; p.width * p.height];

@@ -588,18 +588,9 @@ pub fn border(cs: &Cfgs, only: Option<usize>, used: &[bool]) -> Shape {
             None => s,
         });
     }
-    let whole = bed(cfg);
-    let mut reach = whole.clone();
-    if cfg.nozzle_offsetting_for_disallowed_areas {
-        for c in &nozzles {
-            for o in cs.nozzles.iter().filter(|o| o.by.own != c.by.own) {
-                let mut s = whole.clone();
-                s.translate(V { x: offset(c).x - offset(o).x, y: offset(c).y - offset(o).y });
-                reach = reach.intersection(&s);
-            }
-        }
-    }
-    reach.difference(&all.unwrap_or_default().process_fill(Fill::NonZero))
+    // The original means to leave out where only some nozzles get to, as `nozzle_offsetting_for_disallowed_areas` asks
+    // for, but looks for that setting where it never is.
+    bed(cfg).difference(&all.unwrap_or_default().process_fill(Fill::NonZero))
 }
 
 /// `makeDisc`

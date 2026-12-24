@@ -8,7 +8,7 @@ type Box2 = [f64; 4];
 /// The order, and whether the bed has to be cleared after each. Boxes stand for the models, so it is sooner said that
 /// it has to than in the original (`OneAtATimeIterator`).
 pub fn order(objects: &[Object], groups: &[Vec<usize>], s: &Map<String, Json>) -> (Vec<usize>, bool) {
-    let v = |k: &str| s.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(0.0);
+    let v = |k: &str| crate::number(s, k);
     let on = |k: &str| s.get(k).is_some_and(|b| *b == true || *b == "True");
     let models = |g: &[usize]| -> Vec<usize> { g.iter().copied().filter(|&k| objects[k].role.is_none()).collect() };
     let all: Vec<(Box2, f64)> = groups

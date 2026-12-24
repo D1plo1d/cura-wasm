@@ -392,6 +392,16 @@ impl Mesh {
         }
         best.1
     }
+    /// `expandXY` for the box around it
+    pub fn grow(&mut self, by: i32) {
+        let (a, b) = (&mut self.min, &mut self.max);
+        (a.x, a.y, b.x, b.y) = (a.x - by, a.y - by, b.x + by, b.y + by);
+        if a.x > b.x || a.y > b.y {
+            // Nothing is left of it.
+            (a.x, a.y, a.z) = (i32::MAX, i32::MAX, i32::MAX);
+            (b.x, b.y, b.z) = (i32::MIN, i32::MIN, i32::MIN);
+        }
+    }
 
     pub fn shift(&mut self, x: C, y: C, z: C) {
         let go = |p: &mut Point3| {

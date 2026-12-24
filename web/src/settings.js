@@ -6,9 +6,13 @@ const HIDDEN = new Set(["polygon", "polygons", "extruder", "optional_extruder"])
 
 export class Settings {
     #rows = new Map(); #about; #shape = "";
-    /** `change(key, value)`: a new value, or undefined for the profile's own */
-    constructor(change) {
+    /** Whose settings are shown: nobody's in particular, `{ nozzle }`, or `{ object }` */
+    who = {};
+    /** `change(key, value)`: a new value, or undefined for the profile's own. `look(who)`, if it can show those of a
+     *  nozzle or a model too: has to end in `show` with them */
+    constructor(change, look) {
         this.change = change;
+        this.look = look;
         $("find-setting").oninput = () => this.#build();
         $("reset-all").onclick = () => change(null);
     }
@@ -20,18 +24,34 @@ export class Settings {
         $("changed").textContent = count ? `${count} changed` : "";
         $("reset-all").hidden = !count;
         if (!$("settings").open) return;
-        const shape = about.printer.id;
+        this.#tabs();
+        const shape = this.#kind();
         if (shape !== this.#shape) return this.#build();
         for (const s of this.all) this.#rows.get(s.key)?.update(s);
+    }
+    #kind() { return `${this.#about.printer.id} ${this.who.nozzle ?? ""} ${this.who.object?.id ?? ""}`; }
+    /** All nozzles, or one of them */
+    #tabs() {
+        const box = $("setting-tabs"), { object, nozzle } = this.who, n = this.#about.nozzles?.length || 1;
+        if (!box) return;
+        $("settings").querySelector("h2").textContent = object ? object.name : "All settings";
+        $("settings").querySelector("header p").hidden = !object;
+        box.hidden = n < 2 || !!object;
+        box.replaceChildren(...["All extruders", ...Array.from({ length: n }, (_, i) => String(i + 1))].map((name, i) => {
+            const b = el("button", { role: "radio", onclick: () => this.look(i ? { nozzle: i - 1 } : {}) }, name);
+            b.setAttribute("aria-checked", (nozzle ?? -1) === i - 1);
+            return b;
+        }));
     }
     open() {
         $("find-setting").value = "";
         $("settings").showModal();
+        this.#tabs();
         this.#build();
     }
 
     #build() {
-        this.#shape = this.#about.printer.id;
+        this.#shape = this.#kind();
         this.#rows.clear();
         const list = $("setting-list"), words = $("find-setting").value.toLowerCase().split(/\s+/).filter(Boolean);
         if (words.length) {

@@ -451,10 +451,12 @@ fn ground(
         }
     }
     outlines::mold(&mut outlines, &mut open, &cs);
-    for (m, c) in meshes.iter_mut().zip(&cs.models).filter(|m| m.1.mold_enabled) {
+    for (m, c) in meshes.iter_mut().zip(&cs.models) {
         // The box around a model grows with it, but only here.
-        let w = c.mold_width as i32;
-        (m.min.x, m.min.y, m.max.x, m.max.y) = (m.min.x - w, m.min.y - w, m.max.x + w, m.max.y + w);
+        m.grow(c.xy_offset as i32);
+        if c.mold_enabled {
+            m.grow(c.mold_width as i32);
+        }
     }
     let cone = |c: &Cfg| c.conical_overhang_enabled && !c.anti_overhang_mesh && !c.force_support_overhang_mesh;
     outlines.par_iter_mut().zip(&cs.models).filter(|m| cone(m.1)).for_each(|(o, c)| outlines::conical(o, c));

@@ -323,7 +323,7 @@ forget! {
     cool_fan_speed_max support_supported_skin_fan_speed speed_equalize_flow_width_factor build_volume_fan_nr
     build_fan_full_layer machine_extruder_cooling_fan_number wipe_repeat_count speed_slowdown_layers
     retraction_count_max cool_fan_full_layer retraction_hop_after_extruder_switch machine_extruder_start_pos_abs
-    machine_extruder_end_pos_abs machine_always_write_active_tool nozzle_offsetting_for_disallowed_areas
+    machine_extruder_end_pos_abs machine_always_write_active_tool
     clean_between_layers wipe_retraction_enable wipe_hop_enable ppr_enable prime_blob_enable extruder_prime_pos_abs
     machine_extruders_share_nozzle coasting_enable gradual_flow_enabled
     machine_use_extruder_offset_to_offset_coords machine_heated_build_volume infill_enable_travel_optimization
@@ -604,7 +604,7 @@ settings! {
         cutting_mesh anti_overhang_mesh force_support_overhang_mesh support_mesh support_mesh_drop_down infill_mesh
         prime_tower_enable prime_tower_brim_enable prime_tower_wipe_enabled ooze_shield_enabled
         retraction_hop_after_extruder_switch machine_extruder_start_pos_abs machine_extruder_end_pos_abs interlocking_enable
-        machine_always_write_active_tool nozzle_offsetting_for_disallowed_areas
+        machine_always_write_active_tool
         clean_between_layers wipe_retraction_enable wipe_hop_enable ppr_enable
         prime_blob_enable extruder_prime_pos_abs machine_extruders_share_nozzle
         coasting_enable gradual_flow_enabled machine_use_extruder_offset_to_offset_coords

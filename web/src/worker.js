@@ -27,23 +27,42 @@ const calls = {
     threads(n) { wasm.start_threads(n); },
     open({ base, materials }) { slicer = new wasm.Slicer(base, materials); },
     printer(json) { slicer.set_printer(json); },
-    choose({ variant = "", material = "", quality = "" }) { slicer.choose(variant, material, quality); },
+    /** How many nozzles of the printer are in use */
+    nozzles(n) { slicer.set_nozzles(n); },
+    choose({ nozzle = 0, variant = "", material = "", quality = "" }) { slicer.choose(nozzle, variant, material, quality); },
     changes(changes) { slicer.set_changes(JSON.stringify(changes)); },
+    nozzleChanges({ nozzle, changes }) { slicer.set_nozzle_changes(nozzle, JSON.stringify(changes)); },
+    /** More printers that get files: `[{ printer, quality, nozzles: [{ variant, material }], changes, own }]`.
+     *  `alike`: with the layers, walls and infill of the one that is shown, where the nozzles are as wide */
+    others({ list, alike }) { slicer.set_others(JSON.stringify(list), alike); },
     /** Adds comments with the nozzle and the material, for a print queue. Cura's G-code has none. */
     note(on) { slicer.note_material(!!on); },
-    describe() { return JSON.parse(slicer.describe()); },
+    /** `about`: nothing for the whole printer, `{ nozzle }`, or `{ object: { nozzle, own } }` for a model */
+    describe(about) { return JSON.parse(slicer.describe(JSON.stringify(about || {}))); },
     add({ name, data }) {
         const id = slicer.add_model(name, new Uint8Array(data));
         return { id, triangles: slicer.triangles(id) };
     },
     remove(id) { slicer.remove_model(id); },
-    slice(placed) {
-        const start = performance.now();
-        const summary = JSON.parse(slicer.slice(JSON.stringify(placed)));
-        summary.took = performance.now() - start;
-        return { ...summary, path: slicer.path(), pathLayers: slicer.path_layers() };
+    /** Makes another model that can be painted. `places`: where each corner is on its picture, from 0 to 1 */
+    paintable(from) {
+        const id = slicer.paintable(from), [width, height] = slicer.picture_size(id);
+        return { id, triangles: slicer.triangles(id), width, height, places: slicer.picture_places(id) };
     },
-    gcode() { return slicer.gcode(); },
+    /** What is painted: see `Painted` in crates/cura-web */
+    picture({ id, data }) { slicer.set_picture(id, data); },
+    /** With a list as `scene.placed()` gives it there is one file with all models, and this returns what is known of it.
+     *  With `{ objects, each }` there can be several, for more printers or for each model: `{ files, clear }`. Then
+     *  `path`, `gcode` and `bundle` give the rest. `clear`: whether the bed has to be cleared between them */
+    slice(job) {
+        const start = performance.now(), made = JSON.parse(slicer.slice(JSON.stringify(job)));
+        const took = performance.now() - start;
+        return Array.isArray(job) ? { ...made.files[0], took, ...calls.path(0) } : { ...made, took };
+    },
+    path(file) { return { path: slicer.path(file), pathLayers: slicer.path_layers(file) }; },
+    gcode(file = 0) { return slicer.gcode(file); },
+    /** A print's G-code for all printers in one small file */
+    bundle(group) { return slicer.bundle(group); },
 };
 
 const buffers = (v) => {

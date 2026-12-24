@@ -26,31 +26,38 @@ export const turnTo = (a, b) => {
 };
 
 const MODEL_VS = `#version 300 es
-layout(location=0) in vec3 p;
+layout(location=0) in vec3 p; layout(location=1) in vec2 place;
 uniform mat4 view; uniform mat3 turn; uniform vec3 move;
-out vec3 at;
-void main() { at = turn * p + move; gl_Position = view * vec4(at, 1.); }`;
+out vec3 at; out vec2 on;
+void main() { at = turn * p + move; on = place; gl_Position = view * vec4(at, 1.); }`;
 const MODEL_FS = `#version 300 es
-precision highp float;
-in vec3 at; out vec4 o;
-uniform vec3 color, eye, up; uniform float steep, picked, outside; uniform vec3 lo, hi;
+precision highp float; precision highp int; precision highp usampler2D;
+in vec3 at; in vec2 on; out vec4 o;
+uniform vec3 color, eye, up; uniform float steep, picked, alpha; uniform vec3 lo, hi;
+uniform usampler2D picture; uniform int show; uniform vec3 colors[16], marks[5];
 void main() {
+  vec3 base = color;
+  uint dot_ = show > 0 ? texelFetch(picture, ivec2(on * vec2(textureSize(picture, 0))), 0).r : 0u;
+  if (dot_ >> 4 > 0u) base = colors[int(dot_ >> 4) - 1];
   vec3 n = normalize(cross(dFdx(at), dFdy(at)));
   vec3 e = normalize(eye - at);
   if (dot(n, e) < 0.) n = -n;
   float l = .50 + .38 * max(dot(n, normalize(vec3(-.35, -.5, .9))), 0.) + .16 * max(dot(n, e), 0.);
-  vec3 c = color * l + .05 * pow(max(dot(reflect(-e, n), normalize(vec3(-.35, -.5, .9))), 0.), 24.);
+  vec3 c = base * l + .05 * pow(max(dot(reflect(-e, n), normalize(vec3(-.35, -.5, .9))), 0.), 24.);
   // Stripes where it would hang in the air
   if (dot(n, up) < -steep && at.z > .15) {
     float s = step(.5, fract((at.x + at.y + at.z) / 2.2));
     c = mix(c, vec3(.93, .33, .16) * (.65 + .35 * l), .35 + .45 * s);
   }
+  int seam = int(dot_ & 3u), held = int(dot_ >> 2 & 3u);
+  if (held > 0 && (show & 2) > 0) c = mix(c, marks[2 + held] * l, .8);
+  if (seam > 0 && (show & 1) > 0) c = mix(c, marks[seam] * l, .85);
   if (any(lessThan(at, lo)) || any(greaterThan(at, hi))) {
     float s = step(.5, fract((gl_FragCoord.x + gl_FragCoord.y) / 14.));
     c = mix(c, vec3(.45, .47, .5), .55 + .3 * s);
   }
   c += picked * (.10 + .22 * pow(1. - max(dot(n, e), 0.), 2.));
-  o = vec4(c, 1.);
+  o = vec4(c * alpha, alpha);
 }`;
 const FLAT_VS = `#version 300 es
 layout(location=0) in vec3 p; uniform mat4 view; out vec2 at;
@@ -105,6 +112,10 @@ void main() {
   o = vec4(color * l, 1.);
 }`;
 
+/** What is painted: 1 and 2 for the seam, and 3 and 4 for supports, each wanted and unwanted */
+export const MARKS = [null, "#1f9d57", "#c8322b", "#1d8fa6", "#a03a9c"];
+/** What is no model, by its role */
+const ROLES = { change: "#3f6fe0", fill: "#ee8a2f", support: "#38a7b8", block: "#d0402b" };
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 /** By the engine's number for each kind of line */
 export const LINES = {
@@ -115,9 +126,15 @@ export const LINES = {
 
 export class View {
     objects = [];        // { id, model, turn, at: [x, y, z], low, high }
-    models = new Map();  // id -> { triangles, vao, count }
+    models = new Map();  // id -> { triangles, vao, count, picture: { width, height, data, texture } }
     bed = { x: [-100, 100], y: [-100, 100], z: 200, belt: 0, round: false };
     color = "#ffc924";
+    /** Of the filament in each nozzle, if there are several */
+    colors = [];
+    /** Which marks of the paint can be seen: 1 for the seam, 2 for supports */
+    marks = 3;
+    /** While painting: the one that is painted, and what to do with each spot of it that is touched */
+    brush = null;
     steep = Math.SQRT1_2;
     selected = null;
     showTravel = false;
@@ -167,21 +184,59 @@ export class View {
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
         this.pathVao = gl.createVertexArray();
+        // For models without paint
+        this.blank = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this.blank);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array(4));
     }
 
-    addModel(id, triangles) {
+    /** `picture`: `{ width, height, places, data }` of a model that can be painted */
+    addModel(id, triangles, picture) {
         const gl = this.gl, vao = gl.createVertexArray(), buffer = gl.createBuffer();
         gl.bindVertexArray(vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
         gl.bufferData(gl.ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-        this.models.set(id, { triangles, vao, buffer, count: triangles.length / 3 });
+        const m = { triangles, vao, buffer, count: triangles.length / 3 };
+        if (picture) {
+            m.places = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, m.places);
+            gl.bufferData(gl.ARRAY_BUFFER, picture.places, gl.STATIC_DRAW);
+            gl.enableVertexAttribArray(1);
+            gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+            const texture = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
+            for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+            m.picture = { ...picture, texture };
+            this.models.set(id, m);
+            return this.showPicture(id);
+        }
+        this.models.set(id, m);
+    }
+    /** Brings what was painted to the screen. `boxes`: only those parts, `[x, y, width, height]` each */
+    showPicture(id, boxes) {
+        const gl = this.gl, { width, height, data, texture } = this.models.get(id).picture;
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        if (!boxes) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, width, height, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, data);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, width);
+        for (const [x, y, w, h] of boxes || []) {
+            gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x);
+            gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED_INTEGER, gl.UNSIGNED_BYTE, data);
+        }
+        for (const k of [gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS, gl.UNPACK_ROW_LENGTH]) gl.pixelStorei(k, 0);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+        this.draw();
     }
     removeModel(id) {
         const m = this.models.get(id);
         if (!m) return;
         this.gl.deleteBuffer(m.buffer);
+        if (m.picture) { this.gl.deleteBuffer(m.places); this.gl.deleteTexture(m.picture.texture); }
         this.gl.deleteVertexArray(m.vao);
         this.models.delete(id);
     }
@@ -282,10 +337,16 @@ export class View {
         const nx = ((x - c.left) / c.width * 2 - 1 - v.ox) / v.sx, ny = (1 - (y - c.top) / c.height * 2 - v.oy) / v.sy;
         return { from: v.eye, to: norm([0, 1, 2].map((i) => v.right[i] * nx + v.up[i] * ny - v.back[i])) };
     }
-    hit(x, y) {
+    /** What is at a spot on the canvas. What changes a model comes before that, as it is seen through it. `only`: one object */
+    hit(x, y, only) {
+        if (only) return this.#hit(x, y, [only]);
+        const some = (roles) => this.objects.filter((o) => !o.role !== roles);
+        return this.#hit(x, y, some(true)) || this.#hit(x, y, some(false));
+    }
+    #hit(x, y, objects) {
         const { from, to } = this.#ray(x, y);
         let best = null;
-        for (const o of this.objects) {
+        for (const o of objects) {
             // First the box, then every triangle
             let t0 = 0, t1 = 1e9;
             for (let i = 0; i < 3; i++) {
@@ -313,7 +374,7 @@ export class View {
                 if (v < 0 || u + v > 1) continue;
                 const s = (e2x * qx + e2y * qy + e2z * qz) / d;
                 if (s > 0 && (!best || s < best.t)) {
-                    best = { t: s, object: o, normal: norm(cross([e1x, e1y, e1z], [e2x, e2y, e2z])), at: from.map((f, i) => f + to[i] * s) };
+                    best = { t: s, object: o, normal: norm(cross([e1x, e1y, e1z], [e2x, e2y, e2z])), at: from.map((f, i) => f + to[i] * s), to };
                 }
             }
         }
@@ -338,7 +399,12 @@ export class View {
             if (on.size === 1) {
                 const hit = this.path ? null : this.hit(e.clientX, e.clientY);
                 drag = { hit, pan: e.button === 2 || e.button === 1 || e.shiftKey };
-                if (hit && !drag.pan) drag.start = plane(e.clientX, e.clientY, hit.at[2]), drag.was = [...hit.object.at];
+                if (this.brush) {
+                    const at = drag.pan ? null : this.hit(e.clientX, e.clientY, this.brush.object);
+                    drag.paints = !!at;
+                    // Beside the model a finger turns the view as ever.
+                    if (at) this.brush.touch(at);
+                } else if (hit && !drag.pan) drag.start = plane(e.clientX, e.clientY, hit.at[2]), drag.was = [...hit.object.at];
             } else drag = null;
         });
         c.addEventListener("pointermove", (e) => {
@@ -354,6 +420,15 @@ export class View {
                     this.#pan(now.x - pinch.x, now.y - pinch.y);
                 }
                 pinch = now;
+            } else if (drag?.paints) {
+                // Between two events a finger gets far.
+                const wide = (this.brush?.size || 1) / (this.#cam.dist * 0.73) * (c.clientHeight - this.inset.bottom);
+                const steps = min(Math.ceil(hypot(dx, dy) / max(wide / 4, 2)), 8);
+                for (let k = 1; k <= steps; k++) {
+                    const at = this.hit(x + dx * k / steps, y + dy * k / steps, this.brush?.object);
+                    if (at && this.brush) this.brush.touch(at);
+                }
+                return;
             } else if (drag && moved > (e.pointerType === "mouse" ? 3 : 8)) {
                 if (drag.start) {
                     const p = plane(e.clientX, e.clientY, drag.hit.at[2]);
@@ -368,7 +443,7 @@ export class View {
         });
         const up = (e) => {
             if (!on.delete(e.pointerId)) return;
-            if (e.type === "pointerup" && drag && moved <= (e.pointerType === "mouse" ? 3 : 8)) this.onPick(drag.hit);
+            if (this.brush) { /* Nothing is picked. */ } else if (e.type === "pointerup" && drag && moved <= (e.pointerType === "mouse" ? 3 : 8)) this.onPick(drag.hit);
             else if (drag?.start && moved > 8) this.onMoved(drag.hit.object);
             drag = null;
             pinch = null;
@@ -450,17 +525,44 @@ export class View {
             gl.uniform3fv(p.u.eye, eye);
             gl.uniform3fv(p.u.up, up);
             gl.uniform1f(p.u.steep, this.steep);
-            gl.uniform3fv(p.u.color, hex(this.color));
             const top = b.belt ? b.z * sin(b.belt) : b.z;
             gl.uniform3f(p.u.lo, x0 - 0.01, y0 - 0.01, -0.5);
             gl.uniform3f(p.u.hi, x1 + 0.01, b.belt ? 1e6 : y1 + 0.01, top + 0.01);
-            for (const o of this.objects) {
+            const colors = new Float32Array(48);
+            for (let i = 0; i < 16; i++) colors.set(hex(this.colors[i] || this.color), i * 3);
+            gl.uniform3fv(p.u.colors, colors);
+            gl.uniform3fv(p.u.marks, new Float32Array(MARKS.flatMap((c) => (c ? hex(c) : [0, 0, 0]))));
+            gl.uniform1i(p.u.picture, 0);
+            gl.uniform1f(p.u.alpha, 1);
+            const one = (o) => {
                 const g = this.models.get(o.model), t = o.turn;
+                gl.uniform3fv(p.u.color, hex(ROLES[o.role] || this.colors[o.nozzle] || this.color));
+                gl.uniform1i(p.u.show, g.picture && !o.role ? 4 | this.marks : 0);
+                gl.bindTexture(gl.TEXTURE_2D, g.picture?.texture || this.blank);
                 gl.uniformMatrix3fv(p.u.turn, false, [t[0], t[3], t[6], t[1], t[4], t[7], t[2], t[5], t[8]]);
                 gl.uniform3fv(p.u.move, o.at);
                 gl.uniform1f(p.u.picked, o === this.selected ? 1 : 0);
                 gl.bindVertexArray(g.vao);
                 gl.drawArrays(gl.TRIANGLES, 0, g.count);
+            };
+            const others = this.objects.filter((o) => o.role);
+            this.objects.filter((o) => !o.role).forEach(one);
+            if (others.length) {
+                // They are seen through the model they are in, and it through them.
+                gl.uniform1f(p.u.steep, 2);
+                gl.enable(gl.BLEND);
+                gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                gl.enable(gl.CULL_FACE);
+                gl.depthMask(false);
+                for (const [test, alpha] of [[gl.ALWAYS, 0.28], [gl.LEQUAL, 0.35]]) {
+                    gl.depthFunc(test);
+                    gl.uniform1f(p.u.alpha, alpha);
+                    others.forEach(one);
+                }
+                gl.depthFunc(gl.LESS);
+                gl.depthMask(true);
+                gl.disable(gl.CULL_FACE);
+                gl.disable(gl.BLEND);
             }
         }
         gl.bindVertexArray(null);
