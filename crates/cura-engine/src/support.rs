@@ -506,12 +506,12 @@ impl Job<'_> {
             .into_par_iter()
             .map(|i| {
                 let mut here = over.get(i + gap).map(|o| o.1.clone()).unwrap_or_default();
-                if c.support_offset != 0 && !made {
+                if c.support_offset != 0 && !made && !here.is_empty() {
                     // The original takes one step more than the setting says.
                     let step = line_width / 2;
                     let (mut model, mut grown) = (all[i].clone(), here.clone());
                     let mut d = 0;
-                    while d <= c.support_offset {
+                    while d <= c.support_offset && !grown.is_empty() {
                         grown = grown.offset(step);
                         model = model.difference(&grown).offset(step);
                         grown = grown.difference(&model);
@@ -906,6 +906,9 @@ fn grow_towers(c: &Cfg, keep_off: &Shape, here: &mut Shape, roofs: &mut Vec<Shap
 
 /// `generateSupportInterfaceLayer`: the part of a support that touches the model, which is taken out of it
 fn interface(support: &mut Shape, model: &Shape, width: C, offset: C, least: f64) -> Shape {
+    if support.is_empty() {
+        return Shape::new();
+    }
     let mut s = support.offset(width / 2).intersection(&model.merged());
     s = s.offset(width).intersection(support);
     if offset != 0 {
