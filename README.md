@@ -4,6 +4,8 @@
 
 ![The app on a desktop and on a phone](docs/app.jpg)
 
+![Painting a second filament, a block with other settings in it, and one print for four printers](docs/more.jpg)
+
 - **Cura's settings.** The 615 printers, 223 materials, quality profiles and formulas of Cura 5.14.0 are read from Cura's own files. The settings of a print are worked out as Cura does.
 - **The same G-code as CuraEngine 5.14.0**, down to the byte: walls, seams, skins, infill, supports (trees too), brims, rafts, bridging, travel, speeds, cooling and temperatures. See [below](#the-same-g-code).
 - **Several extruders, settings for single models, blocks that change a part of a model, and painting** seams, supports and filaments onto it. The same G-code as Cura's here too.
@@ -26,12 +28,16 @@ The program that UltiMaker releases doesn't always agree with itself: when it us
 
 | Model | Printer | Changes | ours and CuraEngine's | two runs of CuraEngine |
 |---|---|---|---|---|
-| Sample part | creality_ender3 | | 297 of 301 | 290 |
-| Sample part | ultimaker_s5 | supports | 298 of 301 | 293 |
-| Stanford bunny | prusa_i3 | gyroid infill, brim | 395 of 399 | 388 |
-| Stanford bunny | creality_ender3 | raft, cubic subdivision | 201 of 205 | 196 |
-| Stanford bunny | creality_ender3 | spiral vase | 200 of 200 | 200 |
-| Armadillo | creality_ender3 | supports with an interface | 248 of 251 | 243 |
+| Sample part | creality_ender3 | | 296 of 301 | 290 |
+| Sample part | ultimaker_s5 | supports | 299 of 301 | 297 |
+| Stanford bunny | prusa_i3 | gyroid infill, brim | 396 of 399 | 387 |
+| Stanford bunny | creality_ender3 | raft, cubic subdivision | 202 of 205 | 199 |
+| Stanford bunny | creality_ender3 | spiral vase | 200 of 200 | 199 |
+| Armadillo | creality_ender3 | supports with an interface | 247 of 251 | 243 |
+| Two boxes | ultimaker_s5 | an extruder each, prime tower, gyroid infill for one | 71 of 71 | 71 |
+| Bunny with a box in it | creality_ender3 | denser infill in the box | 198 of 200 | 196 |
+| Bunny and a cutting box | creality_ender3 | more walls in the box | 196 of 200 | 193 |
+| Sample part, painted | creality_ender3 | seam and supports, on one thread | 295 of 301 | 288 |
 
 To get there the port also repeats the original's mistakes, which [docs/cura-quirks.md](docs/cura-quirks.md) lists. One is left out on purpose, because it can drive the nozzle into the raft.
 
@@ -79,7 +85,7 @@ Printers differ in speeds, start code, seams and travels, but mostly draw the sa
 |---|---|---|---|---|
 | Benchy | 1.95 s | 0.90 s | 1.46 s | 4.38 s |
 | Benchy, supports | 4.24 s | 2.13 s | 3.02 s | 13.76 s |
-| Stanford bunny, 110 mm | 7.70 s | 4.19 s | 5.94 s | 18.76 s |
+| Stanford bunny, 90 mm | 7.70 s | 4.19 s | 5.94 s | 18.76 s |
 | Stanford bunny, supports | 16.24 s | 9.53 s | 12.13 s | 41.66 s |
 
 Creality Ender-3 and CR-10, Prusa i3 MK3, Anycubic Kobra and Sovol SV06, natively on two cores of a server. Alike, G-code for five printers takes about three quarters of the time that CuraEngine needs for one. With each printer's own profile there is little in common: those have other layer heights, line widths and infill, so nearly everything has to be worked out for each.
