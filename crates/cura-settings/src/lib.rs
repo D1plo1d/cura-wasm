@@ -21,6 +21,7 @@ pub struct Setting {
     pub category: String,
     pub depth: usize,
     pub per_extruder: bool,
+    pub per_object: bool,
     pub options: Vec<(String, String)>,
 }
 
@@ -144,6 +145,7 @@ impl Definition {
                 category: category.into(),
                 depth,
                 per_extruder: s["settable_per_extruder"].as_bool().unwrap_or(true),
+                per_object: s["settable_per_mesh"].as_bool().unwrap_or(true),
                 options: s["options"]
                     .as_object()
                     .into_iter()
@@ -168,6 +170,9 @@ impl Definition {
         read_fields(&mut self.fields[i], j).map_err(|e| format!("{} {e}", self.settings[i].key))?;
         if let Some(p) = j["settable_per_extruder"].as_bool() {
             self.settings[i].per_extruder = p;
+        }
+        if let Some(p) = j["settable_per_mesh"].as_bool() {
+            self.settings[i].per_object = p;
         }
         if let Some(o) = j.get("options").and_then(Json::as_object) {
             self.settings[i].options =

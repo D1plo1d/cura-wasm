@@ -79,12 +79,16 @@ fn lap(t: &mut Option<Timer>, what: &str) {
     }
 }
 
+/// What each model has of its own on this printer
+fn own<'a>(models: &'a [Placed], settings: &'a cfg::Settings) -> Vec<&'a Map<String, Json>> {
+    models.iter().enumerate().map(|(k, m)| settings.objects.get(k).unwrap_or(&m.own)).collect()
+}
+
 /// Slices models for one printer.
 pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) -> Result<Output, String> {
     let mut timer = now();
-    let own: Vec<&Map<String, Json>> = models.iter().map(|m| &m.own).collect();
-    let cs = Cfgs::new(settings, &own)?;
-    print(&ground(models, settings, cs, progress, &mut timer)?, settings, progress, &mut timer)
+    let cs = Cfgs::new(settings, &own(models, settings))?;
+    print(&ground(models, settings, cs, progress, &mut timer)?, models, settings, progress, &mut timer)
 }
 
 /// Slices models for several printers at once. What comes out the same for some of them is worked out only once. Each
@@ -92,12 +96,11 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
 pub fn slice_for_all(models: &[Placed], printers: &[cfg::Settings], progress: Progress) -> Vec<Result<Output, String>> {
     let mut timer = now();
     let spots = spots(models, printers);
-    let own: Vec<&Map<String, Json>> = models.iter().map(|m| &m.own).collect();
     let all: Vec<Result<(Cfgs, String), String>> = printers
         .iter()
         .zip(&spots)
         .map(|(s, spot)| {
-            let cs = Cfgs::new(s, &own)?;
+            let cs = Cfgs::new(s, &own(models, s))?;
             let key = cs.ground(spot.roomy);
             Ok((cs, format!("{:?} {key}", spot.at)))
         })
@@ -135,7 +138,9 @@ pub fn slice_for_all(models: &[Placed], printers: &[cfg::Settings], progress: Pr
             let from = if n > 0 { 0.65 } else { 0.0 };
             let progress = |p: f32, what: &str| progress((at + (p - from) / (1.0 - from)) / count, what);
             out[j] = Some(match &g {
-                Ok(g) => print(g, &printers[j], &progress, &mut timer).map(|o| Output { moved: spots[j].by, ..o }),
+                Ok(g) => {
+                    print(g, models, &printers[j], &progress, &mut timer).map(|o| Output { moved: spots[j].by, ..o })
+                }
                 Err(e) => Err(e.clone()),
             });
             done += 1.0;
@@ -235,11 +240,40 @@ fn spots(models: &[Placed], printers: &[cfg::Settings]) -> Vec<Spot> {
         .collect()
 }
 
+/// Where the settings come from that a model has of its own
+#[derive(Clone, Copy)]
+enum From {
+    Model(usize),
+    /// Painted for this nozzle
+    Nozzle(usize),
+    /// Painted on a model to have supports, or none
+    Held(usize, bool),
+}
+impl From {
+    fn own(self, settings: &cfg::Settings, own: &[&Map<String, Json>]) -> Map<String, Json> {
+        match self {
+            From::Model(k) => own[k].clone(),
+            From::Nozzle(n) => {
+                let mut o = settings.extruders[n].clone();
+                o.insert("cutting_mesh".into(), true.into());
+                o.insert("extruder_nr".into(), n.into());
+                o
+            }
+            From::Held(k, wanted) => {
+                let mut o = own[k].clone();
+                let what = if wanted { "force_support_overhang_mesh" } else { "anti_overhang_mesh" };
+                o.insert(what.into(), true.into());
+                o
+            }
+        }
+    }
+}
+
 /// All that is known before it matters how a printer moves: which parts there are on each layer, their walls, skins and
 /// infill areas, and their supports
 struct Ground {
-    /// What each model that is left has for settings of its own
-    own: Vec<Map<String, Json>>,
+    /// Where the settings of each model that is left come from
+    from: Vec<From>,
     painted_support: bool,
     names: Vec<String>,
     belt: Option<Belt>,
@@ -338,24 +372,22 @@ fn ground(
         return Err("There is nothing to slice.".into());
     };
     let high = real(&meshes, |m| [m.max.x, m.max.y, m.max.z], i32::max).unwrap()[2] as C;
-    let mut own: Vec<Map<String, Json>> = models.iter().zip(&whole).filter(|m| *m.1).map(|m| m.0.own.clone()).collect();
+    let own = own(models, settings);
+    let mut from: Vec<From> = (0..models.len()).filter(|&k| whole[k]).map(From::Model).collect();
     for (k, p) in paints.clone().iter().enumerate() {
         let Some(p) = p else { continue };
         let (material, held) = paint::bodies(&meshes[k], &cs.models[k], p, cs.nozzles.len());
         for (n, m) in material {
-            let mut o = settings.extruders[n as usize].clone();
-            o.insert("cutting_mesh".into(), true.into());
-            o.insert("extruder_nr".into(), n.into());
-            tame(cs.add(settings, &o));
-            own.push(o);
+            let f = From::Nozzle(n as usize);
+            tame(cs.add(settings, &f.own(settings, &own)));
+            from.push(f);
             meshes.push(m);
         }
         for (what, m) in held {
-            let mut o = own[k].clone();
-            let what = if what == 1 { "force_support_overhang_mesh" } else { "anti_overhang_mesh" };
-            o.insert(what.into(), true.into());
-            tame(cs.add(settings, &o));
-            own.push(o);
+            let From::Model(k) = from[k] else { continue };
+            let f = From::Held(k, what == 1);
+            tame(cs.add(settings, &f.own(settings, &own)));
+            from.push(f);
             meshes.push(m);
             cs.painted_support = true;
         }
@@ -450,7 +482,7 @@ fn ground(
             kept.iter().map(|&k| (std::mem::take(&mut outlines[k]), std::mem::take(&mut open[k]))).unzip();
         sights = kept.iter().map(|&k| std::mem::take(&mut sights[k])).collect();
         names = kept.iter().map(|&k| std::mem::take(&mut names[k])).collect();
-        own = kept.iter().map(|&k| std::mem::take(&mut own[k])).collect();
+        from = kept.iter().map(|&k| from[k]).collect();
         at.end = kept.len();
         let mut k = 0;
         cs.models.retain(|_| (kept.contains(&k), k += 1).0);
@@ -542,7 +574,7 @@ fn ground(
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(Ground {
-        own,
+        from,
         painted_support,
         names,
         belt,
@@ -560,12 +592,17 @@ fn ground(
 /// The rest: what holds the print to the bed, the order of everything, and the G-code
 fn print(
     g: &Ground,
+    models: &[Placed],
     settings: &cfg::Settings,
     progress: Progress,
     timer: &mut Option<Timer>,
 ) -> Result<Output, String> {
-    let mut cs = Cfgs::new(settings, &g.own.iter().collect::<Vec<_>>())?;
+    let own = own(models, settings);
+    let own: Vec<Map<String, Json>> = g.from.iter().map(|f| f.own(settings, &own)).collect();
+    let mut cs = Cfgs::new(settings, &own.iter().collect::<Vec<_>>())?;
     cs.painted_support = g.painted_support;
+    // As `outlines::cut` leaves them
+    cs.models.iter_mut().for_each(|c| c.cutting_mesh = false);
     let mut warnings = vec![];
     tidy(&mut cs, &mut warnings);
     let cs = cs;

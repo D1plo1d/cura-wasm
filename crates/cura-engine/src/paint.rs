@@ -197,8 +197,14 @@ impl Cells {
             let some: Vec<_> = (0..BLOCK).filter(|&i| all[i] != NOTHING).map(|i| (at(i), all[i])).collect();
             some
         };
-        let mut out: Vec<(Cell, u8)> =
-            self.blocks.iter().map(|(b, all)| (b, &**all)).collect::<Vec<_>>().into_par_iter().flat_map_iter(one).collect();
+        let mut out: Vec<(Cell, u8)> = self
+            .blocks
+            .iter()
+            .map(|(b, all)| (b, &**all))
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .flat_map_iter(one)
+            .collect();
         out.par_sort_unstable_by_key(|(c, _)| [c[2], c[1], c[0]]);
         out
     }

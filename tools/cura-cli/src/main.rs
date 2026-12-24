@@ -69,7 +69,7 @@ fn file(s: Sent) -> Json {
 }
 fn engine(s: Sent) -> cura_engine::cfg::Settings {
     let limit = s.limit.into_iter().map(|(k, n)| (k, json!(n))).collect();
-    cura_engine::cfg::Settings { global: s.global, extruders: s.nozzles, limit }
+    cura_engine::cfg::Settings { global: s.global, extruders: s.nozzles, limit, objects: vec![] }
 }
 
 fn slice(placed: &[cura_engine::Placed], settings: &cura_engine::cfg::Settings, out: &str) {

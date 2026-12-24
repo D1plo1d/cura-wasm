@@ -144,12 +144,14 @@ pub struct Settings {
     pub extruders: Vec<Map<String, Json>>,
     /// Some settings are those of one nozzle, except where a model or a nozzle has its own.
     pub limit: Map<String, Json>,
+    /// What each model has of its own on this printer, in place of `Placed::own`. Empty if that goes for all printers
+    pub objects: Vec<Map<String, Json>>,
 }
 
 impl Settings {
     /// For a printer with one nozzle
     pub fn one(global: Map<String, Json>) -> Settings {
-        Settings { global, extruders: vec![Map::new()], limit: Map::new() }
+        Settings { global, extruders: vec![Map::new()], ..Default::default() }
     }
     /// Prints the same walls, skins, infill and supports as `other`, where the nozzle is as wide. Says whether it is.
     pub fn shape_like(&mut self, other: &Settings) -> bool {
@@ -168,6 +170,10 @@ impl Settings {
         };
         copy(&mut self.global, &other.global);
         self.extruders.iter_mut().zip(&other.extruders).for_each(|(a, b)| copy(a, b));
+        for (a, b) in self.objects.iter_mut().zip(&other.objects) {
+            a.retain(|k, _| !keys.contains(&k.as_str()));
+            copy(a, b);
+        }
         true
     }
     /// All settings of a nozzle

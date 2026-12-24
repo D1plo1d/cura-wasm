@@ -341,7 +341,6 @@ fn strip(j: &mut Json) {
         for k in [
             "comments",
             "settable_globally",
-            "settable_per_mesh",
             "settable_per_meshgroup",
             "icon",
             "warning_value",
