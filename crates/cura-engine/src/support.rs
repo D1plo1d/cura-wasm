@@ -944,13 +944,7 @@ pub fn rings(s: &Shape, width: C, line: C) -> (Vec<Shape>, C) {
 }
 
 /// `generateSupportBase`: the feet of supports
-pub fn base(
-    layers: &mut [SupportLayer],
-    all: &[Shape],
-    cs: &Cfgs,
-    tower: Option<&crate::tower::Tower>,
-    used: &[bool],
-) {
+pub fn base(layers: &mut [SupportLayer], all: &[Shape], cs: &Cfgs, tower: Option<&crate::tower::Tower>, used: &[bool]) {
     let c = &cs.nozzles[cs.all.by.support];
     let lh = c.layer_height;
     let inside = c.support_brim_enable && c.support_base_inside_width > 0 && c.support_inside_base_height >= lh;

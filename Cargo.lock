@@ -180,6 +180,7 @@ name = "gcode-pack"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "rayon",
 ]
 
 [[package]]

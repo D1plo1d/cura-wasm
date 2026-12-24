@@ -593,7 +593,7 @@ mod tests {
             hole_offset: 0,
             hole_offset_max_diameter: 0,
         };
-        assert_eq!(layer_count(10_000, 300, 200, Tolerance::Middle), 50);
+        assert_eq!(layer_count(10_000, 10_000, 300, 200, Tolerance::Middle), 50);
         let l = slice(&m, 51, 0, &s).0;
         // The last cut only touches the top
         assert!(l[..49].iter().all(|s| s.area() == 1e8) && l[49].is_empty());

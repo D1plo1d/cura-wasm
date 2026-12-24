@@ -1,6 +1,5 @@
 //! What is printed on each layer and in which order: CuraEngine's `FffGcodeWriter`, step for step.
 
-use crate::memo::{self, Key};
 use crate::adhesion::{shield_layers, Adhesion};
 use crate::arachne::{Inwards, Line};
 use crate::areas::{self, Belt, Heights, Layer, Part, REACH};
@@ -15,6 +14,7 @@ use crate::geo::*;
 use crate::infill::{degrees, Cubes, Filled, Infill, Turn};
 use crate::layer_plan::{BeforeOuter, Fill, LayerPlan, Lines, Override, Rings, WallConfigs, WallJob, BRIDGE, OVERHANG};
 use crate::lightning::{Plan, Trees};
+use crate::memo::{self, Key};
 use crate::order::{Corner, Order, Path, Seam, SeamKind, WallPart};
 use crate::rand::Rand;
 use crate::support::{Loose, SupportLayer, SupportPart};
@@ -371,8 +371,10 @@ impl Made {
                 let square = |v: C| (v * v) as f64;
                 let far = (square(c.machine_height) + square(c.machine_depth / 2) + square(c.machine_width / 2)).sqrt();
                 let angle = c.infill_angles.first().map_or(0.0, |&a| degrees(a));
-                let areas: Vec<Shape> =
-                    l.iter().map(|l| Shape(l.parts.iter().flat_map(|p| p.infill.0.iter().cloned()).collect())).collect();
+                let areas: Vec<Shape> = l
+                    .iter()
+                    .map(|l| Shape(l.parts.iter().flat_map(|p| p.infill.0.iter().cloned()).collect()))
+                    .collect();
                 let from = pt(mid.x as C + c.infill_offset_x, mid.y as C + c.infill_offset_y);
                 Cubes::new(&areas, c.layer_height, c.infill_line_distance, c.sub_div_rad_add, angle, from, far as C * 2)
             }));
@@ -1407,7 +1409,11 @@ impl<'a> Scene<'a> {
         if c.infill_line_distance == 0 || part.densities.is_empty() || part.densities[0].is_empty() {
             return out;
         }
-        let width = if self.belt.is_some() { c.infill_line_width } else { c.first_width(c.infill_line_width, i, c.from.wide_infill) };
+        let width = if self.belt.is_some() {
+            c.infill_line_width
+        } else {
+            c.first_width(c.infill_line_width, i, c.from.wide_infill)
+        };
         let last = part.densities.len() - 1;
         let [mut under, mut rest, between] = self.under_skin(m, i, part, width);
         let ws = c.walls(false);
@@ -1491,8 +1497,11 @@ impl<'a> Scene<'a> {
             let needs: Vec<bool> = (0..layers.len())
                 .into_par_iter()
                 .map(|i| {
-                    let w =
-                        if self.belt.is_some() { c.infill_line_width } else { c.first_width(c.infill_line_width, i, c.from.wide_infill) };
+                    let w = if self.belt.is_some() {
+                        c.infill_line_width
+                    } else {
+                        c.first_width(c.infill_line_width, i, c.from.wide_infill)
+                    };
                     let has = |p: &&Part| p.densities.first().is_some_and(|d| !d.is_empty());
                     i > 0 && layers[i].parts.iter().filter(has).any(|p| !self.under_skin(m, i, p, w)[0].is_empty())
                 })

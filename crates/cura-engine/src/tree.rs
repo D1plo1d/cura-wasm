@@ -1251,9 +1251,8 @@ impl Plan<'_> {
         let cs = self.cs;
         let n = self.outlines.len();
         let any = |f: fn(&Cfg) -> bool| cs.models.iter().any(f);
-        let careful = any(|c| {
-            c.support_top_distance == 0 || c.support_bottom_distance == 0 || c.min_feature_size < FUDGE * 2
-        });
+        let careful =
+            any(|c| c.support_top_distance == 0 || c.support_bottom_distance == 0 || c.min_feature_size < FUDGE * 2);
         let thick = any(|c| c.support_roof_height >= 2 * c.layer_height);
         let mut fakes: Vec<Vec<Fake>> = (0..n).map(|_| vec![]).collect();
         // The models by their settings, all of them and those with trees

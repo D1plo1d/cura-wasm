@@ -1960,8 +1960,7 @@ impl<'a> Writer<'a> {
             // For print queues, which match a file with a printer that can make it, as other slicers write it
             head += &format!(";nozzle_diameter = {nozzle}\n");
             let each = |f: fn(&Cfg) -> &String| {
-                let all: Vec<String> =
-                    self.cs.nozzles.iter().map(|c| f(c).replace(['\n', '\r', ';'], " ")).collect();
+                let all: Vec<String> = self.cs.nozzles.iter().map(|c| f(c).replace(['\n', '\r', ';'], " ")).collect();
                 all.join(";")
             };
             for (key, value) in

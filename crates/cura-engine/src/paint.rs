@@ -189,7 +189,7 @@ impl Cells {
     }
     /// All that are something
     fn all(&self) -> Vec<(Cell, u8)> {
-        let one = |(&b, all): (&u64, &Box<[u8; BLOCK]>)| {
+        let one = |(&b, all): (&u64, &[u8; BLOCK])| {
             let at = move |i: usize| {
                 let of = |shift: u32, low: usize| ((b >> shift & 0xffff) as usize * 16 + low) as u16;
                 [of(0, i & 15), of(16, i >> 4 & 15), of(32, i >> 8)]
@@ -197,7 +197,8 @@ impl Cells {
             let some: Vec<_> = (0..BLOCK).filter(|&i| all[i] != NOTHING).map(|i| (at(i), all[i])).collect();
             some
         };
-        let mut out: Vec<(Cell, u8)> = self.blocks.iter().collect::<Vec<_>>().into_par_iter().flat_map_iter(one).collect();
+        let mut out: Vec<(Cell, u8)> =
+            self.blocks.iter().map(|(b, all)| (b, &**all)).collect::<Vec<_>>().into_par_iter().flat_map_iter(one).collect();
         out.par_sort_unstable_by_key(|(c, _)| [c[2], c[1], c[0]]);
         out
     }

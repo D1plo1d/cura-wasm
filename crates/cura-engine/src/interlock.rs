@@ -86,7 +86,8 @@ fn prism(n: C) -> Vec<Cell> {
 
 impl Pair<'_> {
     fn run(&self, a: &mut [Shape], b: &mut [Shape]) {
-        let shell = |m: &[Shape]| self.around(&m.par_iter().map(|s| turned(s, &self.turn)).collect::<Vec<_>>(), self.depth);
+        let shell =
+            |m: &[Shape]| self.around(&m.par_iter().map(|s| turned(s, &self.turn)).collect::<Vec<_>>(), self.depth);
         let (of_a, of_b) = rayon::join(|| shell(a), || shell(b));
         let mut cells: Cells = of_a.intersection(&of_b).copied().collect();
         // `computeUnionedVolumeRegions`, with an empty one on top
@@ -230,7 +231,7 @@ impl Pair<'_> {
         let [w, d, h] = self.size;
         let middle = w * self.beams[0] / (self.beams[0] + self.beams[1]);
         let boxes = [(0, middle), (middle, w - middle)];
-        let count = (n + self.thick as usize - 1) / self.thick as usize;
+        let count = n.div_ceil(self.thick as usize);
         let mut beams = [vec![Shape::new(); count], vec![Shape::new(); count]];
         for c in cells {
             let (x, y) = (c[0] * w, c[1] * d);

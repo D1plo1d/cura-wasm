@@ -91,7 +91,8 @@ fn slice(placed: &[cura_engine::Placed], settings: &cura_engine::cfg::Settings, 
 fn paint(model: &Path) -> Option<cura_engine::paint::Paint> {
     let four = |b: &[u8]| [b[0], b[1], b[2], b[3]];
     let uv = fs::read(model.with_extension("uv")).ok()?;
-    let at = uv[4..].chunks_exact(8).map(|c| [f32::from_le_bytes(four(c)), f32::from_le_bytes(four(&c[4..]))]).collect();
+    let at =
+        uv[4..].chunks_exact(8).map(|c| [f32::from_le_bytes(four(c)), f32::from_le_bytes(four(&c[4..]))]).collect();
     let png = fs::read(model.with_extension("png")).ok()?;
     let mut p = cura_engine::paint::Paint { at, bytes: 1, ..Default::default() };
     let (mut i, mut packed) = (8, vec![]);
@@ -147,7 +148,8 @@ fn read_run(file: &Path) -> (Vec<cura_engine::mesh::Model>, Found, cura_engine::
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
     let folder = file.parent().unwrap();
-    let load = |m: &String| mesh::Model::load(m, &fs::read(folder.join(m)).expect(m)).unwrap_or_else(|e| panic!("{m}: {e}"));
+    let load =
+        |m: &String| mesh::Model::load(m, &fs::read(folder.join(m)).expect(m)).unwrap_or_else(|e| panic!("{m}: {e}"));
     let paints: Vec<_> = found.iter().map(|m| paint(&folder.join(&m.0)).map(std::sync::Arc::new)).collect();
     let models: Vec<mesh::Model> = found.iter().map(|m| load(&m.0)).collect();
     (models, found, settings, paints)
@@ -197,22 +199,19 @@ fn place<'a>(
 /// whether that made a difference.
 /// How small the files get in one, and whether they come out of it as they were
 fn pack_sizes(made: &[cura_engine::gcode::Output]) {
-    let file = |o: &'_ cura_engine::gcode::Output| gcode_pack::File { name: "", about: "", gcode: unsafe { &*(&o.gcode[..] as *const [u8]) }, flow: unsafe { &*(&o.flow[..] as *const [(usize, f64)]) }, areas: unsafe { &*(&o.areas[..] as *const [f64]) } };
+    let files: Vec<gcode_pack::File> = made
+        .iter()
+        .map(|o| gcode_pack::File { name: "", about: "", gcode: &o.gcode, flow: &o.flow, areas: &o.areas })
+        .collect();
     for n in [1, made.len()] {
-        let files: Vec<_> = made[..n].iter().map(file).collect();
+        let files = &files[..n];
         let t = std::time::Instant::now();
-        let p = gcode_pack::pack(&files);
-        let packed = t.elapsed().as_secs_f64() * 1000.0;
-        let t = std::time::Instant::now();
+        let p = gcode_pack::pack(files);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
         let read = gcode_pack::Pack::new(&p).unwrap();
-        let mut good = 0;
-        for (k, o) in made[..n].iter().enumerate() {
-            let g = read.unpack(&p, k);
-            if g.as_ref() == Some(&o.gcode) { good += 1 } else { fs::write(format!("/tmp/pack.{k}"), g.unwrap_or_default()).unwrap() }
-        }
-        let raw: usize = made[..n].iter().map(|o| o.gcode.len()).sum();
-        let all: usize = read.parts.iter().map(|p| p.all.len()).sum();
-        println!("{n}: {} kB to {} kB ({} for all) in {packed:.0} ms, back in {:.0} ms, {good} right", raw / 1000, p.len() / 1000, all / 1000, t.elapsed().as_secs_f64() * 1000.0);
+        let good = files.iter().enumerate().filter(|f| read.unpack(&p, f.0).as_deref() == Some(f.1.gcode)).count();
+        let raw: usize = files.iter().map(|f| f.gcode.len()).sum();
+        println!("{n}: {} kB to {} kB in {ms:.0} ms, {good} right", raw / 1000, p.len() / 1000);
     }
 }
 
@@ -260,7 +259,11 @@ fn many(files: &[&str], alike: bool, check: bool) {
             fs::write(format!("/tmp/many.{k}.alone"), &alone.gcode).unwrap();
         }
     }
-    println!("{} printers, {bad} with differences; {together:.2} s together, alone {} s", files.len(), each.join(" + "));
+    println!(
+        "{} printers, {bad} with differences; {together:.2} s together, alone {} s",
+        files.len(),
+        each.join(" + ")
+    );
 }
 type C = i64;
 
@@ -340,7 +343,9 @@ fn main() {
                 .map(|((m, name), by)| {
                     let (a, b) = m.bounds();
                     let mut place = cura_engine::mesh::IDENTITY;
-                    let Some(by) = by else { return cura_engine::Placed { model: m, place, name, own: Default::default(), paint: None } };
+                    let Some(by) = by else {
+                        return cura_engine::Placed { model: m, place, name, own: Default::default(), paint: None };
+                    };
                     // In the middle of the bed, or at the start of the belt
                     let [a, b] = [a, b].map(|p| p.map(|c| cura_engine::mesh::micron(c as f64)));
                     let middle = |k: usize| (-a[k] - (b[k] - a[k]) / 2) as f64 / 1000.0;
@@ -354,24 +359,29 @@ fn main() {
         }
         // What `CuraEngine slice -r` reads: the settings of the printer, its extruders and each model
         (Some("run"), [file, out]) => run(Path::new(file), out),
-        (Some("repack"), [file]) => {
-            let g = fs::read(file).unwrap();
-            let p = gcode_pack::pack(&[gcode_pack::File { name: "a", about: "", gcode: &g, flow: &[], areas: &[2.405] }]);
-            let read = gcode_pack::Pack::new(&p).unwrap();
-            let mut out = vec![];
-            for part in &read.parts {
-                let mut u = gcode_pack::Unpacker::new(&p[part.all.clone()], &p[part.own[0].0.clone()], &read.files[0]);
-                while u.next(&mut out) {}
+        (Some("join"), [out, files @ ..]) if !files.is_empty() => {
+            let all: Vec<Vec<u8>> = files.iter().map(|f| fs::read(f).unwrap()).collect();
+            let name = |f| Path::new(f).file_stem().and_then(|n| n.to_str()).unwrap_or("");
+            let mut list = vec![];
+            for (f, g) in files.iter().zip(&all) {
+                list.push(gcode_pack::File { name: name(*f), about: "", gcode: g, flow: &[], areas: &[] });
             }
-            println!("{} to {}, {}, {:?}", g.len(), p.len(), out == g, read.files);
-            fs::write("/tmp/pack.0", out).unwrap();
+            fs::write(out, gcode_pack::pack(&list)).unwrap();
+        }
+        (Some("split"), [file, folder]) => {
+            let data = fs::read(file).unwrap();
+            let read = gcode_pack::Pack::new(&data).expect("no such file");
+            for (k, f) in read.files.iter().enumerate() {
+                let g = read.unpack(&data, k).expect("the file is broken");
+                fs::write(Path::new(folder).join(f.name.replace(['/', '\\'], "-") + ".gcode"), g).unwrap();
+            }
         }
         (Some("many"), files) if !files.is_empty() => {
             let has = |k: &str| changes.iter().any(|c| c.0 == k);
             many(files, has("alike"), !has("unchecked"))
         }
         _ => {
-            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli run <settings.json> <out.gcode>\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>\ncura-cli idle <data>");
+            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli run <settings.json> <out.gcode>\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>\ncura-cli idle <data>\ncura-cli join <out.gcodes> <in.gcode>..\ncura-cli split <in.gcodes> <folder>");
             std::process::exit(2);
         }
     }

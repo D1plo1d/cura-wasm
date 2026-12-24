@@ -704,9 +704,7 @@ fn call(name: &str, args: &[Expr], s: &dyn Scope) -> R<Value> {
     };
     Ok(match name {
         "extruderValues" => Value::List(s.nozzles(key(0)?)?),
-        "extruderValue" | "extruderValueFromContainer" => {
-            s.nozzle(&v[0], key(1)?, name != "extruderValue")?
-        }
+        "extruderValue" | "extruderValueFromContainer" => s.nozzle(&v[0], key(1)?, name != "extruderValue")?,
         "resolveOrValue" | "defaultExtruderValue" | "valueFromContainer" => s.resolved(key(0)?)?,
         "defaultExtruderPosition" => Value::Num(0.0),
         "anyExtruderWithMaterial" | "anyExtruderNrWithOrDefault" => {

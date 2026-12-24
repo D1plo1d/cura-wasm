@@ -6,6 +6,20 @@ use crate::*;
 use std::collections::HashMap;
 use std::string::ToString;
 
+#[cfg(feature = "threads")]
+use rayon::prelude::*;
+
+/// Goes through a list, on all cores if that is wanted.
+macro_rules! each {
+    ($list:expr) => {{
+        #[cfg(feature = "threads")]
+        let each = $list.par_iter();
+        #[cfg(not(feature = "threads"))]
+        let each = $list.iter();
+        each
+    }};
+}
+
 /// The G-code of one printer
 pub struct File<'a> {
     pub name: &'a str,
@@ -24,7 +38,7 @@ const PART: usize = 192 << 10;
 /// Puts them into one file.
 pub fn pack(files: &[File]) -> Vec<u8> {
     let cuts = files.first().map_or(Vec::new(), |f| cuts(f.gcode));
-    let read: Vec<Vec<Piece>> = files.iter().map(|f| pieces(f, &cuts)).collect();
+    let read: Vec<Vec<Read>> = each!(files).map(|f| pieces(f, &cuts)).collect();
     let mut out = Pack::default();
     out.files.extend(files.iter().map(|f| Info {
         name: f.name.to_string(),
@@ -32,16 +46,16 @@ pub fn pack(files: &[File]) -> Vec<u8> {
         size: f.gcode.len() as u64,
         areas: f.areas.to_vec(),
     }));
+    let parts: Vec<Vec<&Read>> = (0..=cuts.len()).map(|k| read.iter().map(|r| &r[k]).collect()).collect();
+    let made: Vec<(Vec<u8>, Vec<Vec<u8>>)> = each!(parts).map(|p| part(p)).collect();
     let mut body = Vec::new();
-    for k in 0..=cuts.len() {
-        let some: Vec<&Piece> = read.iter().map(|r| &r[k]).collect();
-        let (all, own) = part(&some);
+    for ((all, own), some) in made.into_iter().zip(&parts) {
         let mut put = |b: Vec<u8>| {
             body.extend_from_slice(&b);
             body.len() - b.len()..body.len()
         };
         let all = put(all);
-        out.parts.push(Part { all, own: own.into_iter().zip(&some).map(|(b, p)| (put(b), p.from as u64)).collect() });
+        out.parts.push(Part { all, own: own.into_iter().zip(some).map(|(b, p)| (put(b), p.from as u64)).collect() });
     }
     let mut c = Writer::default();
     out.code(&mut c, 0);
@@ -69,7 +83,7 @@ fn cuts(g: &[u8]) -> Vec<&[u8]> {
 }
 
 /// What is in a part for one printer
-struct Piece {
+struct Read {
     from: usize,
     state: State,
     ops: Vec<Op>,
@@ -125,10 +139,10 @@ fn read(line: &[u8]) -> Option<(bool, Option<u32>, Option<P>, Option<i32>, Optio
     Some((draws, f, to, z, e))
 }
 
-fn pieces(f: &File, cuts: &[&[u8]]) -> Vec<Piece> {
+fn pieces(f: &File, cuts: &[&[u8]]) -> Vec<Read> {
     let mut out = Vec::new();
     let mut s = State::default();
-    let mut piece = Piece { from: 0, state: s, ops: Vec::new() };
+    let mut piece = Read { from: 0, state: s, ops: Vec::new() };
     let mut flows = f.flow.iter().peekable();
     let mut flow = 0.0f64;
     let mut at = 0;
@@ -143,7 +157,7 @@ fn pieces(f: &File, cuts: &[&[u8]]) -> Vec<Piece> {
         if line.starts_with(LAYER) {
             if let Some(k) = cuts.iter().skip(out.len()).position(|c| *c == line) {
                 for _ in 0..=k {
-                    let next = Piece { from: at, state: s, ops: Vec::new() };
+                    let next = Read { from: at, state: s, ops: Vec::new() };
                     out.push(core::mem::replace(&mut piece, next));
                 }
             }
@@ -210,61 +224,180 @@ fn pieces(f: &File, cuts: &[&[u8]]) -> Vec<Piece> {
         piece.ops.push(Op::Text(line.to_vec()));
     }
     while out.len() < cuts.len() {
-        let next = Piece { from: f.gcode.len(), state: s, ops: Vec::new() };
+        let next = Read { from: f.gcode.len(), state: s, ops: Vec::new() };
         out.push(core::mem::replace(&mut piece, next));
     }
     out.push(piece);
     out
 }
 
-/// Writes one part: the strokes that several of them have, and the rest of each.
-fn part(all: &[&Piece]) -> (Vec<u8>, Vec<Vec<u8>>) {
-    // For each stroke the first printer that has it, and its number once a second one has it too
-    let mut seen: HashMap<&Stroke, (usize, Option<u32>)> = HashMap::new();
-    for (k, p) in all.iter().enumerate() {
-        for op in &p.ops {
-            if let Op::Stroke { own, .. } = op {
-                let e = seen.entry(own).or_insert((k, None));
-                if e.0 != k {
-                    e.1 = Some(0);
-                }
-            }
+/// One line of a stroke
+type Line = (P, P, Option<u64>);
+fn lines(s: &Stroke) -> impl Iterator<Item = Line> + '_ {
+    s.to.iter().enumerate().map(|(k, p)| (if k > 0 { s.to[k - 1] } else { s.from }, *p, s.flow.get(k).copied()))
+}
+
+/// Writes one part: the lines that several of them have, and the rest of each.
+fn part(all: &[&Read]) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let strokes_of = |r: &'_ Read| -> Vec<Stroke> {
+        r.ops.iter().filter_map(|o| if let Op::Stroke { own, .. } = o { Some(own.clone()) } else { None }).collect()
+    };
+    // For each line the first printer that has it, and whether a second one has it too
+    let mut seen: HashMap<Line, (usize, bool)> = HashMap::new();
+    let own: Vec<Vec<Stroke>> = all.iter().map(|r| strokes_of(r)).collect();
+    if all.len() > 1 {
+        for (k, l) in own.iter().enumerate().flat_map(|(k, s)| s.iter().flat_map(lines).map(move |l| (k, l))) {
+            let e = seen.entry(l).or_insert((k, false));
+            e.1 |= e.0 != k;
         }
     }
-    let mut shared: Vec<&Stroke> = Vec::new();
-    for op in all.iter().flat_map(|p| &p.ops) {
-        if let Op::Stroke { own, .. } = op {
-            let e = seen.get_mut(own).unwrap();
-            if e.0 != usize::MAX && e.1.is_some() {
-                *e = (usize::MAX, Some(shared.len() as u32));
-                shared.push(own);
+    let mut place: HashMap<Line, (u32, u32)> = HashMap::new();
+    let mut shared: Vec<Stroke> = Vec::new();
+    for s in own.iter().flatten() {
+        let mut goes_on = false;
+        for l in lines(s) {
+            if !seen.get(&l).is_some_and(|s| s.1) || place.contains_key(&l) {
+                goes_on = false;
+                continue;
             }
+            if !goes_on {
+                shared.push(Stroke { from: l.0, ..Default::default() });
+            }
+            goes_on = true;
+            let n = shared.len() - 1;
+            place.insert(l, (n as u32, shared[n].to.len() as u32));
+            shared[n].to.push(l.1);
+            shared[n].flow.extend(l.2);
         }
     }
     let mut c = Writer::default();
     strokes(&mut c, &shared);
-    let lines = |k: u32| shared[k as usize].to.len();
-    let each = all.iter().map(|p| {
+    let counts: Vec<usize> = shared.iter().map(|s| s.to.len()).collect();
+    let each = all.iter().map(|r| {
         let mut c = Writer::default();
-        let mut s = p.state.code(&mut c);
-        let (mut m, mut next) = (Model::default(), 0);
-        for op in &p.ops {
-            let mut op = op.clone();
-            let mut end = (s.at, s.z);
-            match &mut op {
-                Op::Stroke { all, own, .. } => {
-                    *all = seen[&*own].1;
-                    end.0 = *own.to.last().unwrap();
+        let mut s = r.state.code(&mut c);
+        let (mut m, mut next) = (Model::default(), Piece::default());
+        for op in &r.ops {
+            let Op::Stroke { own, speeds, off, .. } = op else {
+                m.op(&mut c, &s, &mut next, &counts, op);
+                if let Op::Move { to, z, .. } = op {
+                    (s.at, s.z) = (to.unwrap_or(s.at), z.unwrap_or(s.z));
                 }
-                Op::Move { to, z, .. } => end = (to.unwrap_or(s.at), z.unwrap_or(s.z)),
-                _ => {}
+                continue;
+            };
+            // Cut into what goes on in a stroke for all, and what is only here
+            let on: Vec<Option<(u32, u32)>> = lines(own).map(|l| place.get(&l).copied()).collect();
+            let mut k = 0;
+            while k < on.len() {
+                let follows = |j: usize| match (on[j - 1], on[j]) {
+                    (Some(a), Some(b)) => b == (a.0, a.1 + 1),
+                    (None, None) => true,
+                    _ => false,
+                };
+                let end = (k + 1..on.len()).find(|j| !follows(*j)).unwrap_or(on.len());
+                let some = |l: &u32| (k as u32..end as u32).contains(l);
+                let all = on[k].map(|(stroke, from)| Piece { stroke, from, count: (end - k) as u32 });
+                let mut mine = Stroke::default();
+                if all.is_none() {
+                    mine.from = s.at;
+                    mine.to = own.to[k..end].to_vec();
+                    mine.flow = own.flow.get(k..end).unwrap_or(&[]).to_vec();
+                }
+                let speeds = speeds.iter().filter(|v| some(&v.0)).map(|v| (v.0 - k as u32, v.1)).collect();
+                let off = off.iter().filter(|v| some(&v.0)).map(|v| (v.0 - k as u32, v.1)).collect();
+                m.op(&mut c, &s, &mut next, &counts, &Op::Stroke { all, own: mine, speeds, off });
+                s.at = own.to[end - 1];
+                k = end;
             }
-            m.op(&mut c, &s, &mut next, &lines, &op);
-            (s.at, s.z) = end;
         }
-        m.op(&mut c, &s, &mut next, &lines, &Op::End);
+        m.op(&mut c, &s, &mut next, &counts, &Op::End);
         c.finish()
     });
     let each = each.collect();
     (c.finish(), each)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::format;
+    use std::string::String;
+
+    /// Some printer's file, not all of it as Cura writes it
+    fn file(kind: usize) -> String {
+        let mut s = String::from("G28\nG1 X5 Y20 Z0.3 F5000.0 ; Move\nM82\nG92 E0\n");
+        let (mut e, mut r) = (0.0, 7u64);
+        for layer in 0..400 {
+            s += &format!(";LAYER:{layer}\nG0 F6000 X{} Y0.1 Z{}\n", kind, layer as f64 / 5.0);
+            if kind == 1 {
+                s += "M204 S500\n";
+            }
+            let mut at = (kind as i64 * 1000, 100);
+            for k in 0..40 {
+                r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let to = ((r >> 40) as i64 % 90000 - 30000, (r >> 20) as i64 % 90000);
+                let d = ((to.0 - at.0) as f64 / 1000.0, (to.1 - at.1) as f64 / 1000.0);
+                e += d.0.hypot(d.1) * 0.0333 + if k == 30 { 0.001 } else { 0.0 };
+                at = to;
+                let mut line = String::from("G1");
+                if k % (7 + kind) == 0 {
+                    line += &format!(" F{}", 1200 + k);
+                }
+                s += &format!(
+                    "{line} X{} Y{} E{}\n",
+                    to.0 as f64 / 1000.0,
+                    to.1 as f64 / 1000.0,
+                    (e * 1e5).round() / 1e5
+                );
+            }
+            if layer % 100 == 50 {
+                s += "G92 E0\n;MESH:some, or more\nG1 F1500 E-6.5\n";
+                e = -6.5;
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn comes_back() {
+        let g = [file(0), file(1), file(2), String::new(), "M84".into(), "\n\nT1\nM83\nG1 F3 E-1.5\n".into()];
+        let files: Vec<File> =
+            g.iter().map(|g| File { name: "a", about: "{}", gcode: g.as_bytes(), flow: &[], areas: &[] }).collect();
+        let p = pack(&files);
+        let read = Pack::new(&p).unwrap();
+        assert!(read.parts.len() > 2 && p.len() * 5 < g.iter().map(String::len).sum(), "{}", p.len());
+        for (k, g) in g.iter().enumerate() {
+            assert!(read.unpack(&p, k).unwrap() == g.as_bytes(), "{k}");
+            // Any part can be read alone.
+            let part = &read.parts[2.min(read.parts.len() - 1)];
+            let mut out = Vec::new();
+            let mut u = Unpacker::new(&p[part.all.clone()], &p[part.own[k].0.clone()], &read.files[k]);
+            while u.next(&mut out) {}
+            assert!(g.as_bytes()[part.own[k].1 as usize..].starts_with(out.strip_suffix(b"\n").unwrap_or(&out)));
+        }
+        let one = pack(&files[..1]);
+        assert_eq!(Pack::new(&one).unwrap().unpack(&one, 0).unwrap(), g[0].as_bytes());
+    }
+
+    #[test]
+    fn broken_files_do_no_harm() {
+        let g = [file(0), file(1)];
+        let files = g.each_ref().map(|g| File { name: "a", about: "", gcode: g.as_bytes(), flow: &[], areas: &[2.4] });
+        let p = pack(&files);
+        let mut r = 1u32;
+        for k in 0..60 {
+            let mut p = p.clone();
+            for _ in 0..1 + k % 5 {
+                r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+                // Mostly in the table and the first part
+                let at = 8 + (r >> 8) as usize % if k % 2 == 0 { 60 } else { p.len() - 8 };
+                p[at] ^= 1 << (r >> 29);
+            }
+            if let Some(read) = Pack::new(&p) {
+                (0..read.files.len()).for_each(|k| drop(read.unpack(&p, k)));
+            }
+        }
+        assert!(Pack::new(b"GCS1").is_none() && Pack::new(&[255; 90]).is_none());
+        assert!(Pack::new(b"GCS1\xff\xff\xff\xff\0\0").is_none());
+    }
 }

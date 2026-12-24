@@ -26,6 +26,7 @@ pub mod text;
 #[cfg(feature = "write")]
 mod write;
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use coder::{Bit, Coder, Num, Tree, NEW};
 pub use read::{Info, Pack, Part, Unpacker};
@@ -59,15 +60,35 @@ struct State {
     relative: bool,
 }
 
+/// Some lines of a stroke that is there for all
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Piece {
+    stroke: u32,
+    from: u32,
+    count: u32,
+}
+
 /// One line of G-code, or several in the case of a stroke
 #[derive(Clone, Debug, PartialEq)]
 enum Op {
     End,
     Text(Vec<u8>),
     /// `G0` or `G1`, then the speed, the place, the height and how far the extruder turns in 0.01 microns, if there
-    Move { draws: bool, speed: Option<u32>, to: Option<P>, z: Option<i32>, turn: Option<i64> },
-    /// One that is stored for all, or one of its own, and at which of its lines the speed changes
-    Stroke { all: Option<u32>, own: Stroke, speeds: Vec<(u32, u32)>, off: Vec<(u32, i64)> },
+    Move {
+        draws: bool,
+        speed: Option<u32>,
+        to: Option<P>,
+        z: Option<i32>,
+        turn: Option<i64>,
+    },
+    /// One of its own, or some lines of one that is stored for all. Then at which of its lines the speed changes, and
+    /// where the extruder's number is not what it should be
+    Stroke {
+        all: Option<Piece>,
+        own: Stroke,
+        speeds: Vec<(u32, u32)>,
+        off: Vec<(u32, i64)>,
+    },
 }
 
 /// The last ones used, the latest first: most things come again soon
@@ -100,6 +121,8 @@ struct Way {
     signs: usize,
     size: [usize; 2],
     before: [usize; 2],
+    /// Whether the last ones went where one went before
+    hits: usize,
 }
 
 /// Everything that is learned on the way. Each part begins with a new one.
@@ -110,6 +133,7 @@ struct Model {
     flags: [[Tree<16>; 2]; 2],
     speeds: Recent<u32>,
     new_speed: Num,
+    paths: Paths,
     x: Sizes,
     y: Sizes,
     signs: Signs,
@@ -119,10 +143,13 @@ struct Model {
     flows: Recent<u64>,
     same_flow: [Flag; 4],
     count: [Num; 2],
-    texts: Recent<Vec<u8>>,
-    words: Words,
+    texts: Texts,
     shared: [Flag; 2],
-    next: Num,
+    goes_on: [Flag; 2],
+    jump: Num,
+    aside: [Flag; 2],
+    ends: [Flag; 2],
+    part: [Num; 2],
     changes: [Flag; 4],
     any_off: Flag,
     off: Num,
@@ -184,6 +211,60 @@ impl Words {
     }
 }
 
+/// Lines that are no moves. They mostly come in the same order again.
+#[derive(Default)]
+struct Texts {
+    seen: Vec<Vec<u8>>,
+    recent: Recent<u32>,
+    new: Words,
+    /// How many of the last lines back there is one that begins the same way, and for how many letters
+    like: Tree<8>,
+    begins: Num,
+    /// The numbers of the last one and the one before
+    last: [u32; 2],
+    /// What came after a line, and after two
+    after: BTreeMap<[u32; 2], u32>,
+    right: [Flag; 8],
+    history: usize,
+}
+const ANY: u32 = u32::MAX;
+impl Texts {
+    fn code<C: Coder>(&mut self, c: &mut C, t: &[u8]) -> Vec<u8> {
+        let k = self.seen.iter().rposition(|s| s == t).map_or(ANY, |k| k as u32);
+        let [one, two] = [[self.last[0], ANY], self.last].map(|key| self.after.get(&key).copied());
+        let guess = two.or(one);
+        let hit = guess.is_some_and(|g| self.right[self.history].code(c, g == k));
+        let k = if hit {
+            guess.unwrap()
+        } else {
+            let (new, seen, like, begins) = (&mut self.new, &mut self.seen, &mut self.like, &mut self.begins);
+            self.recent.code(c, 0, &k, |c| {
+                let same = |s: &[u8]| s.iter().zip(t).take_while(|(a, b)| a == b).count();
+                let back = seen.iter().rev().take(8).map(|s| same(s)).enumerate();
+                let (back, _) = back.fold((0, 0), |a, b| if b.1 > a.1 { b } else { a });
+                let mut line = Vec::new();
+                if !seen.is_empty() {
+                    let back = like.code(c, back as u32) as usize;
+                    let from = &seen[seen.len().saturating_sub(back + 1)];
+                    let n = begins.code(c, same(from) as u64) as usize;
+                    line.extend_from_slice(&from[..n.min(from.len())]);
+                }
+                let rest = new.code(c, t.get(line.len()..).unwrap_or(&[]));
+                line.extend_from_slice(&rest);
+                seen.push(line);
+                seen.len() as u32 - 1
+            })
+        };
+        if guess.is_some() {
+            self.history = (self.history << 1 | hit as usize) & 7;
+        }
+        self.after.insert([self.last[0], ANY], k);
+        self.after.insert(self.last, k);
+        self.last = [k, self.last[0]];
+        self.seen.get(k as usize).cloned().unwrap_or_default()
+    }
+}
+
 fn fold(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64
 }
@@ -191,8 +272,40 @@ fn unfold(v: u64) -> i64 {
     (v >> 1) as i64 ^ -((v & 1) as i64)
 }
 
+/// Where a line went from a spot the last time: on many parts one layer is like the one below.
+struct Paths(Vec<(P, P)>, [Flag; 16]);
+const PATHS: usize = 4096;
+impl Default for Paths {
+    fn default() -> Paths {
+        Paths(alloc::vec![(P { x: i32::MIN, y: 0 }, P::default()); PATHS], Default::default())
+    }
+}
+fn spot(p: P) -> usize {
+    ((p.x as u32).wrapping_mul(0x9E37_79B1) ^ (p.y as u32).wrapping_mul(0x85EB_CA77)) as usize >> 20 & (PATHS - 1)
+}
+
 impl Model {
     fn point<C: Coder>(&mut self, c: &mut C, w: &mut Way, from: P, to: P) -> P {
+        let k = spot(from);
+        let (key, last) = self.paths.0[k];
+        if key == from {
+            let hit = self.paths.1[w.hits].code(c, to == last);
+            w.hits = (w.hits << 1 | hit as usize) & 15;
+            if hit {
+                *w = self.way(w, from, last);
+                return last;
+            }
+        }
+        let to = self.fresh(c, w, from, to);
+        self.paths.0[k] = (from, to);
+        to
+    }
+    fn way(&self, w: &Way, from: P, to: P) -> Way {
+        let d = [to.x.wrapping_sub(from.x), to.y.wrapping_sub(from.y)];
+        let signs = (w.signs << 2 | ((d[0] < 0) as usize) << 1 | (d[1] < 0) as usize) & 15;
+        Way { signs, size: d.map(|v| Num::bits(v.unsigned_abs() as u64)), before: w.size, ..*w }
+    }
+    fn fresh<C: Coder>(&mut self, c: &mut C, w: &mut Way, from: P, to: P) -> P {
         let d = [to.x.wrapping_sub(from.x), to.y.wrapping_sub(from.y)];
         let near = |n: usize| (n / 2).min(SIZES - 1);
         let x = self.x.0[near(w.before[0])].code(c, d[0].unsigned_abs() as u64) as u32;
@@ -203,7 +316,8 @@ impl Model {
         let s = &mut self.signs.0[w.signs];
         let sx = x != 0 && c.bit(&mut s[0], d[0] < 0);
         let sy = y != 0 && c.bit(&mut s[1 + sx as usize], d[1] < 0);
-        *w = Way { signs: (w.signs << 2 | (sx as usize) << 1 | sy as usize) & 15, size: [nx, ny], before: w.size };
+        *w =
+            Way { signs: (w.signs << 2 | (sx as usize) << 1 | sy as usize) & 15, size: [nx, ny], before: w.size, ..*w };
         let signed = |v: u32, minus: bool| if minus { (v as i32).wrapping_neg() } else { v as i32 };
         P { x: from.x.wrapping_add(signed(x, sx)), y: from.y.wrapping_add(signed(y, sy)) }
     }
@@ -239,14 +353,32 @@ impl Model {
         out
     }
 
-    fn text<C: Coder>(&mut self, c: &mut C, t: &[u8]) -> Vec<u8> {
-        let words = &mut self.words;
-        self.texts.code(c, 0, &t.to_vec(), |c| words.code(c, t))
+    /// Which lines of the strokes for all. `next`: the ones that would come next, `all`: how many lines each stroke has
+    fn piece<C: Coder>(&mut self, c: &mut C, next: &mut Piece, all: &[usize], v: Piece) -> Piece {
+        let mut p = Piece { count: 0, ..*next };
+        let context = (next.from > 0) as usize;
+        if !self.goes_on[context].code(c, (v.stroke, v.from) == (next.stroke, next.from)) {
+            let k = self.jump.code(c, fold(v.stroke as i64 - next.stroke as i64));
+            p.stroke = (next.stroke as i64).wrapping_add(unfold(k)) as u32;
+            p.from = 0;
+            if self.aside[0].code(c, v.from > 0) {
+                p.from = self.part[0].code(c, v.from as u64) as u32;
+            }
+        }
+        let left = all.get(p.stroke as usize).map_or(0, |n| (*n as u32).saturating_sub(p.from));
+        p.count = left;
+        if left > 1 && !self.ends[(p.from > 0) as usize].code(c, v.count == left) {
+            p.count = (self.part[1].code(c, v.count as u64) as u32).min(left);
+        }
+        *next = Piece { stroke: p.stroke, from: p.from.saturating_add(p.count), count: 0 };
+        if p.count == left {
+            *next = Piece { stroke: p.stroke.wrapping_add(1), ..Default::default() };
+        }
+        p
     }
 
-    /// `at`: where the printer is, `next`: the stroke for all that would come next, `all`: how many lines each of them
-    /// has
-    fn op<C: Coder>(&mut self, c: &mut C, at: &State, next: &mut u32, all: &dyn Fn(u32) -> usize, op: &Op) -> Op {
+    /// `at`: where the printer is. For the others see `piece`.
+    fn op<C: Coder>(&mut self, c: &mut C, at: &State, next: &mut Piece, all: &[usize], op: &Op) -> Op {
         let kind = match op {
             Op::End => 0,
             Op::Text(_) => 1,
@@ -257,7 +389,7 @@ impl Model {
         self.last = (self.last << 2 | kind as usize) & 7;
         match kind {
             0 => Op::End,
-            1 => Op::Text(self.text(c, if let Op::Text(t) = op { t } else { &[] })),
+            1 => Op::Text(self.texts.code(c, if let Op::Text(t) = op { t } else { &[] })),
             2 => {
                 let (draws, speed, to, z, turn) = match op {
                     Op::Move { draws, speed, to, z, turn } => (*draws, *speed, *to, *z, *turn),
@@ -287,15 +419,9 @@ impl Model {
                     _ => (none.0, &none.1, &none.2, &none.3),
                 };
                 let from_all = self.shared[0].code(c, shared.is_some());
-                let shared = from_all.then(|| {
-                    let k = self.next.code(c, fold(shared.unwrap_or(0) as i64 - *next as i64));
-                    (*next as i64).wrapping_add(unfold(k)) as u32
-                });
+                let shared = from_all.then(|| self.piece(c, next, all, shared.unwrap_or_default()));
                 let own = if from_all { Stroke::default() } else { self.stroke(c, at.at, own) };
-                let n = shared.map_or(own.to.len(), all);
-                if let Some(k) = shared {
-                    *next = k.wrapping_add(1);
-                }
+                let n = shared.map_or(own.to.len(), |p| p.count as usize);
                 let (mut out, mut k, mut before) = (Vec::new(), 0, 0);
                 for line in 0..n as u32 {
                     let here = speeds.get(k).filter(|s| s.0 == line);
@@ -319,7 +445,7 @@ impl Model {
                             break;
                         }
                         let (line, by) = off.get(k).copied().unwrap_or((last, 0));
-                        last += self.off.code(c, (line - last) as u64) as u32;
+                        last = last.wrapping_add(self.off.code(c, (line - last) as u64) as u32);
                         wrong.push((last, unfold(self.off.code(c, fold(by)))));
                     }
                 }

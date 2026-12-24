@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 miniz_oxide = "0.8"
-gcode-pack = { path = "../../crates/gcode-pack" }
+gcode-pack = { path = "../../crates/gcode-pack", features = ["threads"] }
 cura-settings = { path = "../../crates/cura-settings" }
 cura-engine = { path = "../../crates/cura-engine" }
 serde_json = { version = "1", features = ["preserve_order"] }

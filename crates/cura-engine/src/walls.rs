@@ -1,11 +1,11 @@
 //! From an outline to its walls: CuraEngine's `WallToolPaths`, `MendedShape` and
 //! `ExtrusionLineStitcher`.
 
-use crate::memo::{self, Key};
 use crate::arachne::{self, Junction, Line};
 use crate::beading::Strategy;
 use crate::dump;
 use crate::geo::*;
+use crate::memo::{self, Key};
 
 /// The settings that shape walls, in microns.
 #[derive(Clone, Copy, Debug)]

@@ -1,11 +1,11 @@
 //! Fill patterns: CuraEngine's `Infill`, its zigzag connectors and its curved patterns, step for step.
 
-use crate::memo::{self, Key};
 use crate::arachne::Line;
 use crate::cross::Cross;
 use crate::dump;
 use crate::geo::*;
 use crate::lightning::Trees;
+use crate::memo::{self, Key};
 use crate::rand::Rand;
 use crate::walls::{self, WallSettings};
 use std::f64::consts::PI;

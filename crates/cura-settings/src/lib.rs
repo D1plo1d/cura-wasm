@@ -123,13 +123,8 @@ fn text(j: &Json, k: &str) -> String {
 
 impl Definition {
     pub fn new(base: &Json) -> Result<Definition, String> {
-        let mut d = Definition {
-            settings: vec![],
-            categories: vec![],
-            index: HashMap::new(),
-            fields: vec![],
-            global: vec![],
-        };
+        let mut d =
+            Definition { settings: vec![], categories: vec![], index: HashMap::new(), fields: vec![], global: vec![] };
         for (key, c) in base["settings"].as_object().ok_or("no settings")? {
             d.categories.push(Category { key: key.clone(), label: text(c, "label") });
             d.walk(&c["children"], key, 0)?;
@@ -392,7 +387,12 @@ impl Printer {
         if let Some(v) = j["variants"].as_array().into_iter().flatten().find(|v| v["name"] == c.variant.as_str()) {
             out.variant = Layer::from_json(&v["values"])?;
         }
-        for (k, from) in [("material_type", "type"), ("material_brand", "brand"), ("filament_type", "type"), ("filament_colour", "color")] {
+        for (k, from) in [
+            ("material_type", "type"),
+            ("material_brand", "brand"),
+            ("filament_type", "type"),
+            ("filament_colour", "color"),
+        ] {
             out.notes.insert(k.into(), material[from].clone());
         }
         Ok(out)

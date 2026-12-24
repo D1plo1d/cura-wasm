@@ -204,7 +204,7 @@ impl Tower {
             let part = step / ARC as f64;
             let corner = |s: usize, k: usize| {
                 let angle = wrap(s as f64 * step + k as f64 * part);
-                on_circle(self.middle, if s % 2 == 0 { a } else { b }, angle)
+                on_circle(self.middle, if s.is_multiple_of(2) { a } else { b }, angle)
             };
             let p = (0..spokes).flat_map(|s| (0..=ARC).map(move |k| (s, k))).map(|(s, k)| corner(s, k)).collect();
             Loose { p, ends: Ends::Polygon }

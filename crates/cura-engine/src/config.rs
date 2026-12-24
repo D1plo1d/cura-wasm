@@ -265,7 +265,9 @@ impl Configs {
         let (base, middle, top) = (of(by.raft_base), of(by.raft_middle), of(by.raft_top));
         let (infill, roof, bottom) = (of(by.support_infill), of(by.support_roof), of(by.support_bottom));
         let mut out = Configs {
-            travel: each(&|_, c| Config::new(Travel, 0, 0, 0.0, [c.speed_travel, c.acceleration_travel, c.jerk_travel])),
+            travel: each(&|_, c| {
+                Config::new(Travel, 0, 0, 0.0, [c.speed_travel, c.acceleration_travel, c.jerk_travel])
+            }),
             skirt: each(&|n, c| {
                 s.make(
                     Skirt,

@@ -53,7 +53,8 @@ impl Pack {
     pub fn unpack(&self, data: &[u8], file: usize) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         for p in &self.parts {
-            let mut u = Unpacker::new(data.get(p.all.clone())?, data.get(p.own.get(file)?.0.clone())?, &self.files[file]);
+            let mut u =
+                Unpacker::new(data.get(p.all.clone())?, data.get(p.own.get(file)?.0.clone())?, &self.files[file]);
             while u.next(&mut out) {}
         }
         // The last line may be without an end.
@@ -65,7 +66,8 @@ impl Pack {
     }
 
     pub(crate) fn code<C: Coder>(&self, c: &mut C, mut at: usize) -> Pack {
-        let (mut n, mut size, mut words) = (Num::default(), [Num::default(), Num::default(), Num::default()], Words::default());
+        let (mut n, mut size, mut words) =
+            (Num::default(), [Num::default(), Num::default(), Num::default()], Words::default());
         let mut out = Pack::default();
         let none = Info::default();
         for k in 0..n.code(c, self.files.len() as u64) as usize {
@@ -113,10 +115,12 @@ impl Pack {
 /// Gives the G-code of a part line by line.
 pub struct Unpacker<'a> {
     all: Vec<Stroke>,
+    /// How many lines each of them has
+    lines: Vec<usize>,
     c: Reader<'a>,
     model: Model,
     state: State,
-    next: u32,
+    next: Piece,
     areas: &'a [f64],
 }
 
@@ -126,24 +130,23 @@ impl<'a> Unpacker<'a> {
         let all = strokes(&mut c, &[]);
         let mut c = Reader::new(own);
         let state = State::default().code(&mut c);
-        Unpacker { all, c, model: Model::default(), state, next: 0, areas: &info.areas }
+        let lines = all.iter().map(|s| s.to.len()).collect();
+        Unpacker { all, lines, c, model: Model::default(), state, next: Piece::default(), areas: &info.areas }
     }
 
     /// Adds the next lines, or says that there are no more.
     pub fn next(&mut self, out: &mut Vec<u8>) -> bool {
-        let all = &self.all;
-        let lines = |k: u32| all.get(k as usize).map_or(0, |s| s.to.len());
-        let op = self.model.op(&mut self.c, &self.state, &mut self.next, &lines, &Op::End);
+        let op = self.model.op(&mut self.c, &self.state, &mut self.next, &self.lines, &Op::End);
         if self.c.over() || op == Op::End {
             return false;
         }
-        self.state.write(&op, all, self.areas, out);
+        self.state.write(&op, &self.all, self.areas, out);
         true
     }
 }
 
 /// The strokes that are there for all printers
-pub(crate) fn strokes<C: Coder>(c: &mut C, all: &[&Stroke]) -> Vec<Stroke> {
+pub(crate) fn strokes<C: Coder>(c: &mut C, all: &[Stroke]) -> Vec<Stroke> {
     let (mut m, mut n, mut at) = (Model::default(), Num::default(), P::default());
     let mut out = Vec::new();
     let none = Stroke::default();
@@ -151,7 +154,7 @@ pub(crate) fn strokes<C: Coder>(c: &mut C, all: &[&Stroke]) -> Vec<Stroke> {
         if c.over() {
             break;
         }
-        let s = all.get(k).copied().unwrap_or(&none);
+        let s = all.get(k).unwrap_or(&none);
         let from = m.point(c, &mut Way::default(), at, s.from);
         let s = m.stroke(c, from, s);
         at = s.to.last().copied().unwrap_or(from);
@@ -206,16 +209,19 @@ impl State {
                 out.push(b'\n');
             }
             Op::Stroke { all: k, own, speeds, off } => {
-                let s = k.map_or(own, |k| all.get(k as usize).unwrap_or(own));
+                let (s, some) = match k.and_then(|k| Some((all.get(k.stroke as usize)?, k))) {
+                    Some((s, k)) => (s, k.from as usize..k.from.saturating_add(k.count) as usize),
+                    None => (own, 0..own.to.len()),
+                };
                 let area = areas.get(self.nozzle as usize).copied().unwrap_or(1.0);
                 let (mut speeds, mut off) = (speeds.iter().peekable(), off.iter().peekable());
-                for (k, p) in s.to.iter().enumerate() {
+                for (k, (n, p)) in s.to.iter().enumerate().skip(some.start).take(some.len()).enumerate() {
                     out.extend_from_slice(start(!s.flow.is_empty()));
                     if let Some(f) = speeds.next_if(|f| f.0 as usize == k) {
                         speed(out, f.1);
                     }
                     place(out, *p);
-                    if let Some(flow) = s.flow.get(k) {
+                    if let Some(flow) = s.flow.get(n) {
                         out.extend_from_slice(b" E");
                         let mut v = self.turned(f64::from_bits(*flow) / area * long(self.at, *p, 0));
                         if let Some(o) = off.next_if(|o| o.0 as usize == k) {

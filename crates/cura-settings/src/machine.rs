@@ -146,12 +146,7 @@ impl Scope for View<'_, '_> {
     fn nozzles(&self, key: &str) -> Result<Vec<Value>, String> {
         let key = self.index(key)? as u16;
         let how = if self.default() { How::Default } else { How::Raw };
-        let all = (0..self.machine.nozzles.len()).map(|n| Node {
-            who: Who::Nozzle(n as u8),
-            key,
-            context: None,
-            how,
-        });
+        let all = (0..self.machine.nozzles.len()).map(|n| Node { who: Who::Nozzle(n as u8), key, context: None, how });
         let all: Vec<_> = all.map(|n| self.machine.need(n)).collect();
         let mut out = vec![];
         for v in all {
@@ -217,7 +212,11 @@ impl<'a> Machine<'a> {
             Who::Nozzle(n) => {
                 let l = &self.nozzles[n as usize];
                 let user = (!default).then_some(&l.user);
-                let found = user.into_iter().chain([&l.quality, &l.material, &l.variant]).find(|l| of(l)).map(|l| (&l.0[key], true));
+                let found = user
+                    .into_iter()
+                    .chain([&l.quality, &l.material, &l.variant])
+                    .find(|l| of(l))
+                    .map(|l| (&l.0[key], true));
                 let train = self.printer.trains.get(n as usize).and_then(|t| t.fields.get(&i));
                 found.or_else(|| train.and_then(own)).or_else(|| self.raw(Who::Printer, i, default))
             }
@@ -336,7 +335,8 @@ impl<'a> Machine<'a> {
                 if !self.per_nozzle(n.who, i) {
                     return ask(Who::Printer, n.context);
                 }
-                let mut c = n.context.unwrap_or(Context { root: n.who, position: None, original: None, default: false });
+                let mut c =
+                    n.context.unwrap_or(Context { root: n.who, position: None, original: None, default: false });
                 let p = match c.position {
                     Some(p) => p,
                     None => self.limit(n.who, i, Some(c))?,
@@ -354,7 +354,8 @@ impl<'a> Machine<'a> {
                 raw(n.who, Some(c))
             }
             Who::Object(o) => {
-                let mut c = n.context.unwrap_or(Context { root: n.who, position: None, original: None, default: false });
+                let mut c =
+                    n.context.unwrap_or(Context { root: n.who, position: None, original: None, default: false });
                 if !self.objects[o as usize].changes.has(&d.settings[i].key) {
                     let mut p = self.limit(n.who, i, Some(c))?;
                     if p == -1 {

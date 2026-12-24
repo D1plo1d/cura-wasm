@@ -20,8 +20,8 @@ mod heat;
 pub mod infill;
 mod interlock;
 mod layer_plan;
-mod memo;
 mod lightning;
+mod memo;
 pub mod mesh;
 mod order;
 mod outlines;
@@ -89,11 +89,7 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
 
 /// Slices models for several printers at once. What comes out the same for some of them is worked out only once. Each
 /// gets just what it would get alone, though not with the models in the middle of its bed: see `spots`.
-pub fn slice_for_all(
-    models: &[Placed],
-    printers: &[cfg::Settings],
-    progress: Progress,
-) -> Vec<Result<Output, String>> {
+pub fn slice_for_all(models: &[Placed], printers: &[cfg::Settings], progress: Progress) -> Vec<Result<Output, String>> {
     let mut timer = now();
     let spots = spots(models, printers);
     let own: Vec<&Map<String, Json>> = models.iter().map(|m| &m.own).collect();
@@ -192,7 +188,11 @@ fn spots(models: &[Placed], printers: &[cfg::Settings]) -> Vec<Spot> {
             let wide = c.support_enable || s.extruders.iter().any(|e| Cfg::new(e).support_enable);
             // Belts and beds counted from their middle stay as they are.
             let far = if c.machine_shape == "elliptic" { half[0].min(half[1]) / 2f64.sqrt() } else { f64::MAX };
-            (c.belt.is_none() && !c.machine_center_is_zero).then_some(Bed { half: [half[0], half[1], far], clips: clips.collect(), room: if wide { 40.0 } else { 10.0 } })
+            (c.belt.is_none() && !c.machine_center_is_zero).then_some(Bed {
+                half: [half[0], half[1], far],
+                clips: clips.collect(),
+                room: if wide { 40.0 } else { 10.0 },
+            })
         })
         .collect();
     // How far the models may go from the middle of a bed, with some room for a brim
@@ -225,9 +225,10 @@ fn spots(models: &[Placed], printers: &[cfg::Settings]) -> Vec<Spot> {
                 let reach = b.half[k].min(b.half[2]);
                 room = room.min(low[k] + s.by[k] + reach).min(reach - high[k] - s.by[k]);
             }
-            let clear = b.clips.iter().all(|c| {
-                (0..2).any(|k| c[k] > high[k] + s.by[k] + b.room || c[k + 2] < low[k] + s.by[k] - b.room)
-            });
+            let clear = b
+                .clips
+                .iter()
+                .all(|c| (0..2).any(|k| c[k] > high[k] + s.by[k] + b.room || c[k + 2] < low[k] + s.by[k] - b.room));
             s.roomy = room > b.room && clear;
             s
         })
@@ -337,8 +338,7 @@ fn ground(
         return Err("There is nothing to slice.".into());
     };
     let high = real(&meshes, |m| [m.max.x, m.max.y, m.max.z], i32::max).unwrap()[2] as C;
-    let mut own: Vec<Map<String, Json>> =
-        models.iter().zip(&whole).filter(|m| *m.1).map(|m| m.0.own.clone()).collect();
+    let mut own: Vec<Map<String, Json>> = models.iter().zip(&whole).filter(|m| *m.1).map(|m| m.0.own.clone()).collect();
     for (k, p) in paints.clone().iter().enumerate() {
         let Some(p) = p else { continue };
         let (material, held) = paint::bodies(&meshes[k], &cs.models[k], p, cs.nozzles.len());
@@ -387,7 +387,6 @@ fn ground(
         heights.each = outlines::adaptive(&real, c, tolerance(c));
         n = heights.each.len();
     }
-    let mut n = n;
     if n == 0 {
         return Err("The model lies below the bed.".into());
     }
@@ -447,7 +446,8 @@ fn ground(
     }
     let mut at = 0..kept.len();
     if kept.len() < outlines.len() {
-        (outlines, open) = kept.iter().map(|&k| (std::mem::take(&mut outlines[k]), std::mem::take(&mut open[k]))).unzip();
+        (outlines, open) =
+            kept.iter().map(|&k| (std::mem::take(&mut outlines[k]), std::mem::take(&mut open[k]))).unzip();
         sights = kept.iter().map(|&k| std::mem::take(&mut sights[k])).collect();
         names = kept.iter().map(|&k| std::mem::take(&mut names[k])).collect();
         own = kept.iter().map(|&k| std::mem::take(&mut own[k])).collect();
@@ -483,9 +483,7 @@ fn ground(
         .iter()
         .zip(&open)
         .zip(&cs.models)
-        .map(|((o, open), c)| {
-            o.par_iter().zip(open).map(|(s, open)| areas::parts_of(s, open, c)).collect()
-        })
+        .map(|((o, open), c)| o.par_iter().zip(open).map(|(s, open)| areas::parts_of(s, open, c)).collect())
         .collect();
     drop((outlines, open));
     for (rank, &k) in order.iter().enumerate() {
@@ -543,7 +541,20 @@ fn ground(
     let painted_support = cs.painted_support;
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Ok(Ground { own, painted_support, names, belt, heights, layers, all, places, wrong_places, support, support_top, id })
+    Ok(Ground {
+        own,
+        painted_support,
+        names,
+        belt,
+        heights,
+        layers,
+        all,
+        places,
+        wrong_places,
+        support,
+        support_top,
+        id,
+    })
 }
 
 /// The rest: what holds the print to the bed, the order of everything, and the G-code
@@ -580,7 +591,10 @@ fn print(
     }
     match c.adhesion_type.as_str() {
         "skirt" | "brim" => {
-            tops.iter_mut().enumerate().filter(|t| by.skirt.is_none_or(|s| s == t.0)).for_each(|t| *t.1 = (*t.1).max(0));
+            tops.iter_mut()
+                .enumerate()
+                .filter(|t| by.skirt.is_none_or(|s| s == t.0))
+                .for_each(|t| *t.1 = (*t.1).max(0));
         }
         "raft" => {
             for (n, least) in [(by.raft_base, -raft), (by.raft_middle, 1 - raft), (by.raft_top, -1)] {

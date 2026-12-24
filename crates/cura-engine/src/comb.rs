@@ -1,9 +1,9 @@
 //! Travel that stays inside what has been printed, or goes around it: CuraEngine's `Comb`,
 //! `LinePolygonsCrossings` and what they need of `PolygonUtils`, step for step.
 
+use crate::geo::*;
 use crate::memo::{self, Key};
 use std::sync::Arc;
-use crate::geo::*;
 
 /// Outlines and a grid to find their sides by place: `createLocToLineGrid`
 #[derive(Default)]
@@ -667,8 +667,7 @@ impl<'a> Comb<'a> {
     fn need_outside(&mut self) {
         if self.outside.is_empty() {
             let all = (self.outlines)(self.supports);
-            self.outside =
-                memo::once(|| Key::new(7).num(self.avoid as u64).shape(&all), || all.offset(self.avoid));
+            self.outside = memo::once(|| Key::new(7).num(self.avoid as u64).shape(&all), || all.offset(self.avoid));
         }
     }
     fn need_outside_edges(&mut self) {
