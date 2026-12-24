@@ -157,7 +157,7 @@ pub fn slice_for_all(jobs: &[Job], progress: Progress) -> Vec<Result<Output, Str
     };
     // A printer has stretches with work for only one core, which others can fill. Each needs memory, so not all at once.
     let threads = rayon::current_num_threads();
-    let most = if cfg!(target_arch = "wasm32") { threads / 2 } else { threads }.clamp(1, 4);
+    let most = if cfg!(target_arch = "wasm32") { threads.div_ceil(2).min(4) } else { threads.min(8) }.max(1);
     let next = AtomicU32::new(0);
     let done: Vec<Vec<_>> = (0..most)
         .into_par_iter()

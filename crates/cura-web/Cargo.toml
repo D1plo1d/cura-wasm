@@ -20,7 +20,6 @@ wasm-bindgen = "0.2.130"
 
 # Only pulled in for random numbers that nothing here depends on.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3", default-features = false }
 
 [lints]
 workspace = true
