@@ -266,19 +266,56 @@ pub struct Mesh {
     /// Which triangles meet at each corner: where its list starts, and the lists
     start: Vec<u32>,
     faces: Vec<u32>,
+    /// Where on a picture the corners of each triangle are, if anything is painted on it
+    pub on: Vec<[[f32; 2]; 3]>,
     pub min: Point3,
     pub max: Point3,
 }
 
 impl Mesh {
+    /// Leaves only the box around it.
+    pub fn empty(&mut self) {
+        *self = Mesh {
+            v: vec![],
+            f: vec![],
+            other: vec![],
+            start: vec![],
+            faces: vec![],
+            on: vec![],
+            min: self.min,
+            max: self.max,
+        };
+    }
     /// Corners within 30 microns of each other become one, as in CuraEngine.
     pub fn new(corners: impl Iterator<Item = [f64; 3]>) -> Mesh {
+        Mesh::painted(corners, &[])
+    }
+    /// `on`: where on a picture each corner is
+    pub fn painted(corners: impl Iterator<Item = [f64; 3]>, on: &[[f32; 2]]) -> Mesh {
+        let mut m = Mesh::build(corners.map(|p| p.map(micron)), on);
+        m.other = (0..m.f.len())
+            .into_par_iter()
+            .with_min_len(4096)
+            .map(|i| {
+                let c = m.f[i];
+                std::array::from_fn(|k| m.across(c[k], c[(k + 1) % 3], i as u32, c[(k + 2) % 3]))
+            })
+            .collect();
+        m
+    }
+    /// One that CuraEngine made itself and forgets to `finish`. It takes the first triangle for the neighbour of all.
+    pub fn loose(corners: impl Iterator<Item = [C; 3]>) -> Mesh {
+        let mut m = Mesh::build(corners, &[]);
+        m.other = vec![[0; 3]; m.f.len()];
+        m
+    }
+    fn build(corners: impl Iterator<Item = [C; 3]>, on: &[[f32; 2]]) -> Mesh {
         const MELD: C = 30;
         let mut v: Vec<Point3> = vec![];
         let mut cells: FxMap<u32, smallvec::SmallVec<[u32; 2]>> = FxMap::default();
         let mut ids: Vec<u32> = vec![];
         for p in corners {
-            let [x, y, z] = p.map(|c| micron(c).clamp(-1_000_000_000, 1_000_000_000) as i32);
+            let [x, y, z] = p.map(|c| c.clamp(-1_000_000_000, 1_000_000_000) as i32);
             // `pointHash`, which also says who may be compared with whom
             let cell = [x, y, z].map(|c| (c as C + MELD / 2) / MELD);
             let list = cells.entry((cell[0] ^ (cell[1] << 10) ^ (cell[2] << 20)) as u32).or_default();
@@ -295,11 +332,10 @@ impl Mesh {
                 }
             });
         }
-        let f: Vec<[u32; 3]> = ids
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .filter(|c| c[0] != c[1] && c[1] != c[2] && c[2] != c[0])
-            .collect();
+        let whole = |c: &[u32]| c[0] != c[1] && c[1] != c[2] && c[2] != c[0];
+        let f: Vec<[u32; 3]> = ids.chunks_exact(3).filter(|c| whole(c)).map(|c| [c[0], c[1], c[2]]).collect();
+        let on = ids.chunks_exact(3).zip(on.chunks_exact(3)).filter(|c| whole(c.0)).map(|c| [c.1[0], c.1[1], c.1[2]]);
+        let on = on.collect();
         let mut start = vec![0u32; v.len() + 1];
         f.iter().flatten().for_each(|&i| start[i as usize + 1] += 1);
         for i in 1..start.len() {
@@ -317,16 +353,7 @@ impl Mesh {
             v.iter().fold(Point3 { x: s, y: s, z: s }, |a, p| Point3 { x: g(a.x, p.x), y: g(a.y, p.y), z: g(a.z, p.z) })
         };
         let (min, max) = (fold(i32::min, i32::MAX), fold(i32::max, i32::MIN));
-        let mut m = Mesh { v, f, other: vec![], start, faces, min, max };
-        m.other = (0..m.f.len())
-            .into_par_iter()
-            .with_min_len(4096)
-            .map(|i| {
-                let c = m.f[i];
-                std::array::from_fn(|k| m.across(c[k], c[(k + 1) % 3], i as u32, c[(k + 2) % 3]))
-            })
-            .collect();
-        m
+        Mesh { v, f, other: vec![], start, faces, on, min, max }
     }
 
     /// The triangles that meet at a corner
@@ -364,6 +391,16 @@ impl Mesh {
             }
         }
         best.1
+    }
+    /// `expandXY` for the box around it
+    pub fn grow(&mut self, by: i32) {
+        let (a, b) = (&mut self.min, &mut self.max);
+        (a.x, a.y, b.x, b.y) = (a.x - by, a.y - by, b.x + by, b.y + by);
+        if a.x > b.x || a.y > b.y {
+            // Nothing is left of it.
+            (a.x, a.y, a.z) = (i32::MAX, i32::MAX, i32::MAX);
+            (b.x, b.y, b.z) = (i32::MIN, i32::MIN, i32::MIN);
+        }
     }
 
     pub fn shift(&mut self, x: C, y: C, z: C) {

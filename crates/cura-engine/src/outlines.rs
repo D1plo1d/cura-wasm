@@ -1,7 +1,7 @@
 //! What is done to the model and its outlines before there are walls: layers of varying height, molds, and overhangs
 //! that are filled in below.
 
-use crate::cfg::Cfg;
+use crate::cfg::{Cfg, Cfgs};
 use crate::clipper::Fill;
 use crate::geo::*;
 use crate::mesh::{micron, Mesh};
@@ -10,7 +10,7 @@ use crate::walls::radians;
 use rayon::prelude::*;
 
 /// `AdaptiveLayerHeights`: where each layer ends and how thick it is. The flatter the surface, the thinner.
-pub fn adaptive(meshes: &[Mesh], c: &Cfg, tolerance: Tolerance) -> Vec<(C, C)> {
+pub fn adaptive(meshes: &[&Mesh], c: &Cfg, tolerance: Tolerance) -> Vec<(C, C)> {
     let (most, step) = (c.adaptive_layer_height_variation, c.adaptive_layer_height_variation_step.max(1));
     let mut allowed = vec![];
     let mut h = c.layer_height + most;
@@ -142,36 +142,117 @@ pub fn conical(layers: &mut [Shape], c: &Cfg) {
     }
 }
 
+/// `AABB3D::hit`, with one of them `d` wider and `up` higher on each side
+pub fn hit(a: &Mesh, b: &Mesh, d: C, up: C) -> bool {
+    let near = |a0: i32, a1: i32, b0: i32, b1: i32, d: C| a1 as C + d >= b0 as C && a0 as C - d <= b1 as C;
+    near(a.min.x, a.max.x, b.min.x, b.max.x, d)
+        && near(a.min.y, a.max.y, b.min.y, b.max.y, d)
+        && near(a.min.z, a.max.z, b.min.z, b.max.z, up)
+}
+/// `AABB3D::hit` for two models
+pub fn touch(a: &Mesh, b: &Mesh) -> bool {
+    hit(a, b, 0, 0)
+}
+
+/// `carveCuttingMeshes`: where one of these lies in others, it gets that part of them, to be printed with its settings.
+pub fn cut(models: &mut [Vec<Shape>], open: &mut [Vec<Vec<Poly>>], cs: &mut [Cfg]) {
+    if !cs.iter().any(|c| c.cutting_mesh) {
+        return;
+    }
+    let n = models.first().map_or(0, Vec::len);
+    // The original looks at what was there before any of these took its part.
+    let all: Vec<Shape> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let mut each = models.iter().zip(&*cs).filter(|m| m.1.printed()).map(|m| &m.0[i]);
+            let first = each.next().cloned().unwrap_or_default();
+            each.fold(first, |a, b| a.union(b))
+        })
+        .collect();
+    for k in 0..models.len() {
+        if !cs[k].cutting_mesh {
+            continue;
+        }
+        let c = &cs[k];
+        let (width, lines) = (c.wall_line_width_0, c.has_surfaces());
+        let mut own = std::mem::take(&mut models[k]);
+        let mut loose = std::mem::take(&mut open[k]);
+        // By layer, all at once
+        let mut others: Vec<Vec<&mut Shape>> = (0..n).map(|_| vec![]).collect();
+        for (_, m) in models.iter_mut().zip(&*cs).enumerate().filter(|(_, m)| m.1.printed() && !m.1.support_mesh) {
+            for (o, s) in others.iter_mut().zip(m.0.iter_mut()) {
+                o.push(s);
+            }
+        }
+        own.par_iter_mut().zip(&mut loose).zip(others).zip(&all).for_each(|(((s, loose), others), all)| {
+            let area = if !lines {
+                *s = s.intersection(all);
+                None
+            } else {
+                if c.magic_mesh_surface_mode == "surface" {
+                    loose.extend(std::mem::take(s).0.into_iter().map(|mut p| {
+                        p.push(p[0]);
+                        p
+                    }));
+                }
+                Some(s.union(&offset_lines(loose, width / 2, MITER)).intersection(all))
+            };
+            let (mut new, mut new_lines) = (Shape::new(), vec![]);
+            for o in others {
+                new.push_all(&s.intersection(o));
+                if lines {
+                    new_lines.extend(o.keep_lines(loose));
+                }
+                *o = o.difference(area.as_ref().unwrap_or(s));
+            }
+            *s = new.merged();
+            if lines {
+                let (left, rings) = stitch_lines(&new_lines, width, 10);
+                *loose = left;
+                s.0.extend(rings);
+            }
+        });
+        (models[k], open[k]) = (own, loose);
+        // From now on it is a model like the others.
+        cs[k].cutting_mesh = false;
+    }
+}
+
 /// `carveMultipleVolumes` and `generateMultipleVolumesOverlap`: what is done where models lie in one another
-pub fn share(models: &mut [Vec<Shape>], meshes: &[Mesh], c: &Cfg) {
-    let hit = |a: &Mesh, b: &Mesh, d: C| {
-        let near = |a0: i32, a1: i32, b0: i32, b1: i32, d: C| a1 as C + d >= b0 as C && a0 as C - d <= b1 as C;
-        near(a.min.x, a.max.x, b.min.x, b.max.x, d)
-            && near(a.min.y, a.max.y, b.min.y, b.max.y, d)
-            && near(a.min.z, a.max.z, b.min.z, b.max.z, 0)
-    };
-    if c.carve_multiple_volumes && c.magic_mesh_surface_mode != "surface" {
-        for i in 1..models.len() {
-            let (before, rest) = models.split_at_mut(i);
-            for (o, _) in before.iter_mut().zip(meshes).filter(|(_, m)| hit(&meshes[i], m, 0)) {
-                rest[0].par_iter_mut().zip(o).enumerate().for_each(|(layer, (a, b))| {
-                    if c.alternate_carve_order && layer % 2 == 0 {
+pub fn share(models: &mut [Vec<Shape>], meshes: &[Mesh], cs: &Cfgs) {
+    let plain = |k: usize| cs.models[k].is_model() && !cs.models[k].support_mesh;
+    if cs.all.carve_multiple_volumes {
+        let mut order: Vec<usize> = (0..models.len()).collect();
+        let rank = |k: usize| cs.models[k].infill_mesh_order;
+        order.sort_by_key(|&k| rank(k));
+        order.retain(|&k| plain(k) && cs.models[k].magic_mesh_surface_mode != "surface");
+        for (n, &i) in order.iter().enumerate() {
+            for &j in order[..n].iter().filter(|&&j| hit(&meshes[i], &meshes[j], 0, 0)) {
+                let turns = cs.all.alternate_carve_order && rank(i) == rank(j);
+                let mut a = std::mem::take(&mut models[i]);
+                a.par_iter_mut().zip(&mut models[j]).enumerate().for_each(|(layer, (a, b))| {
+                    if turns && layer % 2 == 0 {
                         *b = b.difference(a);
                     } else {
                         *a = a.difference(b);
                     }
                 });
+                models[i] = a;
             }
         }
     }
-    let overlap = c.multiple_mesh_overlap;
-    if models.len() < 2 || overlap == 0 {
+    if models.len() < 2 {
         return;
     }
-    let fill = if c.meshfix_union_all { Fill::NonZero } else { Fill::EvenOdd };
     for i in 0..models.len() {
+        let c = &cs.models[i];
+        let overlap = c.multiple_mesh_overlap;
+        if !plain(i) || overlap == 0 {
+            continue;
+        }
+        let fill = if c.meshfix_union_all { Fill::NonZero } else { Fill::EvenOdd };
         let others: Vec<usize> =
-            (0..models.len()).filter(|&j| j != i && hit(&meshes[i], &meshes[j], overlap)).collect();
+            (0..models.len()).filter(|&j| j != i && plain(j) && hit(&meshes[i], &meshes[j], overlap, 0)).collect();
         let new: Vec<Shape> = (0..models[i].len())
             .into_par_iter()
             .map(|layer| {
@@ -185,43 +266,58 @@ pub fn share(models: &mut [Vec<Shape>], meshes: &[Mesh], c: &Cfg) {
 }
 
 /// `Mold`: turns models into what is around them.
-pub fn mold(models: &mut [Vec<Shape>], open: &mut [Vec<Vec<Poly>>], c: &Cfg) {
-    let (width, h) = (c.mold_width, c.layer_height);
-    let inset = ((c.mold_angle / 180.0 * std::f64::consts::PI).tan() * h as f64) as C;
-    let roof = (c.mold_roof_height / h).max(0) as usize;
-    let round = Join::Round;
+pub fn mold(models: &mut [Vec<Shape>], open: &mut [Vec<Vec<Poly>>], cs: &Cfgs) {
+    let h = cs.all.layer_height;
     let n = models.iter().map(Vec::len).max().unwrap_or(0);
-    // Roofs are only for what encloses something.
-    let roofs: Vec<Vec<Shape>> = models
-        .iter()
-        .map(|m| if roof > 0 { m.par_iter().map(|s| s.offset_with(width, round)).collect() } else { vec![] })
-        .collect();
-    // Surfaces become as thick as a line.
-    for (m, open) in models.iter_mut().zip(open) {
-        for (i, (s, o)) in m.iter_mut().zip(open).enumerate().filter(|l| !l.1 .1.is_empty()) {
-            let w = c.first_width(c.wall_line_width_0, i);
-            *s = s.union(&offset_lines(&std::mem::take(o), w / 2, MITER));
-        }
+    let round = Join::Round;
+    struct One {
+        model: usize,
+        inset: C,
+        roof: usize,
+        steep: bool,
+        /// Roofs are only for what encloses something.
+        roofs: Vec<Shape>,
+        wide: Vec<Shape>,
+        above: Shape,
     }
     // What only depends on one layer can be done for all at once.
-    let wide: Vec<Vec<Shape>> =
-        models.iter().map(|m| m.par_iter().map(|s| s.merged().offset_with(width, round)).collect()).collect();
-    let mut above = vec![Shape::new(); models.len()];
+    let mut all: Vec<One> = vec![];
+    for (k, c) in cs.models.iter().enumerate().filter(|m| m.1.mold_enabled) {
+        let (m, width) = (&mut models[k], c.mold_width);
+        let roof = (c.mold_roof_height / h).max(0) as usize;
+        let roofs = if roof > 0 { m.par_iter().map(|s| s.offset_with(width, round)).collect() } else { vec![] };
+        // Surfaces become as thick as a line.
+        for (i, s) in m.iter_mut().enumerate() {
+            let o = open[k].get_mut(i).map(std::mem::take).unwrap_or_default();
+            let w = c.first_width(c.wall_line_width_0, i, c.from.wide_wall_0);
+            *s = if o.is_empty() { s.merged() } else { s.union(&offset_lines(&o, w / 2, MITER)) };
+        }
+        all.push(One {
+            model: k,
+            inset: ((c.mold_angle / 180.0 * std::f64::consts::PI).tan() * h as f64) as C,
+            roof,
+            steep: c.mold_angle >= 90.0,
+            roofs,
+            wide: m.par_iter().map(|s| s.offset_with(width, round)).collect(),
+            above: Shape::new(),
+        });
+    }
     for i in (0..n).rev() {
         let mut own = Shape::new();
-        for (k, m) in models.iter_mut().enumerate().filter(|(_, m)| i < m.len()) {
-            own.push_all(&m[i].merged());
-            let mut s =
-                if c.mold_angle >= 90.0 { wide[k][i].clone() } else { above[k].offset(-inset).union(&wide[k][i]) };
-            if roof > 0 && i > 0 {
-                s = s.union(&roofs[k][i.saturating_sub(roof)]);
+        for o in &mut all {
+            let m = &mut models[o.model];
+            own.push_all(&m[i]);
+            let mut s = if o.steep { o.wide[i].clone() } else { o.above.offset(-o.inset).union(&o.wide[i]) };
+            if o.roof > 0 && i > 0 {
+                s = s.union(&o.roofs[i.saturating_sub(o.roof)]);
             }
             m[i] = s.clone();
-            above[k] = s;
+            o.above = s;
         }
         let own = own.merged();
-        for m in models.iter_mut().filter(|m| i < m.len()) {
-            m[i] = m[i].difference(&own);
+        for o in &all {
+            let s = &mut models[o.model][i];
+            *s = s.difference(&own);
         }
     }
 }

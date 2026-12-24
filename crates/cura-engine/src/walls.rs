@@ -5,6 +5,7 @@ use crate::arachne::{self, Junction, Line};
 use crate::beading::Strategy;
 use crate::dump;
 use crate::geo::*;
+use crate::memo::{self, Key};
 
 /// The settings that shape walls, in microns.
 #[derive(Clone, Copy, Debug)]
@@ -229,6 +230,7 @@ fn drop_specks(list: &mut Vec<Line>) {
     }
 }
 
+#[derive(Clone)]
 pub struct Walls {
     /// The outer wall first
     pub lines: Vec<Vec<Line>>,
@@ -240,6 +242,10 @@ pub fn generate(outline: &Shape, count: usize, inset_0: C, inset_x: C, s: &WallS
     if count == 0 {
         return Walls { lines: vec![], inner: outline.clone() };
     }
+    let key = || Key::new(4).num(count as u64).any(&(inset_0, inset_x, s)).shape(outline);
+    memo::once(key, || make(outline, count, inset_0, inset_x, s))
+}
+fn make(outline: &Shape, count: usize, inset_0: C, inset_x: C, s: &WallSettings) -> Walls {
     dump::shape_here("prem", outline);
     let mended = mend(outline, s);
     dump::shape_here("mend", &mended);

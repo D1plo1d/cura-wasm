@@ -79,7 +79,7 @@ mod tests;
 /// ```
 pub struct Builder<I: InputType> {
     pub(crate) site_events_: Vec<vse::SiteEvent<I>>,
-    circle_events_: vc::CircleEventQueue,
+    circle_events_: vc::CircleEventQueue<I>,
     end_points_: BinaryHeap<vep::EndPointPair<I>>,
     pub(crate) beach_line_: vb::BeachLine<I>,
     // The number of input sites if points and segments are counted as one.
@@ -945,7 +945,7 @@ impl<I: InputType> Builder<I> {
             // new circle event in the circle event queue.
             tln!("added circle event:{:?}", c_event);
 
-            let circle_event_id = self.circle_events_.associate_and_push(c_event);
+            let circle_event_id = self.circle_events_.associate_and_push(c_event, [site1, site2, site3]);
             let bn = self.beach_line_.get_node(&bisector_node)?;
             if let Some(mut bd) = bn.1.get() {
                 bd.set_circle_event_id(Some(circle_event_id));

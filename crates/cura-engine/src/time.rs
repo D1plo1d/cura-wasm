@@ -195,9 +195,10 @@ impl Clock {
             let after = up + flat;
             let time = |v: f64, d: f64| (-v + (v * v - 2.0 * a * -d).max(0.0).sqrt()) / a;
             let sum = &mut sums[c.feature as usize];
-            *sum += time(from, up);
-            *sum += (after - up) / c.nominal;
-            *sum += time(to, c.distance - after);
+            // `Duration` counts time spans below zero as none.
+            for t in [time(from, up), (after - up) / c.nominal, time(to, c.distance - after)] {
+                *sum += t.max(0.0);
+            }
         }
         b.clear();
         sums[0] = std::mem::take(&mut self.extra);

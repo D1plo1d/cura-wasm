@@ -198,7 +198,8 @@ pub fn pack(resources: &Path, material_dir: &Path, own: Option<&Path>, out: &Pat
         extruders.extend(definitions(&own.join("extruders")));
     }
     let mut base = defs["fdmprinter"].clone();
-    // An extruder has settings of its own.
+    // An extruder has settings of its own, and its own idea of some that the printer has too.
+    let mut plain = Map::new();
     for (category, c) in
         extruders.get("fdmextruder").or(defs.get("fdmextruder")).unwrap()["settings"].as_object().unwrap()
     {
@@ -206,10 +207,18 @@ pub fn pack(resources: &Path, material_dir: &Path, own: Option<&Path>, out: &Pat
             let mut known = false;
             each(&base["settings"], &mut |key| known |= key == k);
             if !known {
-                base["settings"][category]["children"][k] = v.clone();
+                let mut own = v.clone();
+                own["extruders_only"] = json!(true);
+                base["settings"][category]["children"][k] = own;
             }
+            let mut own = v.clone();
+            own.as_object_mut().unwrap().retain(|k, _| !["label", "description", "type", "unit"].contains(&k.as_str()));
+            plain.insert(k.clone(), own);
         }
     }
+    let mut plain = Json::Object(plain);
+    strip(&mut plain);
+    base["extruder"] = plain;
     // Settings that Cura itself does not have
     if let Some(more) = own.and_then(|o| fs::read_to_string(o.join("settings.json")).ok()) {
         let more: Json = serde_json::from_str(&more).expect("settings.json");
@@ -249,8 +258,13 @@ pub fn pack(resources: &Path, material_dir: &Path, own: Option<&Path>, out: &Pat
         }
         let m = &d["metadata"];
         let trains = m["machine_extruder_trains"].as_object();
-        let first = trains.and_then(|t| t.get("0")).and_then(|v| v.as_str()).unwrap_or("fdmextruder");
-        let extruder = inherited(&extruders, first, "fdmextruder");
+        let mut own: Vec<Json> = vec![];
+        for n in 0..trains.map_or(1, |t| t.len()) {
+            let id = trains.and_then(|t| t.get(&n.to_string())).and_then(|v| v.as_str()).unwrap_or("fdmextruder");
+            let mut o = inherited(&extruders, id, "fdmextruder")["overrides"].take();
+            strip(&mut o);
+            own.push(if o.is_null() { json!({}) } else { o });
+        }
         let of = |key: &str| m[key].as_str().unwrap_or(id).to_string();
         let mut variants = vec![];
         if m["has_variants"].as_bool().unwrap_or(false) {
@@ -299,14 +313,12 @@ pub fn pack(resources: &Path, material_dir: &Path, own: Option<&Path>, out: &Pat
         let name = d["name"].as_str().unwrap_or(id);
         let mut overrides = d["overrides"].clone();
         strip(&mut overrides);
-        let mut ex = extruder["overrides"].clone();
-        strip(&mut ex);
         let printer = json!({
             "id": id, "name": name, "manufacturer": maker,
             "preferred_variant": m["preferred_variant_name"], "variants_name": m["variants_name"],
             "preferred_material": m["preferred_material"], "preferred_quality": m["preferred_quality_type"],
-            "exclude_materials": m["exclude_materials"], "extruders": trains.map_or(1, |t| t.len()),
-            "belt": m["belt"], "overrides": overrides, "extruder": ex, "variants": variants, "qualities": qualities,
+            "exclude_materials": m["exclude_materials"], "nozzle_offsetting": m["nozzle_offsetting_for_disallowed_areas"],
+            "belt": m["belt"], "overrides": overrides, "trains": own, "variants": variants, "qualities": qualities,
         });
         fs::write(out.join("printers").join(format!("{id}.json")), printer.to_string()).unwrap();
         index.push(json!({ "id": id, "name": name, "maker": maker, "belt": m["belt"].is_object() }));
@@ -329,12 +341,10 @@ fn strip(j: &mut Json) {
         for k in [
             "comments",
             "settable_globally",
-            "settable_per_mesh",
             "settable_per_meshgroup",
             "icon",
             "warning_value",
             "minimum_value_warning",
-            "limit_to_extruder",
         ] {
             m.shift_remove(k);
         }

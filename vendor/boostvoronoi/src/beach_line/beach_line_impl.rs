@@ -86,7 +86,7 @@ impl<I: InputType> BeachLine<I> {
         position: Option<BeachLineIndex>,
         key: BeachLineNodeKey<I>,
         data: BeachLineNodeData,
-        _ce: &crate::circle_event::CircleEventQueue,
+        _ce: &crate::circle_event::CircleEventQueue<I>,
     ) -> Result<(BeachLineNodeKey<I>, BeachLineIndex), BvError> {
         let node = Rc::from(Cell::from(Some(data)));
         let node_clone = node.clone();
@@ -124,7 +124,7 @@ impl<I: InputType> BeachLine<I> {
     pub(crate) fn insert_2(
         &mut self,
         key: BeachLineNodeKey<I>,
-        _ce: &crate::circle_event::CircleEventQueue,
+        _ce: &crate::circle_event::CircleEventQueue<I>,
     ) -> Result<(BeachLineNodeKey<I>, BeachLineIndex), BvError> {
         let data_node = Rc::from(Cell::from(None));
         let node_index = self.beach_line_.borrow_mut().insert(key, data_node)?;
@@ -217,7 +217,7 @@ impl<I: InputType> BeachLine<I> {
     #[cfg(feature = "console_debug")]
     pub(crate) fn dbgpa_compat_(
         &self,
-        ce: &crate::circle_event::CircleEventQueue,
+        ce: &crate::circle_event::CircleEventQueue<I>,
     ) -> Result<(), BvError> {
         tln!("-----beach_line----{}", self.beach_line_.borrow().len());
         for (i, (node_key, node_data)) in self.beach_line_.borrow().iter().enumerate() {
@@ -256,7 +256,7 @@ impl<I: InputType> BeachLine<I> {
         &self,
         node_key: &BeachLineNodeKey<I>,
         node_data: &BeachLineNodeDataType,
-        ce: &crate::circle_event::CircleEventQueue,
+        ce: &crate::circle_event::CircleEventQueue<I>,
     ) -> Result<(), BvError> {
         t!(
             "L:{:?},R:{:?}",

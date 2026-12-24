@@ -22,6 +22,17 @@ use crate::predicate::{ULPSX2, exact_circle_formation, robust_cross_product};
 use crate::site_event as vse;
 use crate::{InputType, cast, geometry::Point, predicate::SiteIndex, t, tln};
 
+thread_local! {
+    /// Set while an event is worked out again in the same steps as Boost does
+    static EXACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub(crate) fn exactly<T>(f: impl FnOnce() -> T) -> T {
+    EXACT.set(true);
+    let v = f();
+    EXACT.set(false);
+    v
+}
+
 /// Whether the last few bits decide which whole unit the vertex is cut to. Then it has to be worked
 /// out in the same steps as Boost does.
 #[inline]
@@ -103,7 +114,8 @@ pub(crate) fn ppp<I: InputType>(
             recompute_c_y,
             recompute_lower_x,
         );
-        if doubt() || on_edge(&c_event) {
+        c_event.set_rough(!(doubt() || on_edge(&c_event) || EXACT.get()));
+        if !c_event.is_rough() {
             exact_circle_formation::ppp::<I, ExtendedInt>(
                 point1,
                 point2,
@@ -261,7 +273,8 @@ pub(crate) fn pps<I: InputType>(
             recompute_c_y,
             recompute_lower_x,
         );
-        if doubt() || on_edge(&c_event) {
+        c_event.set_rough(!(doubt() || on_edge(&c_event) || EXACT.get()));
+        if !c_event.is_rough() {
             exact_circle_formation::pps::<I, ExtendedInt>(
                 point1,
                 point2,
@@ -617,7 +630,8 @@ pub(crate) fn pss<I: InputType>(
             recompute_c_y,
             recompute_lower_x,
         );
-        if doubt() || on_edge(&c_event) {
+        c_event.set_rough(!(doubt() || on_edge(&c_event) || EXACT.get()));
+        if !c_event.is_rough() {
             exact_circle_formation::pss::<I, ExtendedInt>(
                 point1,
                 site2,
@@ -771,7 +785,8 @@ pub(crate) fn sss<I: InputType>(
             recompute_c_y,
             recompute_lower_x,
         );
-        if doubt() || on_edge(&c_event) {
+        c_event.set_rough(!(doubt() || on_edge(&c_event) || EXACT.get()));
+        if !c_event.is_rough() {
             exact_circle_formation::sss::<I, ExtendedInt>(
                 site1,
                 site2,

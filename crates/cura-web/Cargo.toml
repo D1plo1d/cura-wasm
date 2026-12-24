@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 cura-engine = { path = "../cura-engine" }
 cura-settings = { path = "../cura-settings" }
+gcode-pack = { path = "../gcode-pack", features = ["threads"] }
 js-sys = "0.3"
 rayon = "1"
 serde_json = { version = "1", features = ["preserve_order"] }

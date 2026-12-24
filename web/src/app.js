@@ -9,6 +9,8 @@ import { Core } from "./core.js";
 import { store } from "./store.js";
 import { samplePart, toStl } from "./sample.js";
 import { speedTest } from "./speed.js";
+import { Painter } from "./paint.js";
+import { zip } from "./zip.js";
 import { $, el, toast, duration, plain } from "./dom.js";
 
 const body = document.body;
@@ -38,8 +40,10 @@ async function printerFile(id) {
 let saver = null;
 window.claude?.use?.("downloads").then((d) => { saver = d; }, () => {});
 
-let view, scene, tools, core, settings, engine, about, result = null;
-const sources = new Map();   // Model id -> { name, data }, to start over after a crash
+let view, scene, tools, painter, core, settings, engine, about, result = null;
+/** The nozzle whose filament the panel shows */
+let nozzle = 0;
+const sources = new Map();   // Model id -> { name, data, painted }, to start over after a crash
 const stage = (s) => { body.dataset.stage = s; room(); };
 const trouble = (text) => { $("trouble").textContent = text || ""; $("trouble").hidden = !text; };
 const said = (e) => trouble(e?.message || String(e));
@@ -60,6 +64,7 @@ async function start() {
 }
 let starting = start();
 starting.catch(() => {});
+const models = (id) => view.models.get(id);
 /** The slicer, started again if it has crashed */
 async function slicer() {
     engine = await starting;
@@ -70,13 +75,19 @@ async function slicer() {
     if (store.printer) await loadPrinter();
     const moved = new Map();
     for (const [id, s] of sources) {
-        const { id: now } = await engine.call("add", { name: s.name, data: s.data.slice(0) });
+        let { id: now } = await engine.call("add", { name: s.name, data: s.data.slice(0) });
+        if (s.painted) {
+            const plain = now;
+            now = (await engine.call("paintable", plain)).id;
+            await engine.call("remove", plain);
+            models(id).picture.changed = true;
+        }
         moved.set(id, now);
     }
-    const [models, old] = [new Map(view.models), new Map(sources)];
+    const [shown, old] = [new Map(view.models), new Map(sources)];
     view.models.clear();
     sources.clear();
-    for (const [was, now] of moved) { view.models.set(now, models.get(was)); sources.set(now, old.get(was)); }
+    for (const [was, now] of moved) { view.models.set(now, shown.get(was)); sources.set(now, old.get(was)); }
     for (const o of scene.objects) o.model = moved.get(o.model);
     return engine;
 }
@@ -86,11 +97,33 @@ async function slicer() {
 async function loadPrinter() {
     const json = await printerFile(store.printer);
     await engine.call("printer", json);
+    const more = store.nozzles;
+    if (more.length) await engine.call("nozzles", more.length);
     await engine.call("choose", store.choice);
+    for (const [k, { variant, material, own }] of more.entries()) {
+        if (k) await engine.call("choose", { nozzle: k, variant, material });
+        await engine.call("nozzleChanges", { nozzle: k, changes: own || {} });
+    }
     await engine.call("changes", store.changes);
+    await loadOthers();
+}
+/** The other printers that get files too. They take the same filament, unless another one was chosen for them. */
+async function loadOthers() {
+    const list = [], mine = store.choice.material;
+    for (const id of store.others) {
+        const printer = JSON.parse(await printerFile(id)), setup = store.setup(id);
+        if (!setup.nozzles.length && mine && !printer.exclude_materials?.includes(mine)) setup.nozzles = [{ material: mine }];
+        list.push({ printer, ...setup });
+    }
+    await engine.call("others", { list, alike: store.alike });
 }
 async function usePrinter(id) {
+    const was = store.printer;
+    // One that was among the others changes places with the one that was shown.
+    if (store.others.includes(id)) store.others = store.others.map((o) => (o === id ? was : o));
     store.printer = id;
+    nozzle = 0;
+    settings.who = {};
     await slicer();
     await loadPrinter();
     await describe();
@@ -98,23 +131,75 @@ async function usePrinter(id) {
     view.frame();
 }
 async function describe() {
-    about = await (await slicer()).call("describe");
-    show();
+    const e = await slicer();
+    about = await e.call("describe");
+    nozzle = Math.min(nozzle, about.nozzles.length - 1);
+    for (const o of scene.objects) o.nozzle = Math.min(o.nozzle, about.nozzles.length - 1);
+    await show();
+    await look(settings.who);
+}
+/** Shows the settings of the whole printer, a nozzle, or a model. */
+async function look(who) {
+    if (who.nozzle >= about.nozzles.length) who = {};
+    settings.who = who;
+    const { object } = who, one = object ? { object: { nozzle: object.nozzle, own: object.own } } : who.nozzle === undefined ? null : who;
+    settings.show(one ? await (await slicer()).call("describe", one) : about);
 }
 let queue = Promise.resolve();
 /** Changes come one after the other, each seeing what the one before did. */
 const inTurn = (f) => (queue = queue.then(f).then(() => trouble(), said));
 
+const changed = (all, key, value) => {
+    if (key === null) return {};
+    const { [key]: _, ...rest } = all;
+    return value === undefined ? rest : { ...rest, [key]: value };
+};
+/** Changes a setting of the whole printer. */
 const change = (key, value) => inTurn(async () => {
-    const all = key === null ? {} : { ...store.changes };
-    if (key !== null) { if (value === undefined) delete all[key]; else all[key] = value; }
-    store.changes = all;
-    await (await slicer()).call("changes", all);
+    const e = await slicer();
+    if (key === "machine_extruder_count") return useNozzles(e, value ?? 1);
+    if (key === null) store.nozzles = store.nozzles.map((n) => ({ ...n, own: {} }));
+    store.changes = changed(store.changes, key, value);
+    await loadPrinter();
     await describe();
 });
+/** Changes one of whatever the settings screen shows. */
+const changeShown = (key, value) => {
+    const { object, nozzle: n } = settings.who;
+    if (object) {
+        return inTurn(async () => {
+            object.own = changed(object.own, key, value);
+            await look(settings.who);
+            tools.update();
+        });
+    }
+    if (n === undefined) return change(key, value);
+    return inTurn(async () => {
+        const all = eachNozzle();
+        all[n].own = changed(all[n].own, key, value);
+        store.nozzles = all;
+        await (await slicer()).call("nozzleChanges", { nozzle: n, changes: all[n].own });
+        await describe();
+    });
+};
+const eachNozzle = () => about.nozzles.map(({ variant, material }, k) => ({ variant, material, own: {}, ...store.nozzles[k] }));
+async function useNozzles(e, n) {
+    n = Math.min(Math.max(Math.round(n), 1), about.printer.nozzles);
+    const all = eachNozzle().slice(0, n);
+    while (all.length < n) all.push({ own: {} });
+    store.nozzles = all;
+    await loadPrinter();
+    await describe();
+}
 const choose = (what) => inTurn(async () => {
-    store.choice = { ...store.choice, ...what };
-    await (await slicer()).call("choose", what);
+    const e = await slicer();
+    if (nozzle && !what.quality) {
+        const all = eachNozzle();
+        Object.assign(all[nozzle], what);
+        store.nozzles = all;
+    } else store.choice = { ...store.choice, ...what };
+    await e.call("choose", { nozzle, ...what });
+    await loadOthers();
     await describe();
 });
 
@@ -129,7 +214,16 @@ let materials;
 async function show() {
     materials ??= JSON.parse(await data.materials);
     $("printer-name").textContent = about.printer.name;
-    const { choice } = about;
+    const choice = about.nozzles[nozzle], several = about.nozzles.length > 1;
+    const color = (id) => materials.find((m) => m.id === id)?.color || "#ffc924";
+    view.colors = several ? about.nozzles.map((n) => color(n.material)) : [];
+    $("nozzle-row").hidden = !several;
+    $("nozzle-row").querySelector(".choices").replaceChildren(...about.nozzles.map((n, i) => {
+        const b = el("button", { role: "radio", onclick: () => { nozzle = i; show(); } }, el("i", { class: "swatch", style: `background:${color(n.material)}` }), String(i + 1));
+        b.setAttribute("aria-checked", i === nozzle);
+        return b;
+    }));
+    $("others-count").textContent = store.others.length ? `${store.others.length} more` : "";
     options($("quality"), about.qualities, choice.quality);
     options($("variant"), about.variants, choice.variant);
     $("variant-label").textContent = /nozzle|print ?core|hot ?end|tool ?head|extruder/i.test(about.variants_name || "") ? "Nozzle" : about.variants_name || "Nozzle";
@@ -141,8 +235,8 @@ async function show() {
     $("material").replaceChildren(...order.map((b) => el("optgroup", { label: b },
         ...brands.get(b).sort((x, y) => x.name.localeCompare(y.name)).map((m) => el("option", { value: m.id }, m.name)))));
     $("material").value = choice.material;
-    view.color = materials.find((m) => m.id === choice.material)?.color || "#ffc924";
-    $("swatch").style.background = view.color;
+    view.color = color(about.nozzles[0].material);
+    $("swatch").style.background = color(choice.material);
 
     const infill = value("infill_sparse_density");
     $("infill").value = infill;
@@ -155,22 +249,33 @@ async function show() {
         b.setAttribute("aria-checked", value("adhesion_type") === v);
         return b;
     }));
-    settings.show(about);
-
-    const [w, d, h] = ["machine_width", "machine_depth", "machine_height"].map(value);
-    view.bed = {
-        x: [-w / 2, w / 2], y: belt ? [0, 1e6] : [-d / 2, d / 2], z: belt ? d : h,
-        belt: belt ? value("machine_belt_angle") * Math.PI / 180 : 0, round: value("machine_shape") === "elliptic",
-    };
+    if (!result) view.bed = bed({ size: ["machine_width", "machine_depth", "machine_height"].map(value), belt: belt && value("machine_belt_angle"), round: value("machine_shape") === "elliptic" });
+    spread();
     view.steep = Math.sin((value("support_angle") ?? 50) * Math.PI / 180) + 0.001;
     view.draw();
 }
 
-async function printerSheet() {
+const bed = ({ size: [w, d, h], belt, round }) => ({
+    x: [-w / 2, w / 2], y: belt ? [0, 1e6] : [-d / 2, d / 2], z: belt ? d : h, belt: belt ? belt * Math.PI / 180 : 0, round,
+});
+/** With a file for each model the head needs room around those that are done. */
+function spread() {
+    let head = 0;
+    try {
+        const v = value("machine_head_with_fans_polygon");
+        head = Math.max(...(typeof v === "string" ? JSON.parse(v) : v).flat().map(Math.abs));
+    } catch { /* Not known */ }
+    const line = value("skirt_brim_line_width"), edge = { brim: () => value("brim_width"), raft: () => value("raft_margin"), skirt: () => value("skirt_gap") + value("skirt_line_count") * line }[value("adhesion_type")]?.() || 0;
+    const wide = value("support_enable") === true ? 5 : 0;
+    scene.gap = store.each && !store.others.length ? Math.max(6, Math.min(head, 120) + edge + 2 * wide + 1) : 6;
+}
+
+/** `chosen(id)`: what to do with the printer that is picked */
+async function printerSheet(chosen) {
     const all = await data.printers, list = $("printer-list"), field = $("find-printer");
     field.placeholder = `Search ${all.length} printers`;
     const pick = (p) => {
-        const b = el("button", { class: "pick", onclick: () => { $("printers").close(); inTurn(() => usePrinter(p.id)); } }, p.name, p.belt ? el("small", {}, "Conveyor belt") : null);
+        const b = el("button", { class: "pick", onclick: () => { $("printers").close(); chosen(p.id); } }, p.name, p.belt ? el("small", {}, "Conveyor belt") : null);
         b.setAttribute("aria-current", p.id === store.printer);
         return b;
     };
@@ -199,6 +304,28 @@ async function printerSheet() {
     $("printers").showModal();
 }
 
+/** The other printers that get files too */
+async function othersSheet() {
+    const all = await data.printers, again = async () => {
+        await inTurn(async () => { await slicer(); await loadOthers(); await describe(); });
+        othersSheet();
+    };
+    $("other-list").replaceChildren(...store.others.map((id) => {
+        const name = all.find((p) => p.id === id)?.name || id;
+        const drop = el("button", { class: "round", ariaLabel: `Remove ${name}`, onclick: () => { store.others = store.others.filter((o) => o !== id); again(); } });
+        drop.innerHTML = '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+        return el("div", { class: "pick" }, el("button", { class: "name", onclick: () => { $("others").close(); inTurn(() => usePrinter(id)); } }, name), drop);
+    }));
+    $("alike").checked = store.alike;
+    $("alike-row").hidden = $("alike-note").hidden = !store.others.length;
+    $("alike").onchange = () => { store.alike = $("alike").checked; again(); };
+    $("other-add").onclick = () => printerSheet((id) => {
+        if (id !== store.printer && !store.others.includes(id)) store.others = [...store.others, id].slice(0, 12);
+        again();
+    });
+    if (!$("others").open) $("others").showModal();
+}
+
 // ---- Models ----------------------------------------------------------------------------------
 
 async function addFiles(files) {
@@ -220,6 +347,7 @@ async function addModel(name, bytes) {
     sources.set(id, { name, data: bytes });
     view.addModel(id, triangles);
     const o = scene.add(id, name.replace(/\.[^.]+$/, ""));
+    count();
     // Some files are in metres or inches. The size shows it at once.
     stage("edit");
     pick(o);
@@ -230,16 +358,50 @@ function pick(o) {
     tools.update();
     view.draw();
 }
+/** Drops a model that no object is made of any more. */
+function forget(model) {
+    if (scene.objects.some((p) => p.model === model)) return;
+    view.removeModel(model);
+    sources.delete(model);
+    engine.call("remove", model).catch(() => {});
+}
 function removeObject(o) {
+    for (const p of scene.objects.filter((p) => p.on === o)) { scene.remove(p); forget(p.model); }
     scene.remove(o);
-    if (!scene.objects.some((p) => p.model === o.model)) {
-        view.removeModel(o.model);
-        sources.delete(o.model);
-        engine.call("remove", o.model).catch(() => {});
-    }
+    forget(o.model);
     pick(null);
     if (!scene.objects.length) stage("empty");
     trouble();
+    count();
+}
+/** What only matters with several models */
+function count() { $("each-row").hidden = scene.models().length < 2; }
+
+/** Makes a model one that can be painted, apart from copies of it. */
+async function paintable(o) {
+    const m = models(o.model), shared = scene.objects.some((p) => p !== o && p.model === o.model);
+    if (m.picture && !shared) return;
+    await queue;
+    const { id, triangles, ...picture } = await (await slicer()).call("paintable", o.model);
+    picture.data = m.picture ? m.picture.data.slice() : new Uint8Array(picture.width * picture.height);
+    picture.changed = true;
+    sources.set(id, { ...sources.get(o.model), painted: true });
+    view.addModel(id, triangles, picture);
+    const was = o.model;
+    o.model = id;
+    forget(was);
+}
+/** A block in a model, to change what is in it */
+async function addBlock(o) {
+    const size = Math.max(4, Math.min(20, ...[0, 1, 2].map((i) => (o.high[i] - o.low[i]) / 2))), name = "Block", h = size / 2;
+    const quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    const at = (i) => [i & 1 ? h : -h, i & 2 ? h : -h, i & 4 ? size : 0];
+    const bytes = toStl(new Float32Array(quads.flatMap(([a, b, c, d]) => [a, b, c, a, c, d]).flatMap(at)));
+    const { id, triangles } = await (await slicer()).call("add", { name: "block.stl", data: bytes.slice(0) });
+    sources.set(id, { name: "block.stl", data: bytes });
+    view.addModel(id, triangles);
+    pick(scene.addTo(o, id, name, "change"));
+    toast("Move the block to where its settings should go");
 }
 
 // ---- Slicing ---------------------------------------------------------------------------------
@@ -252,14 +414,17 @@ async function slice() {
         if (engine && !engine.stop()) engine.end();
         return;
     }
-    if (body.dataset.stage === "done") return save();
+    if (body.dataset.stage === "done") return save(result.files.filter((f) => !f.error).map((f) => f.saved));
     if (!scene.objects.length) return $("file").click();
     trouble();
-    const out = scene.outside();
+    const all = scene.models(), each = store.each && all.length > 1;
+    if (!all.length) return trouble("Nothing is there to be printed. Everything on the bed only changes other models.");
+    // With a file for each, only their size matters.
+    const out = each ? all.filter((o) => !scene.alone(o)) : scene.outside();
     if (out.length) {
         pick(out[0]);
-        return trouble(out.length === scene.objects.length && out.length === 1 ? `${out[0].name} does not fit. Move it, or make it smaller under Size.`
-            : `${out.length} of ${scene.objects.length} models do not fit. Move them, or remove some.`);
+        return trouble(all.length === 1 || each ? `${out[0].name} does not fit. ${each ? "Make" : "Move it, or make"} it smaller under Size.`
+            : `${out.length} of ${all.length} models do not fit. Move them, remove some, or make a file for each model.`);
     }
     stopping = false;
     pick(null);
@@ -277,10 +442,18 @@ async function slice() {
         await queue;
         const e = await slicer();
         if (stopping) throw new Error("Stopped.");
-        const r = await e.call("slice", scene.placed());
-        // Safari shares only straight after a tap, so the file has to be there by then.
-        r.file = new File([await e.call("gcode")], fileName(), { type: "text/plain" });
-        finish(r);
+        for (const id of new Set(scene.objects.map((o) => o.model))) {
+            const p = models(id).picture;
+            if (!p?.changed) continue;
+            await e.call("picture", { id, data: p.data.slice() });
+            p.changed = false;
+        }
+        const r = await e.call("slice", scene.job(each));
+        const good = r.files.filter((f) => !f.error);
+        if (!good.length) throw new Error(r.files[0].error);
+        // Safari shares only straight after a tap, so the files have to be there by then.
+        for (const f of good) f.saved = new File([await e.call("gcode", f.file)], fileName(f, r.files), { type: "text/plain" });
+        await finish(r);
     } catch (e) {
         stage("edit");
         $("go-label").textContent = "Slice";
@@ -292,21 +465,70 @@ async function slice() {
     }
 }
 
-function finish(r) {
-    const height = value("layer_height");
-    view.setPath(r.path, r.pathLayers, height);
-    core.load(r.path, r.pathLayers, height);
-    delete r.path;
-    result = r;
-    $("time").textContent = duration(r.time);
-    $("amounts").textContent = `${plain(r.grams, r.grams < 10 ? 1 : 0)} g, ${plain(r.filament / 1000, 2)} m of filament\n${r.layers.toLocaleString()} layers, sliced in ${plain(r.took / 1000, r.took < 9950 ? 1 : 0)} s`;
-    const times = [1, 2, 3, 6, 7, 10, 5, 8].map((k) => [k, k === 8 ? r.times[8] + r.times[9] : r.times[k]]).filter(([, t]) => t > 0.5);
-    $("legend").replaceChildren(...times.map(([k, t]) => el("li", {}, el("i", { style: `background:${LINES[k][1]}` }), el("span", {}, LINES[k][0]), el("b", {}, duration(t)))));
-    $("warnings").replaceChildren(...r.warnings.map((w) => el("li", {}, w)));
-    $("go-label").textContent = canShare() ? "Share G-code" : "Save G-code";
+async function finish(r) {
+    result = { ...r, each: new Set(r.files.map((f) => f.group)).size > 1, printers: new Set(r.files.map((f) => f.printer)).size > 1 };
+    const { files } = result, good = files.filter((f) => !f.error);
+    $("file-list").hidden = files.length < 2;
+    $("file-list").replaceChildren(...files.flatMap((f, i) => {
+        const title = `${f.group + 1}. ${f.title}`, name = result.printers ? f.printer_name : title, small = f.error || `${duration(f.time)}, ${grams(f)}`;
+        const first = result.each && result.printers && files[i - 1]?.group !== f.group;
+        const open = el("button", { class: "name", disabled: !!f.error, onclick: () => showFile(f).catch(said) }, name, el("small", {}, small));
+        f.row = el("li", {}, open);
+        if (!f.error) {
+            const one = el("button", { class: "round", ariaLabel: `${canShare() ? "Share" : "Save"} ${f.saved.name}`, onclick: () => save([f.saved]) });
+            one.innerHTML = canShare() ? '<svg viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M6 11H5v9h14v-9h-1"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M12 3v12M8 11l4 4 4-4M5 20h14"/></svg>';
+            f.row.append(one);
+        }
+        return first ? [el("li", { class: "group" }, title), f.row] : [f.row];
+    }));
+    // Several files are printed one after the other, or at the same time.
+    $("in-turn").hidden = !result.each || result.printers;
+    $("in-turn").textContent = r.clear ? "Clear the bed after each file, or print them on several printers at once."
+        : "In this order the head keeps clear of the models that are done. Each file still homes the printer first, so leave them on the bed only if it homes beside them.";
+    $("bundle").hidden = true;
+    const verb = canShare() ? "Share" : "Save";
+    $("go-label").textContent = good.length > 1 ? `${verb} ${good.length} files` : `${verb} G-code`;
     $("scrub").hidden = false;
     stage("done");
+    await showFile(good[0]);
+    if (result.printers) bundle(result).catch(said);
+}
+const grams = (f) => `${plain(f.grams, f.grams < 10 ? 1 : 0)} g`;
+const megabytes = (n) => (n < 1e6 ? `${Math.ceil(n / 1000)} kB` : `${plain(n / 1e6, 1)} MB`);
+
+/** Shows the path and the numbers of one of the files. */
+async function showFile(f) {
+    const { path, pathLayers } = await engine.call("path", f.file);
+    if (!result) return;
+    view.bed = bed(f.bed);
+    view.setPath(path, pathLayers, f.layer_height);
+    core.load(path, pathLayers, f.layer_height);
+    for (const o of result.files) o.row.firstChild.setAttribute("aria-current", o === f);
+    $("time").textContent = duration(f.time);
+    const took = `${plain(result.took / 1000, result.took < 9950 ? 1 : 0)} s`, n = result.files.length;
+    $("amounts").textContent = `${grams(f)}, ${plain(f.filament / 1000, 2)} m of filament\n${f.layers.toLocaleString()} layers, ${n > 1 ? `${n} files ` : ""}sliced in ${took}`;
+    const times = [1, 2, 3, 6, 7, 10, 5, 8].map((k) => [k, k === 8 ? f.times[8] + f.times[9] : f.times[k]]).filter(([, t]) => t > 0.5);
+    $("legend").replaceChildren(...times.map(([k, t]) => el("li", {}, el("i", { style: `background:${LINES[k][1]}` }), el("span", {}, LINES[k][0]), el("b", {}, duration(t)))));
+    $("warnings").replaceChildren(...f.warnings.map((w) => el("li", {}, w)));
     core.draw();
+    room();
+}
+
+/** For each print one small file with the G-code for all printers in it */
+async function bundle(r) {
+    const packed = [];
+    let whole = 0;
+    for (const group of new Set(r.files.filter((f) => !f.error).map((f) => f.group))) {
+        const some = r.files.filter((f) => f.group === group && !f.error);
+        packed.push(new File([await engine.call("bundle", group)], safe(`${some[0].title}.gcodes`), { type: "application/octet-stream" }));
+        whole += some.reduce((n, f) => n + f.bytes, 0);
+    }
+    if (result !== r) return;
+    const small = packed.reduce((n, f) => n + f.size, 0);
+    $("bundle").hidden = false;
+    $("bundle").querySelector(".value").textContent = megabytes(small);
+    $("bundle").querySelector("small").textContent = `For a print queue that picks the printer later. As separate files it is ${megabytes(whole)}.`;
+    $("bundle").onclick = () => save(packed);
 }
 function edit() {
     result = null;
@@ -314,25 +536,39 @@ function edit() {
     $("scrub").hidden = true;
     $("go-label").textContent = "Slice";
     stage(scene.objects.length ? "edit" : "empty");
+    show();
 }
 
-const fileName = () => {
-    const names = [...new Set(scene.objects.map((o) => o.name))];
-    return `${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ""}.gcode`.replace(/[\\/:*?"<>|]+/g, "-");
-};
+const safe = (name) => name.replace(/[\\/:*?"<>|]+/g, "-");
+/** Files for several printers name them, and those to print one after the other begin with a number. */
+function fileName(f, files) {
+    const groups = new Set(files.map((o) => o.group)).size, printers = new Set(files.map((o) => o.printer)).size;
+    let name = f.title;
+    if (groups === 1) {
+        const names = [...new Set(scene.models().map((o) => o.name))];
+        name = `${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ""}`;
+    } else name = `${String(f.group + 1).padStart(String(groups).length, "0")} ${name}`;
+    return safe(`${name}${printers > 1 ? ` - ${f.printer_name}` : ""}.gcode`);
+}
 /** On a phone a file is of no use in a downloads folder; its share sheet knows where it can go. */
 const canShare = () => !saver && matchMedia("(pointer: coarse)").matches && !!navigator.canShare?.({ files: [new File(["G"], "a.gcode", { type: "text/plain" })] });
-async function save() {
-    const { file } = result;
+async function save(files) {
+    if (canShare() && navigator.canShare({ files })) {
+        try { return await navigator.share({ files }); } catch (e) { if (e.name === "AbortError") return; }
+    }
+    let [file] = files;
+    if (files.length > 1 || (saver && !file.name.endsWith(".gcode"))) {
+        const data = [];
+        for (const f of files) data.push([f.name, new Uint8Array(await f.arrayBuffer())]);
+        file = new File([await zip(data)], files.length > 1 ? "G-code.zip" : `${file.name}.zip`, { type: "application/zip" });
+    }
     if (saver) {
+        const plain = file.name.endsWith(".gcode");
         try {
-            await saver.save({ filename: `${file.name}.txt`, data: file });
-            toast("Saved. Take .txt off its name before printing");
+            await saver.save({ filename: plain ? `${file.name}.txt` : file.name, data: file });
+            toast(plain ? "Saved. Take .txt off its name before printing" : `Saved ${file.name}`);
         } catch (e) { if (e.code !== "declined") trouble(`The file could not be saved here. ${e.message || e.code}`); }
         return;
-    }
-    if (canShare()) {
-        try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === "AbortError") return; }
     }
     const a = el("a", { href: URL.createObjectURL(file), download: file.name });
     a.click();
@@ -349,8 +585,8 @@ function room() {
     document.documentElement.style.setProperty("--under", `${under}px`);
     const left = body.dataset.stage === "done" ? (wide.matches ? 100 : 56) : 0;
     // The model's buttons need their place too.
-    const tools = body.dataset.stage === "edit" ? 80 : 0;
-    view.inset = wide.matches ? { left, right: p.width, bottom: 0 } : { left, right: 0, bottom: under + tools };
+    const tools = body.dataset.stage === "edit" ? Math.max($("tools").offsetHeight, 70) + 10 : 0;
+    view.inset = wide.matches ? { left, right: p.width, bottom: tools > 100 ? tools : 0 } : { left, right: 0, bottom: under + tools };
     view.draw();
 }
 function tall(on) {
@@ -375,11 +611,14 @@ function grip() {
 async function run() {
     try { view = new View($("canvas")); } catch (e) { return said(e); }
     scene = new Scene(view);
-    settings = new Settings(change);
+    settings = new Settings(changeShown, (who) => { settings.who = who; inTurn(() => look(who)); });
+    painter = new Painter(view, paintable);
     core = new Core((l) => { view.layer = l; view.draw(); });
     tools = new Tools({
-        view, scene, remove: removeObject, pick,
-        changed: (all) => { trouble(); if (all) view.frame(); view.draw(); },
+        view, scene, remove: removeObject, pick, painter, addBlock: (o) => addBlock(o).catch(said),
+        nozzles: () => (about.nozzles.length > 1 ? view.colors : [view.color]),
+        settings: (o) => { settings.who = { object: o }; settings.open(); inTurn(() => look({ object: o })); },
+        changed: (all) => { trouble(); count(); if (all) view.frame(); view.draw(); },
     });
     view.onPick = (hit) => {
         if (tools.flat) {
@@ -391,7 +630,8 @@ async function run() {
     };
     view.onMove = (o, x, y) => { if (view.selected !== o) pick(o); scene.move(o, x, y); trouble(); };
     grip();
-    new ResizeObserver(room).observe($("panel"));
+    const sizes = new ResizeObserver(room);
+    for (const id of ["panel", "tools"]) sizes.observe($(id));
     addEventListener("resize", room);
     room();
     stage("empty");
@@ -410,8 +650,11 @@ async function run() {
         if (what === "clear") { if (view.path) edit(); for (const o of [...scene.objects]) removeObject(o); }
         if (what === "speed") $("speed").showModal();
     };
-    $("printer").onclick = printerSheet;
-    $("all").onclick = () => settings.open();
+    $("printer").onclick = () => printerSheet((id) => inTurn(() => usePrinter(id)));
+    $("others-row").onclick = othersSheet;
+    $("all").onclick = () => { settings.who = {}; settings.show(about); settings.open(); };
+    $("each").checked = store.each;
+    $("each").onchange = () => { store.each = $("each").checked; spread(); scene.arrange(); view.frame(); trouble(); };
     $("quality").onchange = () => choose({ quality: $("quality").value });
     $("material").onchange = () => choose({ material: $("material").value });
     $("variant").onchange = () => choose({ variant: $("variant").value });
@@ -423,6 +666,7 @@ async function run() {
         $("speed-go").disabled = true;
         inTurn(async () => {
             const e = await slicer();
+            await e.call("others", { list: [], alike: false });
             try { await speedTest(e, printerFile); } finally {
                 $("speed-go").disabled = false;
                 await slicer();

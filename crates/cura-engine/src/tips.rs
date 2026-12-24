@@ -30,6 +30,8 @@ pub struct Pattern<'a> {
     pub walls: WallSettings,
     /// The height of each layer
     pub tops: Vec<C>,
+    /// Whether any model has a roof of several layers: `some_model_contains_thick_roof`
+    pub thick: bool,
 }
 impl Pattern<'_> {
     /// `held`: whether it holds up other supports. `around`: with the lines along the edge
@@ -60,7 +62,7 @@ impl Pattern<'_> {
                 _ if !roof => vec![0.0],
                 "concentric" => vec![0.0],
                 "triangles" => vec![90.0],
-                _ if c.support_roof_height >= 2 * c.layer_height => vec![45.0, 135.0],
+                _ if self.thick => vec![45.0, 135.0],
                 _ => vec![90.0],
             };
         }

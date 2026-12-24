@@ -1,0 +1,20 @@
+[package]
+name = "gcode-pack"
+description = "G-code of one print for several printers in one small file"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[features]
+# Without it there is only the reader, which needs no operating system.
+default = ["write"]
+write = []
+threads = ["write", "dep:rayon"]
+
+[dependencies]
+libm = "0.2"
+rayon = { version = "1", optional = true }
+
+[lints]
+workspace = true

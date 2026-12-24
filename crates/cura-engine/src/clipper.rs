@@ -269,8 +269,9 @@ pub fn point_in(at: Pt, path: &[Pt]) -> i32 {
     r
 }
 
+/// Counts a side for `point_in`. Says whether the point is on it.
 #[inline(always)]
-fn step(p: Pt, a: Pt, b: Pt, r: &mut i32) -> bool {
+pub fn step(p: Pt, a: Pt, b: Pt, r: &mut i32) -> bool {
     if b.y == p.y && (b.x == p.x || (a.y == p.y && ((b.x > p.x) == (a.x < p.x)))) {
         return true;
     }

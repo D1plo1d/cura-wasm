@@ -59,6 +59,21 @@ impl Value {
         }
     }
 
+    /// Reads the text of a profile: `settingValueFromString`
+    pub fn read(s: &str, kind: &str) -> Value {
+        let word = |s: &str| match s.trim() {
+            "True" => Some(Value::Bool(true)),
+            "False" => Some(Value::Bool(false)),
+            t => t.parse().ok().filter(|n: &f64| n.is_finite()).map(Value::Num),
+        };
+        match kind {
+            "float" => word(&s.replace(',', ".")).unwrap_or(Value::Num(0.0)),
+            "bool" | "int" | "extruder" | "optional_extruder" => word(s).unwrap_or_else(|| Value::Str(s.into())),
+            "polygon" | "polygons" => Value::Str(s.into()).coerce(kind),
+            _ => Value::Str(s.into()),
+        }
+    }
+
     /// Turns a value into the kind its setting is declared as.
     pub fn coerce(self, kind: &str) -> Value {
         match (kind, self) {

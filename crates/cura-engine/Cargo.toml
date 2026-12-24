@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 boostvoronoi = { version = "0.12.1", features = ["whole"] }
 cura-settings = { path = "../cura-settings" }
+gcode-pack = { path = "../gcode-pack" }
 miniz_oxide = "0.8"
 rayon = "1"
 roxmltree = "0.21"

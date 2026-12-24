@@ -18,6 +18,7 @@ These make the original's own output change from run to run, or from machine to 
 - **Tree supports.** Branches are kept in sets sorted by memory address, and are merged in as many groups as the computer has cores, so the trees depend on the machine and on the run. `found_partial_placement` in `TreeSupport::setToModelContact` is read before it has a value. *Here:* the order in which branches were made, eight cores, and `false`.
 - **Random numbers.** Fuzzy skin, random seams and lightning infill share the C library's `rand()` between threads. *Here:* the same generator, seeded with the layer's number for each layer, so that a slice can be repeated.
 - **Mesh order on the command line.** Models from a settings file are loaded in the order of a hash table. *Here:* in the order given.
+- **Places that are equally far away.** The search for the painted spot next to a piece of a model (`SpatialLookup`) and the order in which `MeshMaterialSplitter` goes through its pieces depend on hash tables and threads. With more threads, what is painted changes by a tenth of a millimetre or so. *Here:* the lowest one comes first, by height, then depth, then width, which is what the original gives on one thread.
 - **Boost's Voronoi builder** accepts some point–point–segment events that it should not, which gives vertices far away from any part. The upstream of `vendor/boostvoronoi` corrects that; the slicer switches the correction off (feature `whole`).
 
 ## Numbers
@@ -33,6 +34,14 @@ These make the original's own output change from run to run, or from machine to 
 - `handleWallStruts` multiplies in 32 bits and overflows on large parts.
 - `initial_bottom_layers` and `cool_fan_full_layer` are read as layer numbers, which begin at 1 for people and at 0 inside, so they come out one less than set.
 
+## Settings, as the desktop app works them out
+
+- A formula that fails counts as 0, without a word. Some printers have words in their profiles that are not in quotes, such as `=zigzag` (AnkerMake M5C) or `concentric` (Eazao M500), and they all come out as 0.
+- The text "false" counts as true in a formula.
+- An extruder number of -1 as text means the last extruder (`extruderValue`), but -1 as a number the first.
+- What an extruder's definition says goes before what the printer's says, and changes to settings that the general definition does not know are left out.
+- `nozzle_offsetting_for_disallowed_areas` never does anything. `SliceDataStorage::getMachineBorder` asks the settings of the group of models whether it is there, and it only ever is among those of the printer.
+
 ## Slicing and outlines
 
 - Outlines are snapped to a grid of 4 µm.
@@ -44,6 +53,8 @@ These make the original's own output change from run to run, or from machine to 
 - Closed brim lines are offset as if they were open.
 - `getFirstLayerOutline` smooths copies of the outlines and throws them away.
 - Clipper's successor for unions, Wagyu, looks for points that lines pass closely from right to left and never finds any.
+
+- The box around a model grows with "Horizontal Expansion" and with a mold's width. Some steps ask it whether two models touch, so they answer for the grown ones.
 
 ## Walls
 
@@ -69,12 +80,16 @@ These make the original's own output change from run to run, or from machine to 
 - Sierpinski (cross) infill writes past the end of a list in `getDepthOrdered`.
 - `getClosestConnection` uses the same point twice, so the connection is not always the closest.
 - `connectLines` works with the index and length of the whole outline where it means a piece, and keeps end points that it has moved.
+- A part without infill of its own keeps that. One that has some gets the infill of the models inside it back once the steps of gradual infill are worked out (`generateGradualInfill`), for all that comes later.
+- Bridges over sparse infill depend on the order in which the layer below was printed, where its lines end within a few micrometres of each other.
+- Outlines are not smoothed where a model has no walls.
 - Lightning infill uses the number of a grid cell as if it were a position, and sorts with a comparison that is not an order.
 
 ## Supports
 
 - Horizontal expansion runs one step too many.
 - The area for cross infill in supports shrinks where it should grow.
+- With a cross pattern in supports, a model that is a support loses its settings to those of the extruder for supports (`precomputeCrossInfillTree`). From there on it counts as an ordinary model, which can change the order in which the others are printed.
 - The angles of interfaces are added again for every model on the plate.
 - The gaps between a raft's surface lines use the width of its interface.
 - Raft settings of the middle fall back to those of the base.
@@ -91,7 +106,21 @@ Tree supports:
 - Some comparisons mix signed and unsigned numbers, so that a negative one counts as huge.
 - Placeable areas are added up again from layer 1 every time.
 
+## Several extruders, and models that change others
+
+- A blocker and other models that are not printed are taken out of a list, but some things are still looked up by the old numbers. The models after them then get the middle and the box of another one.
+- The shield against ooze and the prime tower have their own idea of which extruders are used on a layer, so an extruder can be called up for nothing.
+- A layer on which an extruder ends up with nothing to print keeps the time settings of the extruder before.
+- Interlocking crashes with some shapes. The port goes on, and there is nothing to compare with.
+
+## Paint
+
+- `MeshMaterialSplitter` works out where on a triangle a spot is with 64 bit numbers that overflow above some 55 mm. On larger triangles the paint ends up in odd places. *In the app,* triangles of painted models are cut until they are smaller, so that this does not happen.
+- The command line program looks for the picture of a model beside the model, but for the places on it (`.uv`) in the folder that it was started from.
+
 ## Paths, order and speed
+
+- Lines that are printed in order (monotonic) can be printed twice, if two of them follow the same one.
 
 - Parts with equal claims are printed in the order in which a hash table lists them. It is the same on every run, so it is copied.
 - With `optimize(false)`, the order of parts measures to the first corner for fixed kinds of seams.

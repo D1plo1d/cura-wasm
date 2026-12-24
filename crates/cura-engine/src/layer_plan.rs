@@ -1,15 +1,16 @@
 //! What is printed on a layer, line after line, and the travel in between: CuraEngine's `LayerPlan`, step for step.
 
 use crate::arachne::{Inwards, Line};
-use crate::cfg::Cfg;
+use crate::cfg::{Cfg, Cfgs};
 use crate::comb::{self, Comb};
 use crate::config::{Config, Configs};
 use crate::geo::*;
-use crate::order::{self, InsetOrder, Order, Path, Seam};
+use crate::order::{self, InsetOrder, Order, Path, Seam, WallPart};
+use crate::paint::Sight;
 use crate::rand::Rand;
 use crate::support::{Ends, Loose};
 use smallvec::SmallVec;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// `EPSILON`
 const EPS: C = 5;
@@ -118,6 +119,13 @@ pub struct Times {
     pub at_slowest: f64,
 }
 
+impl Times {
+    /// `getTotalTime`
+    pub fn total(&self) -> f64 {
+        self.extrude + self.unretracted + self.retracted
+    }
+}
+
 /// `GCodePath`
 #[derive(Clone, Debug)]
 pub struct Trip {
@@ -134,6 +142,9 @@ pub struct Trip {
     pub unretract_early: bool,
     pub hop: bool,
     pub done: bool,
+    /// `retract_for_nozzle_switch` and `perform_prime`
+    pub switch: bool,
+    pub prime: bool,
     pub travel_to_z: bool,
     pub attributes: u8,
     pub fan: f64,
@@ -208,10 +219,13 @@ pub struct WallJob<'a> {
     pub no_seams: Option<&'a Shape>,
     /// Whether these are the walls of a model, with a scarf seam and speeds of their own
     pub own: bool,
-    pub overhang: Option<&'a Shape>,
+    pub overhang: Option<&'a Inside<'a>>,
+    pub paint: Option<&'a Sight>,
     pub longest_first: bool,
     pub before_outer: BeforeOuter,
     pub overrides: &'a [Override],
+    /// Which of them this nozzle prints
+    pub part: WallPart,
 }
 
 impl<'a> WallJob<'a> {
@@ -224,9 +238,11 @@ impl<'a> WallJob<'a> {
             no_seams: None,
             own: false,
             overhang: None,
+            paint: None,
             longest_first: false,
             before_outer: BeforeOuter::Auto,
             overrides: &[],
+            part: WallPart::All,
         }
     }
 }
@@ -240,11 +256,21 @@ pub struct Rings<'a> {
     pub near: Option<Pt>,
     pub reverse: bool,
     pub own: bool,
+    pub paint: Option<&'a Sight>,
     pub overrides: &'a [Override],
 }
 impl Default for Rings<'_> {
     fn default() -> Self {
-        Rings { seam: Seam::SHORTEST, wipe: 0, spiral: false, near: None, reverse: false, own: false, overrides: &[] }
+        Rings {
+            seam: Seam::SHORTEST,
+            wipe: 0,
+            spiral: false,
+            near: None,
+            reverse: false,
+            own: false,
+            paint: None,
+            overrides: &[],
+        }
     }
 }
 
@@ -323,15 +349,27 @@ struct Bridge {
 }
 
 pub struct LayerPlan<'a> {
+    pub cs: &'a Cfgs,
+    /// The settings of what is being printed: those of the model, or of the nozzle for what is no model
     pub c: &'a Cfg,
     pub chance: Mutex<Rand>,
     /// Not in place: plans are passed about, and Safari has little stack.
-    pub configs: Box<Configs>,
+    pub configs: Arc<Configs>,
     /// Below zero for a raft
     pub number: C,
     pub z: C,
     pub thickness: C,
+    /// The nozzle in use, and that at the end of the layer before
+    pub nozzle: usize,
+    before: usize,
+    /// What was printed with other nozzles before: `extruder_plans_`, all but the last
+    pub done: Vec<(usize, Vec<Trip>, usize)>,
     pub trips: Vec<Trip>,
+    /// By nozzle, whether its skirt and its part of the prime tower are there
+    pub skirted: Vec<bool>,
+    /// The models and parts that have their infill, in this order
+    pub filled: Vec<(usize, usize)>,
+    pub primed: Vec<bool>,
     /// Where the nozzle is after what is planned so far
     pub last: Option<P3>,
     pub first_to: Option<Pt>,
@@ -356,18 +394,26 @@ pub struct LayerPlan<'a> {
 
 impl<'a> LayerPlan<'a> {
     pub fn new(
-        c: &'a Cfg,
+        cs: &'a Cfgs,
+        nozzle: usize,
         number: C,
         z: C,
         thickness: C,
         (least, best): (Shape, Shape),
         comb: impl FnOnce(&Shape, &Shape) -> Comb<'a>,
     ) -> LayerPlan<'a> {
-        let combs = c.retraction_combing != "off" && c.retraction_combing_avoid_distance > 0;
+        let combs = cs.all.retraction_combing != "off" && cs.all.retraction_combing_avoid_distance > 0;
         LayerPlan {
-            configs: Box::new(Configs::new(c, number, thickness)),
+            configs: Arc::new(Configs::new(cs, number, thickness)),
             chance: Mutex::new(Rand::new(number)),
-            c,
+            cs,
+            c: &cs.nozzles[nozzle],
+            nozzle,
+            before: nozzle,
+            done: vec![],
+            skirted: vec![false; cs.nozzles.len()],
+            filled: vec![],
+            primed: vec![false; cs.nozzles.len()],
             number,
             z,
             thickness,
@@ -398,8 +444,68 @@ impl<'a> LayerPlan<'a> {
         self.bridge_bounds = s.bounds();
         self.bridges = s;
     }
+    /// The settings of the nozzle in use
+    pub fn tool(&self) -> &'a Cfg {
+        &self.cs.nozzles[self.nozzle]
+    }
+    /// `mesh_or_extruder_settings`
+    fn own(&self) -> &'a Cfg {
+        self.mesh.map_or(self.tool(), |m| &self.cs.models[m])
+    }
     pub fn at(&self) -> Pt {
-        self.last.map_or(pt(self.c.layer_start_x, self.c.layer_start_y), |p| p.p)
+        let c = self.tool();
+        self.last.map_or(pt(c.layer_start_x, c.layer_start_y), |p| p.p)
+    }
+    /// `setMesh`
+    pub fn set_model(&mut self, m: Option<usize>) {
+        self.mesh = m;
+        self.c = self.own();
+    }
+
+    /// `setExtruder`
+    pub fn switch(&mut self, nozzle: usize) -> bool {
+        if nozzle == self.nozzle {
+            return false;
+        }
+        self.set_inside(false);
+        // An absolute spot is given for the nozzle, the other from where it is.
+        let spot = |absolute: bool, x: C, y: C, c: &Cfg, at: Pt| {
+            if absolute {
+                pt(x + c.machine_nozzle_offset_x, y + c.machine_nozzle_offset_y)
+            } else {
+                add(at, V { x, y })
+            }
+        };
+        let c = self.tool();
+        if c.machine_extruder_end_pos_abs || self.last.is_some() {
+            let (x, y) = (c.machine_extruder_end_pos_x, c.machine_extruder_end_pos_y);
+            self.travel(spot(c.machine_extruder_end_pos_abs, x, y, c, self.at()));
+            self.trips.last_mut().unwrap().switch = true;
+        }
+        // An empty one is taken over, and there is still another one after it.
+        let last = if self.trips.is_empty() { nozzle } else { self.nozzle };
+        // One without anything counts for the next nozzle, but goes on by the settings of its own.
+        self.done.push((last, std::mem::take(&mut self.trips), self.nozzle));
+        self.nozzle = nozzle;
+        let c = self.tool();
+        self.c = c;
+        if c.machine_extruder_start_pos_abs || self.last.is_some() {
+            let (x, y) = (c.machine_extruder_start_pos_x, c.machine_extruder_start_pos_y);
+            self.last = Some(spot(c.machine_extruder_start_pos_abs, x, y, c, self.at()).into());
+        }
+        if let Some(comb) = &mut self.comb {
+            comb.switch(c.travel_avoid_other_parts, c.travel_avoid_supports);
+        }
+        true
+    }
+
+    /// `planPrime`
+    pub fn prime(&mut self, wipe: C) {
+        self.close();
+        self.go(add(self.at(), V { x: 0, y: wipe }));
+        let t = self.trips.last_mut().unwrap();
+        (t.retract, t.hop, t.prime) = (false, false, true);
+        self.close();
     }
     fn close(&mut self) {
         if let Some(t) = self.trips.last_mut() {
@@ -433,6 +539,8 @@ impl<'a> LayerPlan<'a> {
                 unretract_early: false,
                 hop: false,
                 done: false,
+                switch: false,
+                prime: false,
                 travel_to_z: h.travel_to_z,
                 attributes: h.attributes,
                 fan: -1.0,
@@ -469,7 +577,7 @@ impl<'a> LayerPlan<'a> {
             self.first_to = Some(p);
             self.first_inside = self.is_inside;
         }
-        let travel = self.configs.travel;
+        let travel = self.configs.travel[self.nozzle];
         // Without a travel of its own yet, one that has no height of its own is made.
         self.trip(&travel, &How { flow: 1.0, ..PLAIN }).points.push(p.into());
         self.last = Some(p.into());
@@ -481,8 +589,8 @@ impl<'a> LayerPlan<'a> {
 
     /// `addTravel`
     pub fn travel_with(&mut self, p: Pt, force: Retract, z: C, max_ignored: Option<C>) {
-        let c = self.c;
-        let config = self.configs.travel;
+        let c = self.own();
+        let config = self.configs.travel[self.nozzle];
         self.trip(&config, &How { z, ..PLAIN });
         let first = self.last.is_none();
         let from = self.at();
@@ -492,7 +600,9 @@ impl<'a> LayerPlan<'a> {
             let t = self.trips.last().unwrap();
             (t.retract, t.hop, t.unretract_early)
         };
-        let mut skip_comb = false;
+        // Right after a tool change the nozzle may just hop.
+        let changed = self.trips.len() == 1 && (!self.done.is_empty() || self.before != self.nozzle);
+        let mut skip_comb = changed && c.retraction_hop_after_extruder_switch;
         if first {
             skip_comb = true;
             self.first_to = Some(p);
@@ -560,7 +670,7 @@ impl<'a> LayerPlan<'a> {
 
     /// The width of the innermost wall
     pub fn inner_width(&self) -> C {
-        let c = self.c;
+        let c = self.own();
         let w = if c.wall_line_count > 1 { c.wall_line_width_x } else { c.wall_line_width_0 };
         if self.number == 0 {
             (w as f64 * c.initial_layer_line_width_factor) as C
@@ -663,7 +773,8 @@ impl<'a> LayerPlan<'a> {
         if s.is_empty() {
             return;
         }
-        let mut o = Order::new(r.near.unwrap_or(self.at()), r.seam);
+        let from = r.near.unwrap_or(self.at());
+        let mut o = Order { paint: r.paint, chance: Some(&self.chance), ..Order::new(from, r.seam) };
         let paths = o.optimize(s.iter().enumerate().map(|(i, p)| Path::new(&p[..], i, true)).collect());
         self.rings_in_order(paths, config, r);
     }
@@ -798,8 +909,10 @@ impl<'a> LayerPlan<'a> {
             on_corners: c.z_seam_on_vertex,
             no_seams: j.no_seams,
             overhang: j.overhang,
+            paint: j.paint,
             longest_first: j.longest_first,
             chance: Some(&self.chance),
+            part: j.part,
         }
         .sort(paths)
     }
@@ -914,7 +1027,7 @@ impl<'a> LayerPlan<'a> {
         };
         let s = Split {
             length,
-            small: small.then(|| slow.max(c.cool_min_speed / top)),
+            small: small.then(|| slow.max(self.tool().cool_min_speed / top)),
             scarf,
             scarf_z: (-(1.0 - up) * self.thickness as f64) as C as i32,
             start: if w.own { c.wall_0_start_speed_ratio } else { 1.0 },
@@ -1189,8 +1302,9 @@ impl<'a> LayerPlan<'a> {
             return;
         }
         if l.optimize_travel && self.wide.is_none() {
-            let c = self.c;
-            let far = if self.number >= 0 { c.skin_overlap_mm.max(c.infill_overlap_mm).max(0) + 100 } else { 0 };
+            let more = |c: &Cfg| c.skin_overlap_mm.max(c.infill_overlap_mm).max(0);
+            let more = self.cs.models.iter().map(more).max().unwrap_or(0);
+            let far = if self.number >= 0 { more + 100 } else { 0 };
             let s = Simplify { resolution: 100, deviation: 100, area_deviation: 0 };
             self.wide = Some(if self.least.is_empty() { Shape::new() } else { self.least.offset(far).simplify(&s) });
         }
@@ -1306,8 +1420,8 @@ impl<'a> LayerPlan<'a> {
         first: bool,
         last: bool,
     ) {
-        let c = self.c;
-        let smooth = c.smooth_spiralized_contours;
+        let c = self.tool();
+        let smooth = self.cs.all.smooth_spiralized_contours;
         let n = wall.len();
         let origin = match below.1 {
             Some(i) if !first => below.0[i],
@@ -1379,51 +1493,74 @@ impl<'a> LayerPlan<'a> {
 
     /// What `processLayer` does last: `applyGradualFlow` and `applyBackPressureCompensation`
     pub fn finish(&mut self) {
-        if let Some(t) = self.trips.iter().find(|t| t.travels() && !t.points.is_empty()) {
+        let all = || self.done.iter().flat_map(|d| &d.1).chain(&self.trips);
+        if let Some(t) = all().find(|t| t.travels() && !t.points.is_empty()) {
             self.first_to = Some(t.points[0].p);
         }
-        self.trips.retain(|t| !t.points.is_empty());
-        let c = self.c;
-        if c.gradual_flow_enabled {
-            let most = if self.number == 0 { c.layer_0_max_flow_acceleration } else { c.max_flow_acceleration };
-            let (step, reset) = (c.gradual_flow_discretisation_step_size, c.reset_flow_duration);
-            crate::gradual::limit(&mut self.trips, most, step, reset);
-        }
-        let k = c.speed_equalize_flow_width_factor;
-        if k != 0.0 {
-            for t in &mut self.trips {
-                let w = t.config.width as f64;
-                if t.width > 0.0 && w > 0.0 && !t.config.bridge {
-                    t.pressure = (1.0 + (w / (t.width * w) - 1.0) * k).max(0.001);
+        let now = std::iter::once((self.nozzle, &mut self.trips));
+        for (n, trips) in self.done.iter_mut().map(|d| (d.0, &mut d.1)).chain(now) {
+            trips.retain(|t| !t.points.is_empty());
+            let c = &self.cs.nozzles[n];
+            if c.gradual_flow_enabled {
+                let most = if self.number == 0 { c.layer_0_max_flow_acceleration } else { c.max_flow_acceleration };
+                let (step, reset) = (c.gradual_flow_discretisation_step_size, c.reset_flow_duration);
+                crate::gradual::limit(trips, most, step, reset);
+            }
+            let k = c.speed_equalize_flow_width_factor;
+            if k != 0.0 {
+                for t in trips {
+                    let w = t.config.width as f64;
+                    if t.width > 0.0 && w > 0.0 && !t.config.bridge {
+                        t.pressure = (1.0 + (w / (t.width * w) - 1.0) * k).max(0.001);
+                    }
                 }
             }
+        }
+        // Only those for travel are needed any more.
+        if self.configs.models.len() > 1 {
+            Arc::make_mut(&mut self.configs).models = vec![];
+        }
+    }
+
+    /// Everything planned for a tool, in the order they are used
+    pub fn trips_of(&self, k: usize) -> &[Trip] {
+        self.done.get(k).map_or(&self.trips, |d| &d.1)
+    }
+    pub fn tool_mut(&mut self, k: usize) -> (usize, &mut Vec<Trip>) {
+        match self.done.get_mut(k) {
+            Some(d) => (d.0, &mut d.1),
+            None => (self.nozzle, &mut self.trips),
         }
     }
 
     /// `calculateMaxOverhangLength`
     pub fn longest_overhang(&self) -> C {
-        let (mut best, mut now) = (0, 0);
-        let mut over = false;
-        let mut at: Option<Pt> = None;
-        for t in &self.trips {
-            let next = t.attributes & OVERHANG != 0;
-            if next != over {
-                if over {
-                    best = best.max(now);
-                }
-                now = 0;
-            }
-            if next {
-                for p in &t.points {
-                    now += at.map_or(0, |a| dist(p.p, a));
-                    at = Some(p.p);
-                }
-            }
-            at = t.points.last().map(|p| p.p);
-            over = next;
-        }
-        best.max(now)
+        self.done.iter().map(|d| &d.1).chain([&self.trips]).map(|t| longest_overhang(t)).max().unwrap_or(0)
     }
+}
+
+fn longest_overhang(trips: &[Trip]) -> C {
+    let (mut best, mut now) = (0, 0);
+    let mut over = false;
+    let mut at: Option<Pt> = None;
+    for t in trips {
+        let next = t.attributes & OVERHANG != 0;
+        if next != over {
+            if over {
+                best = best.max(now);
+            }
+            now = 0;
+        }
+        if next {
+            for p in &t.points {
+                now += at.map_or(0, |a| dist(p.p, a));
+                at = Some(p.p);
+            }
+        }
+        at = t.points.last().map(|p| p.p);
+        over = next;
+    }
+    best.max(now)
 }
 
 /// `max_non_bridge_line_volume`
