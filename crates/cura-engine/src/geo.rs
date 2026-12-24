@@ -26,6 +26,15 @@ pub fn pt(x: C, y: C) -> Pt {
 /// `llrint`: to the nearest whole number, halves to the even one.
 #[inline(always)]
 pub fn near(v: f64) -> C {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Older processors have nothing for this, but at this size there is no room for fractions, and sums get rounded.
+        const FULL: f64 = (1u64 << 52) as f64;
+        if v.abs() < FULL {
+            let up = FULL.copysign(v);
+            return ((v + up) - up) as C;
+        }
+    }
     v.round_ties_even() as C
 }
 
@@ -1022,40 +1031,83 @@ impl Simplify {
             return Some(src.to_vec());
         }
         let n = src.len();
+        let max = self.deviation * self.deviation;
+        // Mostly there is nothing to do, or little.
+        let mut worth: Vec<C> = Vec::with_capacity(n);
+        for i in 0..n {
+            let (a, b) = (if i == 0 { n - 1 } else { i - 1 }, if i + 1 == n { 0 } else { i + 1 });
+            let end = !closed && (i == 0 || i == n - 1);
+            worth.push(if end { C::MAX } else { self.importance(&src[a], &src[i], &src[b]) });
+        }
+        if worth.iter().all(|&v| v > max) {
+            return Some(src.to_vec());
+        }
         let mut p = src.to_vec();
         let mut l = Links {
             next: (0..n as u32).map(|i| (i + 1) % n as u32).collect(),
             prev: (0..n as u32).map(|i| (i + n as u32 - 1) % n as u32).collect(),
         };
         let mut any = false;
-        let max = self.deviation * self.deviation;
-        let mut heap: BinaryHeap<Reverse<(C, u32)>> = BinaryHeap::with_capacity(n);
+        // The original puts every point into one heap and takes them out by importance. One that turns out to have
+        // another importance by then goes back in, one that is right and too important is done with. So of those that
+        // are too important only those count whose neighbours change, and only those get into a heap, a second one.
+        let mut heap: BinaryHeap<Reverse<(C, u32)>> = BinaryHeap::new();
+        let mut touched: BinaryHeap<Reverse<(C, u32)>> = BinaryHeap::new();
+        let mut marked = vec![false; n];
         loop {
             // The original counts from the full number of points again each time around.
             let mut gone = 0;
-            heap.extend((0..n).filter(|&i| l.next[i] != u32::MAX).map(|i| {
-                let v = self.importance(&p, &l, i, closed);
-                Reverse((v, i as u32))
-            }));
-            if heap.peek().is_none_or(|Reverse(t)| t.0 > max) {
+            heap.extend((0..n).filter(|&i| l.next[i] != u32::MAX && worth[i] <= max).map(|i| Reverse((worth[i], i as u32))));
+            if heap.is_empty() {
                 break;
             }
+            // How far the original's heap is emptied
+            let mut done = (C::MIN, 0);
             while n - gone > min {
-                let Some(Reverse((v, i))) = heap.pop() else {
+                let (v, i) = if let Some(Reverse(t)) = heap.pop() {
+                    t
+                } else if let Some(Reverse(t)) = touched.pop() {
+                    marked[t.1 as usize] = false;
+                    if t <= done || l.next[t.1 as usize] == u32::MAX {
+                        continue;
+                    }
+                    done = t;
+                    t
+                } else {
                     break;
                 };
-                let now = self.importance(&p, &l, i as usize, closed);
+                let i = i as usize;
+                let now = self.importance_of(&p, &l, i, closed);
                 if now != v {
-                    heap.push(Reverse((now, i)));
+                    worth[i] = now;
+                    if now <= max {
+                        heap.push(Reverse((now, i as u32)));
+                    }
                     continue;
                 }
-                if now <= max && self.remove(&mut p, &mut l, i as usize, now, closed) {
+                if now > max {
+                    continue;
+                }
+                let (a, b) = (l.prev[i], l.next[i]);
+                if self.remove(&mut p, &mut l, i, now, closed) {
                     gone += 1;
+                    for k in [l.prev[a as usize], a, b, l.next[b as usize]] {
+                        let k = k as usize;
+                        if worth[k] > max && !marked[k] {
+                            marked[k] = true;
+                            touched.push(Reverse((worth[k], k as u32)));
+                        }
+                    }
                 }
             }
             any |= gone > 0;
             if gone == 0 || n - gone <= min {
                 break;
+            }
+            touched.clear();
+            marked.fill(false);
+            for i in (0..n).filter(|&i| l.next[i] != u32::MAX) {
+                worth[i] = self.importance_of(&p, &l, i, closed);
             }
         }
         if any {
@@ -1069,11 +1121,14 @@ impl Simplify {
     }
 
     #[inline]
-    fn importance<T: Vertex>(&self, p: &[T], l: &Links, i: usize, closed: bool) -> C {
+    fn importance_of<T: Vertex>(&self, p: &[T], l: &Links, i: usize, closed: bool) -> C {
         if !closed && (i == 0 || i == p.len() - 1) {
             return C::MAX;
         }
-        let (a, v, b) = (&p[l.prev[i] as usize], &p[i], &p[l.next[i] as usize]);
+        self.importance(&p[l.prev[i] as usize], &p[i], &p[l.next[i] as usize])
+    }
+    #[inline]
+    fn importance<T: Vertex>(&self, a: &T, v: &T, b: &T) -> C {
         if T::area_deviation(a, v, b) > self.area_deviation {
             return C::MAX;
         }
@@ -1297,6 +1352,83 @@ mod tests {
 
     fn square(a: i32, b: i32) -> Poly {
         vec![Pt { x: a, y: a }, Pt { x: b, y: a }, Pt { x: b, y: b }, Pt { x: a, y: b }]
+    }
+
+    /// `Simplify::run` as CuraEngine does it: every point goes through the heap.
+    fn plainly(s: &Simplify, src: &[Pt], closed: bool) -> Vec<Pt> {
+        let min = if closed { 3 } else { 2 };
+        let n = src.len();
+        let mut p = src.to_vec();
+        let mut l = Links {
+            next: (0..n as u32).map(|i| (i + 1) % n as u32).collect(),
+            prev: (0..n as u32).map(|i| (i + n as u32 - 1) % n as u32).collect(),
+        };
+        let max = s.deviation * s.deviation;
+        let mut heap = BinaryHeap::new();
+        loop {
+            let mut gone = 0;
+            for i in (0..n).filter(|&i| l.next[i] != u32::MAX) {
+                heap.push(Reverse((s.importance_of(&p, &l, i, closed), i as u32)));
+            }
+            if heap.peek().is_none_or(|Reverse(t)| t.0 > max) {
+                break;
+            }
+            while n - gone > min {
+                let Some(Reverse((v, i))) = heap.pop() else { break };
+                let now = s.importance_of(&p, &l, i as usize, closed);
+                if now != v {
+                    heap.push(Reverse((now, i)));
+                } else if now <= max && s.remove(&mut p, &mut l, i as usize, now, closed) {
+                    gone += 1;
+                }
+            }
+            if gone == 0 || n - gone <= min {
+                break;
+            }
+        }
+        (0..n).filter(|&i| l.next[i] != u32::MAX).map(|i| p[i]).collect()
+    }
+
+    #[test]
+    fn simplify_as_with_one_heap() {
+        let mut seed = 1u64;
+        let mut any = move |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut fewer = 0;
+        for k in 0..20_000 {
+            let n = 4 + any(if k % 10 == 0 { 300 } else { 24 }) as usize;
+            let (wide, rough) = (1 << (6 + any(9)), 1 + any(60));
+            let mut at = (0i32, 0i32);
+            let line: Vec<Pt> = (0..n)
+                .map(|i| {
+                    let turn = i as f64 / n as f64 * std::f64::consts::TAU;
+                    let (x, y) = (turn.cos() * wide as f64 * 8.0, turn.sin() * wide as f64 * 8.0);
+                    at = (any(2 * rough) as i32 - rough as i32, any(2 * rough) as i32 - rough as i32);
+                    Pt { x: x as i32 + at.0, y: y as i32 + at.1 }
+                })
+                .collect();
+            let s = Simplify {
+                resolution: [100, 250, 500, 3000][any(4) as usize],
+                deviation: [6, 25, 50, 200][any(4) as usize],
+                area_deviation: 2000,
+            };
+            for closed in [true, false] {
+                if let Some(r) = s.run(&line, closed) {
+                    assert_eq!(r, plainly(&s, &line, closed), "{s:?} {line:?}");
+                    fewer += (r.len() < n) as u32;
+                }
+            }
+        }
+        assert!(fewer > 5_000, "{fewer}");
+    }
+
+    #[test]
+    fn nearest() {
+        for v in [0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.49999999999999994, 1e15 + 0.5, -7.3, 4503599627370495.5, 9e15, 1e18] {
+            assert_eq!(near(v), v.round_ties_even() as C);
+        }
     }
 
     #[test]
