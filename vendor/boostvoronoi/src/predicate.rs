@@ -58,35 +58,8 @@ pub(crate) fn is_vertical<I: InputType>(point1: Point<I>, point2: Point<I>) -> b
 /// with epsilon relative error equal to 1EPS.
 #[inline]
 fn robust_cross_product<I: InputType>(s_a1: I, s_b1: I, s_a2: I, s_b2: I) -> f64 {
-    // Why can't *all* integers implement is_negative()? E.g u64 would just always return false.
-    // It would make it easier to implement generic code
-    let u_a1 = if s_a1 < I::zero() { -s_a1 } else { s_a1 };
-    let u_b1 = if s_b1 < I::zero() { -s_b1 } else { s_b1 };
-    let u_a2 = if s_a2 < I::zero() { -s_a2 } else { s_a2 };
-    let u_b2 = if s_b2 < I::zero() { -s_b2 } else { s_b2 };
-
-    let l = u_a1 * u_b2;
-    let r = u_b1 * u_a2;
-
-    if (s_a1 < I::zero()) ^ (s_b2 < I::zero()) {
-        return if (s_a2 < I::zero()) ^ (s_b1 < I::zero()) {
-            if l > r {
-                -cast::<I, f64>(l - r)
-            } else {
-                cast::<I, f64>(r - l)
-            }
-        } else {
-            -cast::<I, f64>(l + r)
-        };
-    }
-    if (s_a2 < I::zero()) ^ (s_b1 < I::zero()) {
-        return cast::<I, f64>(l + r);
-    }
-    if l < r {
-        -cast::<I, f64>(r - l)
-    } else {
-        cast::<I, f64>(l - r)
-    }
+    // The original takes care not to subtract unsigned numbers from smaller ones. Signed ones need none of that.
+    cast::<I, f64>(s_a1 * s_b2 - s_b1 * s_a2)
 }
 
 pub(crate) mod orientation_predicate {

@@ -55,8 +55,9 @@ fn finish(c: &mut CircleEvent, wrong: [f64; 3], how: How, better: impl Fn(&mut C
         // Twice the bound of what rounding does, as that is about units and not about halves of them
         let off = |v: f64, w: f64| v.abs() * w * (4.0 * f64::EPSILON);
         let e = off(c.x(), wrong[0]) + off(c.y(), wrong[1]) + off(c.lower_x(), wrong[2]);
-        // Anything else has a comparison waiting that needs more. Also false if it is no number.
-        if e < 1e-3 {
+        // Everything up to here is a sum of products of numbers that are nearly right, and then at most a quotient of two
+        // such sums. So the bound holds, as long as that is not off by much. Also false if something is no number.
+        if e < 100.0 && wrong.iter().all(|w| *w < 1e13) {
             c.set_error(How::Quick, e);
             return;
         }

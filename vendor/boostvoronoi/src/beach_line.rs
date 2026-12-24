@@ -88,8 +88,8 @@ pub struct Node<I: InputType> {
 
 pub(crate) struct BeachLine<I: InputType> {
     nodes: Vec<Node<I>>,
-    /// Those that are in the line, in their order, with their places
-    row: Vec<(u64, u32)>,
+    /// Those that are in the line, in their order
+    row: Vec<u32>,
 }
 
 impl<I: InputType> Default for BeachLine<I> {
@@ -118,7 +118,7 @@ impl<I: InputType> BeachLine<I> {
     }
     #[inline(always)]
     pub(crate) fn last(&self) -> Option<BeachLineIndex> {
-        self.row.last().map(|r| BeachLineIndex(r.1))
+        self.row.last().map(|&r| BeachLineIndex(r))
     }
     #[inline(always)]
     pub(crate) fn next(&self, i: BeachLineIndex) -> Option<BeachLineIndex> {
@@ -134,7 +134,7 @@ impl<I: InputType> BeachLine<I> {
     #[inline]
     fn at(&self, i: BeachLineIndex) -> usize {
         let place = self[i].place;
-        self.row.partition_point(|r| r.0 < place)
+        self.row.partition_point(|&r| self.nodes[r as usize].place < place)
     }
 
     /// Puts a node right before another, or at the end.
@@ -146,17 +146,17 @@ impl<I: InputType> BeachLine<I> {
     ) -> BeachLineIndex {
         let at = before.map_or(self.row.len(), |b| self.at(b));
         let i = self.nodes.len() as u32;
-        let low = if at > 0 { self.row[at - 1].0 } else { 0 };
-        let mut high = self.row.get(at).map_or(u64::MAX, |r| r.0);
+        let next = self.row.get(at).map_or(NONE, |r| *r);
+        let prev = if at > 0 { self.row[at - 1] } else { NONE };
+        let low = if at > 0 { self.nodes[prev as usize].place } else { 0 };
+        let mut high = self.nodes.get(next as usize).map_or(u64::MAX, |n| n.place);
         if high == u64::MAX {
             // Many are put at the end one after the other.
             high = low.saturating_add(1 << 33);
         }
         let place = low + (high - low) / 2;
-        let next = self.row.get(at).map_or(NONE, |r| r.1);
-        let prev = if at > 0 { self.row[at - 1].1 } else { NONE };
         self.nodes.push(Node { key, edge, circle: None, prev, next, place });
-        self.row.insert(at, (place, i));
+        self.row.insert(at, i);
         if prev != NONE {
             self.nodes[prev as usize].next = i;
         }
@@ -172,9 +172,8 @@ impl<I: InputType> BeachLine<I> {
     #[cold]
     fn spread(&mut self) {
         let step = (1 << 62) / (self.row.len() as u64 + 1);
-        for (k, r) in (1..).zip(&mut self.row) {
-            r.0 = k * step;
-            self.nodes[r.1 as usize].place = r.0;
+        for (k, &r) in (1..).zip(&self.row) {
+            self.nodes[r as usize].place = k * step;
         }
     }
     pub(crate) fn remove(&mut self, i: BeachLineIndex) {
@@ -196,7 +195,7 @@ impl<I: InputType> BeachLine<I> {
     /// The first node that is not below a new site
     pub(crate) fn lower_bound(&self, site: vse::SiteEvent<I>) -> Option<BeachLineIndex> {
         let key = BeachLineNodeKey::new_1(site);
-        let k = self.row.partition_point(|r| node_comparison::<I>(&self.nodes[r.1 as usize].key, &key));
-        self.row.get(k).map(|r| BeachLineIndex(r.1))
+        let k = self.row.partition_point(|&r| node_comparison::<I>(&self.nodes[r as usize].key, &key));
+        self.row.get(k).map(|&r| BeachLineIndex(r))
     }
 }
