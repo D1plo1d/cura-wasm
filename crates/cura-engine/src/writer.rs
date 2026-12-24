@@ -5,7 +5,7 @@ use crate::arachne::{Inwards, Line};
 use crate::areas::{self, Belt, Heights, Layer, Part, REACH};
 use crate::bridge::{self, infill_angles, skin_angles};
 use crate::cfg::{Cfg, Cfgs};
-use crate::comb::Comb;
+use crate::comb::{Comb, Later};
 use crate::config::Config;
 use crate::connect::connect;
 use crate::cross::Cross;
@@ -463,6 +463,64 @@ fn inward_of(p: &[Pt], i: usize) -> Pt {
     add(p[i], V { x: a.x + b.x, y: a.y + b.y }.normal(10_000))
 }
 
+/// What boundaries for combing are made from
+#[derive(Clone, Copy)]
+struct Bounds<'a> {
+    cs: &'a Cfgs,
+    layers: &'a [Vec<Layer>],
+    around: &'a Adhesion,
+    id: u64,
+    number: C,
+}
+
+impl Bounds<'_> {
+    /// `computeCombBoundary`. `d`: how far from the outlines
+    fn at(&self, d: fn(&Cfg) -> C) -> Shape {
+        let key = || {
+            let of = |c: &Cfg| (c.is_model(), c.retraction_combing.clone(), d(c));
+            let models: Vec<_> = self.cs.models.iter().map(of).collect();
+            Key::new(1).num(self.id).any(&(self.number, &self.cs.all.retraction_combing, models))
+        };
+        if self.number < 0 {
+            return self.make(d);
+        }
+        memo::once(key, || self.make(d))
+    }
+    fn make(&self, d: fn(&Cfg) -> C) -> Shape {
+        let mode = self.cs.all.retraction_combing.as_str();
+        if mode == "off" || (self.number < 0 && mode == "noskin") {
+            return Shape::new();
+        }
+        if let Some(k) = Raft::part(self.cs, self.number) {
+            return self.around.raft[k].offset(100);
+        }
+        let mut all = Shape::new();
+        if self.number < 0 {
+            return all;
+        }
+        for (m, c) in self.layers.iter().zip(&self.cs.models).filter(|m| m.1.is_model()) {
+            let Some(l) = m.get(self.number as usize) else { continue };
+            let (mode, d) = (c.retraction_combing.as_str(), d(c));
+            for p in &l.parts {
+                if mode == "infill" {
+                    all.push_all(&p.infill);
+                    continue;
+                }
+                let mut b = p.outline.offset(10).offset(-d - 10);
+                if mode == "noskin" {
+                    b = b.difference(&p.inner.difference(&p.infill));
+                } else if mode == "no_outer_surfaces" {
+                    for q in &l.parts {
+                        b = b.difference(&q.topmost).difference(&q.bottommost);
+                    }
+                }
+                all.push_all(&b);
+            }
+        }
+        all
+    }
+}
+
 impl<'a> Scene<'a> {
     pub fn layer_count(&self) -> usize {
         // Layers that are empty in all models are left out at the top.
@@ -477,9 +535,9 @@ impl<'a> Scene<'a> {
 
     fn plan(&self, nozzle: usize, number: C, z: C, thickness: C, [offset, move_in, avoid]: [C; 3]) -> LayerPlan<'a> {
         let c = &self.cs.nozzles[nozzle];
-        let least = |c: &Cfg| c.machine_nozzle_size / 2 + c.wall_line_width_0 / 2 + 10;
-        let best = |c: &Cfg| c.retraction_combing_avoid_distance + c.wall_line_width_0 / 2 + 10;
-        let bounds = self.comb_boundaries(number, [&least, &best]).into();
+        let bounds = Bounds { cs: self.cs, layers: self.layers, around: self.around, id: self.id, number };
+        let least = Later::new(move || bounds.at(|c| c.machine_nozzle_size / 2 + c.wall_line_width_0 / 2 + 10));
+        let best = bounds.at(|c| c.retraction_combing_avoid_distance + c.wall_line_width_0 / 2 + 10);
         // Copies of what the closure looks at, so that it can outlive this scene's borrow
         let (all, support, around, tower) = (self.outlines, self.support, self.around, self.tower);
         let kind = Raft::part(self.cs, number);
@@ -496,61 +554,10 @@ impl<'a> Scene<'a> {
             }
             s
         };
-        LayerPlan::new(self.cs, nozzle, number, z, thickness, bounds, |least, best| {
+        LayerPlan::new(self.cs, nozzle, number, z, thickness, (least, best), |least, best| {
             let others = (c.travel_avoid_other_parts, c.travel_avoid_supports);
             Comb::new(least, best, offset, avoid, move_in, others, Box::new(outlines))
         })
-    }
-
-    /// `computeCombBoundary` for two distances from the outlines
-    fn comb_boundaries(&self, number: C, d: [&dyn Fn(&Cfg) -> C; 2]) -> [Shape; 2] {
-        let key = || {
-            let of = |c: &Cfg| (c.is_model(), c.retraction_combing.clone(), d.map(|d| d(c)));
-            let models: Vec<_> = self.cs.models.iter().map(of).collect();
-            Key::new(1).num(self.id).any(&(number, &self.cs.all.retraction_combing, models))
-        };
-        if number < 0 {
-            return self.comb_boundaries_of(number, d);
-        }
-        memo::once(key, || self.comb_boundaries_of(number, d))
-    }
-    fn comb_boundaries_of(&self, number: C, d: [&dyn Fn(&Cfg) -> C; 2]) -> [Shape; 2] {
-        let mode = self.cs.all.retraction_combing.as_str();
-        let mut all = [Shape::new(), Shape::new()];
-        if mode == "off" || (number < 0 && mode == "noskin") {
-            return all;
-        }
-        if let Some(k) = Raft::part(self.cs, number) {
-            let around = self.around.raft[k].offset(100);
-            return [around.clone(), around];
-        }
-        if number < 0 {
-            return all;
-        }
-        for (m, c) in self.layers.iter().zip(&self.cs.models).filter(|m| m.1.is_model()) {
-            let Some(l) = m.get(number as usize) else { continue };
-            let (mode, d) = (c.retraction_combing.as_str(), d.map(|d| d(c)));
-            for p in &l.parts {
-                if mode == "infill" {
-                    all.iter_mut().for_each(|a| a.push_all(&p.infill));
-                    continue;
-                }
-                let grown = p.outline.offset(10).merged();
-                let skin = if mode == "noskin" { p.inner.difference(&p.infill) } else { Shape::new() };
-                for (all, d) in all.iter_mut().zip(d) {
-                    let mut b = if d == -10 { p.outline.offset(10) } else { grown.offset_merged(-d - 10, MITER) };
-                    if mode == "noskin" {
-                        b = b.difference(&skin);
-                    } else if mode == "no_outer_surfaces" {
-                        for q in &l.parts {
-                            b = b.difference(&q.topmost).difference(&q.bottommost);
-                        }
-                    }
-                    all.push_all(&b);
-                }
-            }
-        }
-        all
     }
 
     /// `processLayer`. `number` is below zero between a raft and the model.

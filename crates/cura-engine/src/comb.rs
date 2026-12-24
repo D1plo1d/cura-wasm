@@ -3,7 +3,7 @@
 
 use crate::geo::*;
 use crate::memo::{self, Key};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Outlines and a grid to find their sides by place: `createLocToLineGrid`
 #[derive(Default)]
@@ -574,8 +574,23 @@ const OFF: C = 40;
 /// How far in the ends of a path are moved
 const IN: C = 100;
 
+/// An outline that is only worked out if somebody asks for it
+pub struct Later<'a> {
+    is: OnceLock<Shape>,
+    make: Box<dyn Fn() -> Shape + Send + Sync + 'a>,
+}
+impl<'a> Later<'a> {
+    pub fn new(make: impl Fn() -> Shape + Send + Sync + 'a) -> Arc<Later<'a>> {
+        Arc::new(Later { is: OnceLock::new(), make: Box::new(make) })
+    }
+    pub fn get(&self) -> &Shape {
+        self.is.get_or_init(&self.make)
+    }
+}
+
 pub struct Comb<'a> {
-    least: Arc<Parts>,
+    /// Mostly the way is found within `best`.
+    least: (Arc<Later<'a>>, OnceLock<Arc<Parts>>),
     best: Arc<Parts>,
     /// `getLayerOutlines` of what is to be avoided
     outlines: Outlines<'a>,
@@ -617,7 +632,7 @@ struct Exit {
 
 impl<'a> Comb<'a> {
     pub fn new(
-        least: &Shape,
+        least: Arc<Later<'a>>,
         best: &Shape,
         offset: C,
         avoid: C,
@@ -626,7 +641,7 @@ impl<'a> Comb<'a> {
         outlines: Outlines<'a>,
     ) -> Comb<'a> {
         Comb {
-            least: Parts::new(least, offset),
+            least: (least, OnceLock::new()),
             best: Parts::new(best, offset),
             outlines,
             avoid,
@@ -640,6 +655,10 @@ impl<'a> Comb<'a> {
             seen_model: false,
             other: None,
         }
+    }
+
+    fn least(&self) -> &Parts {
+        self.least.1.get_or_init(|| Parts::new(self.least.0.get(), self.offset))
     }
 
     /// Goes on with a nozzle that avoids other things
@@ -724,13 +743,13 @@ impl<'a> Comb<'a> {
             w.unretract_early = w.ok && b != to;
             return w;
         }
-        let s = enter(&self.least, from_inside, &mut a, max2);
-        let e = enter(&self.least, to_inside, &mut b, max2);
-        let (sp, ep) = (s.and_then(|k| self.least.of(k)), e.and_then(|k| self.least.of(k)));
+        let s = enter(self.least(), from_inside, &mut a, max2);
+        let e = enter(self.least(), to_inside, &mut b, max2);
+        let (sp, ep) = (s.and_then(|k| self.least().of(k)), e.and_then(|k| self.least().of(k)));
         if s.is_some() && e.is_some() && sp == ep {
-            let part = sp.map(|i| self.least.part(i)).unwrap_or_default();
+            let part = sp.map(|i| self.least().part(i)).unwrap_or_default();
             let mut way = Way::default();
-            w.ok = line(&part, &self.least.edges, a, b, &mut way, -OFF, near, strict);
+            w.ok = line(&part, &self.least().edges, a, b, &mut way, -OFF, near, strict);
             w.ways.push(self.pull_in(&way));
             w.unretract_early = w.ok && b != to;
             w.retract = true;
@@ -747,7 +766,7 @@ impl<'a> Comb<'a> {
             out: pt(0, 0),
             part,
             shape: Shape::new(),
-            crossing: part.map(|p| self.least.parts[p][0] as usize),
+            crossing: part.map(|p| self.least().parts[p][0] as usize),
         };
         let (mut x, mut y) = (exit(s.is_some(), a, sp), exit(e.is_some(), b, ep));
         self.find_mid(&mut x, b);
@@ -764,7 +783,7 @@ impl<'a> Comb<'a> {
             let mut ok = start_poly.is_some()
                 && line(&self.best.edges.shape, &self.best.edges, a, x.mid, &mut way, -OFF, near, true);
             if !ok {
-                ok = line(&x.shape, &self.least.edges, a, x.mid, &mut way, -OFF, near, strict);
+                ok = line(&x.shape, &self.least().edges, a, x.mid, &mut way, -OFF, near, strict);
             }
             w.ways.push(way);
             if !ok {
@@ -815,7 +834,7 @@ impl<'a> Comb<'a> {
             let mut way = Way::default();
             let mut ok = line(&self.best.edges.shape, &self.best.edges, y.mid, b, &mut way, -OFF, near, true);
             if !ok {
-                ok = line(&y.shape, &self.least.edges, y.mid, b, &mut way, -OFF, near, strict);
+                ok = line(&y.shape, &self.least().edges, y.mid, b, &mut way, -OFF, near, strict);
             }
             w.ways.push(way);
             w.unretract_early = ok && b != to;
@@ -831,7 +850,7 @@ impl<'a> Comb<'a> {
         for (i, &p) in w.p.iter().enumerate() {
             let mut q = p;
             if i > 0 && i + 1 < n {
-                move_to(&self.least.edges.shape, &mut q, self.move_in, self.move_in * self.move_in);
+                move_to(&self.least().edges.shape, &mut q, self.move_in, self.move_in * self.move_in);
                 if !self.best.edges.shape.inside(q) {
                     q = p;
                 }
@@ -846,12 +865,12 @@ impl<'a> Comb<'a> {
         x.mid = x.at;
         let Some(part) = x.part.filter(|_| x.inside) else { return };
         let at = x.at;
-        let e = &self.least.edges;
-        x.shape = self.least.part(part);
+        let e = &self.least().edges;
+        x.shape = self.least().part(part);
         let mut best: Option<(C, Near)> = None;
         if let Some(cells) = &e.cells {
             cells.along(at, to, |s| {
-                if self.least.parts[part].contains(&s.0) {
+                if self.least().parts[part].contains(&s.0) {
                     let (a, b) = e.side(s);
                     let p = closest_on_segment(to, a, b);
                     let d = dist2(to, p) + dist2(at, p) / 10;
@@ -894,7 +913,7 @@ impl<'a> Comb<'a> {
         }
         if x.inside && dist2(x.out, x.mid) > self.max_crossing2() {
             if let Some((a, b)) = self.best_crossing(x, to) {
-                let from = &self.least.edges.shape.0[a.k];
+                let from = &self.least().edges.shape.0[a.k];
                 x.mid = inward(from, &a, OFF);
                 x.out = inward(&self.outside_edges.as_ref().unwrap().shape.0[b.k], &b, -OFF);
             }
@@ -908,7 +927,7 @@ impl<'a> Comb<'a> {
     /// `findBestCrossing`
     fn best_crossing(&self, x: &Exit, to: Pt) -> Option<(Near, Near)> {
         let k = x.crossing?;
-        let from = &self.least.edges.shape.0[k];
+        let from = &self.least().edges.shape.0[k];
         let e = self.outside_edges.as_ref()?;
         let max2 = self.max_crossing2();
         let mut best: Option<(C, C, Near, Near)> = None;

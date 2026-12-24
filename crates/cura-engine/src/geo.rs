@@ -579,16 +579,9 @@ impl Shape {
         if d == 0 || self.is_empty() {
             return self.clone();
         }
-        self.merged().offset_merged(d, join)
-    }
-    /// The same for what `merged` gave, which `offset_with` begins with
-    pub fn offset_merged(&self, d: C, join: Join) -> Shape {
-        if self.is_empty() {
-            return Shape::new();
-        }
         let (corner, miter) = join.parts();
         let mut o = Offset::new(miter, ARC);
-        o.add_paths(&self.0, corner, End::Polygon);
+        o.add_paths(&self.merged().0, corner, End::Polygon);
         Shape(o.execute(d as f64))
     }
 
