@@ -216,19 +216,17 @@ fn pack_sizes(made: &[cura_engine::gcode::Output]) {
     }
 }
 
-fn many(files: &[&str], alike: bool, check: bool) {
-    let first = Path::new(files[0]);
-    let (models, found, settings, paints) = read_run(first);
-    let placed = place(&models, found, &settings, paints);
-    let mut all: Vec<_> = files.iter().map(|f| read_run(Path::new(f)).2).collect();
-    if alike {
-        let (first, rest) = all.split_at_mut(1);
-        for s in rest {
-            s.shape_like(&first[0]);
-        }
-    }
+fn many(files: &[&str], check: bool) {
+    let mut all: Vec<_> = files.iter().map(|f| read_run(Path::new(f))).collect();
+    // The same model is read once.
+    let first = std::mem::take(&mut all[0].0);
+    let some: Vec<_> = all.iter_mut().map(|r| (std::mem::take(&mut r.1), std::mem::take(&mut r.3), &r.2)).collect();
+    let jobs: Vec<cura_engine::Job> = some
+        .into_iter()
+        .map(|(found, paints, settings)| cura_engine::Job { models: place(&first, found, settings, paints), settings })
+        .collect();
     let t = std::time::Instant::now();
-    let made = cura_engine::slice_for_all(&placed, &all, &|_, _| true);
+    let made = cura_engine::slice_for_all(&jobs, &|_, _| true);
     let together = t.elapsed().as_secs_f64();
     let (mut each, mut bad) = (vec![], 0);
     if !check {
@@ -241,18 +239,10 @@ fn many(files: &[&str], alike: bool, check: bool) {
         let made: Vec<_> = made.into_iter().map(Result::unwrap).collect();
         return pack_sizes(&made);
     }
-    for (k, (s, made)) in all.iter().zip(made).enumerate() {
+    for (k, (job, made)) in jobs.iter().zip(made).enumerate() {
         let made = made.unwrap_or_else(|e| panic!("{e}"));
         let t = std::time::Instant::now();
-        let moved: Vec<_> = placed
-            .iter()
-            .map(|m| {
-                let mut m = m.clone();
-                (m.place[9], m.place[10]) = (m.place[9] + made.moved[0], m.place[10] + made.moved[1]);
-                m
-            })
-            .collect();
-        let alone = cura_engine::slice(&moved, s, &|_, _| true).unwrap_or_else(|e| panic!("{e}"));
+        let alone = cura_engine::slice(&job.models, job.settings, &|_, _| true).unwrap_or_else(|e| panic!("{e}"));
         each.push(format!("{:.2}", t.elapsed().as_secs_f64()));
         if alone.gcode != made.gcode {
             bad += 1;
@@ -379,10 +369,10 @@ fn main() {
         }
         (Some("many"), files) if !files.is_empty() => {
             let has = |k: &str| changes.iter().any(|c| c.0 == k);
-            many(files, has("alike"), !has("unchecked"))
+            many(files, !has("unchecked"))
         }
         _ => {
-            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli run <settings.json> <out.gcode>\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>\ncura-cli idle <data>\ncura-cli join <out.gcodes> <in.gcode>..\ncura-cli split <in.gcodes> <folder>");
+            eprintln!("cura-cli slice <data> <printer> <out.gcode> <model>[@x,y].. [-s key=value]\ncura-cli run <settings.json> <out.gcode>\ncura-cli pack <Cura resources> <fdm_materials> <own printers> <out>\ncura-cli resolve <data> <printer>[,variant=..,material=..,quality=..] [-s key=value]\ncura-cli check <data>\ncura-cli idle <data>\ncura-cli join <out.printpack> <in.gcode>..\ncura-cli split <in.printpack> <folder>");
             std::process::exit(2);
         }
     }

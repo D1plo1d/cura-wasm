@@ -36,13 +36,13 @@ await browser.close();
 server.close();
 // Several printers at once get what each would get alone, and all of it comes out of the small file again.
 const files = [];
-for (const printer of ["creality_ender3", "prusa_i3_mk3", "sovol_sv06"]) {
+for (const printer of ["creality_ender3", "prusa_i3_mk3", "creality_cr30", "ultimaker_s5"]) {
     files.push(join(folder, `${printer}.json`));
     await rename(await settings({ cli, folder }, model, printer, { support_enable: true }), files.at(-1));
 }
-for (const how of [[], ["-s", "alike=1"], ["-s", "alike=1", "-s", "unchecked=1"]]) {
+for (const how of [[], ["-s", "unchecked=1"]]) {
     const said = execFileSync(cli, ["many", ...files, ...how], { encoding: "utf8" });
-    const right = how.includes("unchecked=1") ? /3: .* 3 right/.test(said) : said.includes(", 0 with differences");
+    const right = how.includes("unchecked=1") ? /4: .* 4 right/.test(said) : said.includes(", 0 with differences");
     if (!right) bad++;
     console.log(right ? "same" : "wrong", said.trim());
 }

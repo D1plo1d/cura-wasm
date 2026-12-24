@@ -32,8 +32,6 @@ pub struct Output {
     /// Where each layer begins in `path`, in points, with the end last
     pub path_layers: Vec<u32>,
     pub warnings: Vec<String>,
-    /// How far the models were moved to be at the same spot for several printers, in millimetres
-    pub moved: [f64; 2],
     /// Where in the G-code the filament begins to flow in another way, and how many cubic millimetres of it go into a
     /// millimetre from there. With `areas` it tells every number of the extruder, which makes for small files.
     pub flow: Vec<(usize, f64)>,

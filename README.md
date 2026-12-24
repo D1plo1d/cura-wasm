@@ -79,25 +79,23 @@ There is also a command line: `cargo run --release -p cura-cli -- slice web/dist
 
 ## G-code for several printers
 
-Printers differ in speeds, start code, seams and travels, but mostly draw the same lines. With "Print alike" on, all of them use the layers, walls and infill chosen for the first, as long as their nozzles are as wide. Each gets exactly what it would get if it was sliced for alone, but the work they have in common is done once:
+For a queue that does not know yet which printer will take a job, one slice makes G-code for all of them. **Each file is, to the byte, what that printer gets alone**, with its own profile, on its own bed. No setting goes over from one printer to another, and no file depends on what else is in the set. The tests compare the two, with ordinary printers, a belt and one that prints supports with a second nozzle together.
 
-| Model | CuraEngine 5.14.0, one printer | This, one printer | This, five printers alike | Five with their own profiles |
-|---|---|---|---|---|
-| Benchy | 1.95 s | 0.90 s | 1.46 s | 4.38 s |
-| Benchy, supports | 4.24 s | 2.13 s | 3.02 s | 13.76 s |
-| Stanford bunny, 90 mm | 7.70 s | 4.19 s | 5.94 s | 18.76 s |
-| Stanford bunny, supports | 16.24 s | 9.53 s | 12.13 s | 41.66 s |
+| Five at once, two cores | CuraEngine 5.14.0, one printer | CuraEngine, all five in turn | This, all five |
+|---|---|---|---|
+| Benchy | 1.89 s | 11.1 s | 5.0 s |
+| Benchy, supports | 4.61 s | 29.7 s | 12.7 s |
 
-Creality Ender-3 and CR-10, Prusa i3 MK3, Anycubic Kobra and Sovol SV06, natively on two cores of a server. Alike, G-code for five printers takes about three quarters of the time that CuraEngine needs for one. With each printer's own profile there is little in common: those have other layer heights, line widths and infill, so nearly everything has to be worked out for each.
+Creality Ender-3 and CR-10, Prusa i3 MK3, Anycubic Kobra and Sovol SV06 with the profiles that Cura has for them. Those have little in common: the Prusa's layers are half as high, and beds of other sizes put the model at other coordinates, which is enough for a corner to be rounded to another micron. Work is shared only where everything that goes into it is the same. That is so for printers of one model, or with beds of one size, that differ in speeds, temperatures, retraction or start code: five of those take 1.4 times as long as one of them.
 
-`crates/gcode-pack` puts the G-code of a print for all printers into one file (`.gcodes`). It keeps each line that several of them draw once, and works out how far the extruder turns instead of storing it. Any of them comes out again to the byte.
+`crates/gcode-pack` puts the G-code of a print for all printers into one file (`.printpack`). It keeps each line that several of them draw once, and works out how far the extruder turns instead of storing it. Any of them comes out again to the byte.
 
-| Five printers | as G-code | in a ZIP | with zstd, looking back 128 MB | in one `.gcodes` | one printer alone in it |
-|---|---|---|---|---|---|
-| Benchy, alike | 15.3 MB | 4.4 MB | 1.8 MB | **0.64 MB** | 0.31 MB |
-| Benchy, own profiles | 18.2 MB | 5.3 MB | 3.4 MB | **1.5 MB** | |
-| Stanford bunny, alike | 59.7 MB | 19.7 MB | 8.9 MB | **2.1 MB** | 1.2 MB |
-| Stanford bunny, own profiles | 69.0 MB | 22.7 MB | 14.5 MB | **5.5 MB** | |
+| Five printers | as G-code | in one `.printpack` | one printer alone in it |
+|---|---|---|---|
+| Benchy | 18.1 MB | **1.9 MB** | 0.31 MB |
+| Benchy, supports | 26.1 MB | **2.5 MB** | 0.44 MB |
+| Stanford bunny | 68.8 MB | **7.0 MB** | 1.2 MB |
+| Benchy, supports, with other speeds and temperatures only | 22.5 MB | **0.69 MB** | 0.44 MB |
 
 Binary G-code as some printers read it compresses each file by itself, much as a ZIP does.
 
@@ -141,7 +139,7 @@ for (const f of files) if (!f.error) await e.call("gcode", f.file);     // f.tit
 
 `role` says what a model is there for if it is not to be printed: `change` for other settings inside it, `fill` for other infill, `support` to be printed as a support, `block` to keep supports out. `clear` says whether the bed has to be cleared after each file, or whether the head stays away from the models that are done, in the order of the list. Every file still homes the printer first.
 
-`await e.call("others", { list: [{ printer, quality, nozzles: [{ material }], changes }], alike: true })` adds printers, each with its definition from `data/printers`. The files then come for each of them, and `await e.call("bundle", group)` gives those of one print (`f.group`) as one `.gcodes`. `paintable` and `picture` are for painted models: see `worker.js` and `paint.js`.
+`await e.call("others", [{ printer, quality, nozzles: [{ material }], changes }])` adds printers, each with its definition from `data/printers`. An object can have `places` instead of `place`, one for each printer. The files then come for each of them, and `await e.call("bundle", group)` gives those of one print (`f.group`) as one `.printpack`. `paintable` and `picture` are for painted models: see `worker.js` and `paint.js`.
 
 `about` has the print's `time` in seconds, `grams`, `filament` in mm, `layers`, `warnings`, and the path for a preview. `await e.call("note", true)` before slicing adds comments with the nozzle and the material for a print queue, which Cura's own G-code does not have. `e.progress` goes from 0 to 1 while it slices, and `e.stop()` stops it. `describe` gives the printer's nozzles, qualities and every setting with its value, limits and whether it applies. `data/printers.json` lists the printers.
 

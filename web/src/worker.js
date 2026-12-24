@@ -33,8 +33,11 @@ const calls = {
     changes(changes) { slicer.set_changes(JSON.stringify(changes)); },
     nozzleChanges({ nozzle, changes }) { slicer.set_nozzle_changes(nozzle, JSON.stringify(changes)); },
     /** More printers that get files: `[{ printer, quality, nozzles: [{ variant, material }], changes, own }]`.
-     *  `alike`: with the layers, walls and infill of the one that is shown, where the nozzles are as wide */
-    others({ list, alike }) { slicer.set_others(JSON.stringify(list), alike); },
+     *  Each file is the same to the byte as if its printer was the only one. */
+    others(list) { slicer.set_others(JSON.stringify(list)); },
+    /** What is known of each printer before slicing, the one that is shown first: `{ id, name, quality, nozzles, changed,
+     *  values }`, with the settings that `keys` asks for in `values` */
+    printers(keys = []) { return JSON.parse(slicer.printers(JSON.stringify(keys))); },
     /** Adds comments with the nozzle and the material, for a print queue. Cura's G-code has none. */
     note(on) { slicer.note_material(!!on); },
     /** `about`: nothing for the whole printer, `{ nozzle }`, or `{ object: { nozzle, own } }` for a model */
@@ -52,7 +55,7 @@ const calls = {
     /** What is painted: see `Painted` in crates/cura-web */
     picture({ id, data }) { slicer.set_picture(id, data); },
     /** With a list as `scene.placed()` gives it there is one file with all models, and this returns what is known of it.
-     *  With `{ objects, each }` there can be several, for more printers or for each model: `{ files, clear }`. Then
+     *  An object can have `places`, one for each printer, as beds differ. With `{ objects, each }` there can be several, for more printers or for each model: `{ files, clear }`. Then
      *  `path`, `gcode` and `bundle` give the rest. `clear`: whether the bed has to be cleared between them */
     slice(job) {
         const start = performance.now(), made = JSON.parse(slicer.slice(JSON.stringify(job)));
