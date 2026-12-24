@@ -293,14 +293,18 @@ await test("a file for each model and printer", phone, false, async (page) => {
     let files = await unzip(page);
     assert.deepEqual(Object.keys(files), ["1 Sample vase.gcode", "2 Sample vase.gcode"]);
     for (const g of Object.values(files)) assert.ok(g.includes("G28") && g.endsWith(";End of Gcode\n"));
-    // Another printer too
+    const alone = { "Creality Ender-3": Object.values(files) };
+    // Other printers too, of other kinds
     await page.click("#back");
     await page.click("#grip");
     await page.click("#others-row");
-    await page.click("#other-add");
-    await page.fill("#find-printer", "prusa i3 mk3");
-    await page.locator("#printer-list .pick").first().click();
-    await page.waitForSelector("#other-list .pick");
+    for (const [k, name] of ["prusa i3 mk3", "cr-30"].entries()) {
+        await page.click("#other-add");
+        await page.fill("#find-printer", name);
+        await page.locator("#printer-list .pick").first().click();
+        await page.waitForSelector(`#other-list .pick:nth-child(${k + 2})`);
+    }
+    assert.match(await text(page, "#other-list .pick:nth-child(2)"), /PLA.*no supports/);
     await page.shot("others");
     await page.click("#others [data-close]");
     await page.click("#go");
@@ -309,10 +313,34 @@ await test("a file for each model and printer", phone, false, async (page) => {
     await fits(page);
     await page.shot("printers");
     files = await unzip(page);
-    assert.equal(Object.keys(files).length, 4);
+    assert.equal(Object.keys(files).length, 6);
     assert.ok(Object.entries(files).every(([n, g]) => /Prusa/.test(n) === /Prusa/.test(/TARGET_MACHINE.NAME:(.*)/.exec(g)[1])), Object.keys(files).join());
     const [d] = await Promise.all([page.waitForEvent("download"), page.click("#bundle")]);
-    assert.match(d.suggestedFilename(), /zip$/);
+    assert.match(d.suggestedFilename(), /zip$/); // Two prints, each in a file for all printers
+    // Every file is the same as with its printer alone.
+    await page.click("#back");
+    await page.click("#others-row");
+    while (await page.locator("#other-list .round").count()) {
+        const n = await page.locator("#other-list .round").count();
+        await page.locator("#other-list .round").first().click();
+        await page.waitForFunction((n) => document.querySelectorAll("#other-list .round").length < n, n);
+    }
+    await page.click("#others [data-close]");
+    for (const [name, find] of [["Prusa", "prusa i3 mk3"], ["CR-30", "cr-30"]]) {
+        await page.click("#printer");
+        await page.fill("#find-printer", find);
+        await page.locator("#printer-list .pick").first().click();
+        await page.waitForFunction((n) => document.querySelector("#printer").textContent.includes(n), name);
+        await page.click("#go");
+        await stage(page, "done");
+        alone[name] = Object.values(await unzip(page));
+        await page.click("#back");
+    }
+    for (const [name, two] of Object.entries(alone)) {
+        const mine = Object.entries(files).filter(([n]) => n.includes(name)).map(([, g]) => g);
+        assert.equal(mine.length, 2, name);
+        assert.ok(mine.every((g, k) => g === two[k]), `${name} gets another file among others than alone`);
+    }
 });
 
 await test("stop and go on", desktop, false, async (page) => {

@@ -114,6 +114,14 @@ export class Scene {
     }
 
     placed() { return this.objects.map((o) => [o.model, [...o.turn, ...o.at]]); }
+    /** Where everything goes on another bed: just where it would if that was the only one, and nobody moved anything */
+    placesOn({ bed, gap }, each) {
+        const s = new Scene({ bed }), twin = new Map(this.objects.map((o) => [o, { ...o }]));
+        for (const o of twin.values()) { o.on = twin.get(o.on) ?? null; s.objects.push(o); }
+        s.gap = gap;
+        s.arrange();
+        return s.job(each).objects.map((o) => o.place);
+    }
     /** All that the slicer has to know. `each`: every model by itself, so those that are beside the bed go to its middle */
     job(each) {
         const by = new Map(!each ? [] : this.outside().map((o) => [o, [-o.x, this.view.bed.belt ? 0 : -o.y]]));

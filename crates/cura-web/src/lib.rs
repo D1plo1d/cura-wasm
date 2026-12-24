@@ -11,7 +11,7 @@ use cura_engine::cfg::Settings;
 use cura_engine::gcode::Output;
 use cura_engine::mesh::{apply, Model, Transform};
 use cura_engine::paint::Paint;
-use cura_engine::Placed;
+use cura_engine::{Job, Placed};
 use cura_settings::{Choice, Machine, Plan, Printer, Who};
 use serde_json::{json, Map, Value as Json};
 use std::collections::BTreeMap;
@@ -70,7 +70,8 @@ impl Setup {
         self.plan.nozzles.resize(n, self.usual.clone());
         self.plan.own.resize(n, Map::new());
     }
-    /// Reads `{ quality, nozzles: [{ variant, material }], changes, own: [changes] }`. All of it can be left out.
+    /// Reads `{ quality, nozzles: [{ variant, material }], first: { variant, material }, changes, own: [changes] }`. All
+    /// of it can be left out. `nozzles` says how many are in use too, and `first` does not.
     fn choose(&mut self, j: &Json) {
         let put = |to: &mut String, from: &Json| {
             if let Some(v) = from.as_str().filter(|v| !v.is_empty()) {
@@ -84,6 +85,10 @@ impl Setup {
                 put(&mut to.variant, &from["variant"]);
                 put(&mut to.material, &from["material"]);
             }
+        }
+        if let Some(to) = self.plan.nozzles.first_mut() {
+            put(&mut to.variant, &j["first"]["variant"]);
+            put(&mut to.material, &j["first"]["material"]);
         }
         let map = |j: &Json| j.as_object().cloned().unwrap_or_default();
         if j["changes"].is_object() {
@@ -150,6 +155,15 @@ struct Object {
 const ROLES: [(&str, &str); 4] =
     [("support", "support_mesh"), ("change", "cutting_mesh"), ("fill", "infill_mesh"), ("block", "anti_overhang_mesh")];
 
+/// What a printer is to print
+struct Ready {
+    objects: Vec<Object>,
+    /// Which of them are in which file
+    groups: Vec<Vec<usize>>,
+    /// For each file
+    settings: Vec<Settings>,
+}
+
 /// A finished file
 struct Made {
     setup: usize,
@@ -165,8 +179,6 @@ pub struct Slicer {
     materials: Json,
     /// The printer that is shown, and others that get files too
     setups: Vec<Setup>,
-    /// Whether the others print the same layers, walls and infill as the first
-    alike: bool,
     things: BTreeMap<u32, Thing>,
     next: u32,
     /// Whether the G-code says what nozzle and material it is for, which Cura's does not
@@ -282,11 +294,13 @@ impl Slicer {
         }))
     }
 
-    fn objects(&self, list: &Json) -> Result<Vec<Object>, String> {
+    fn objects(&self, list: &Json, printer: usize) -> Result<Vec<Object>, String> {
         let mut out = vec![];
         for (k, p) in list.as_array().into_iter().flatten().enumerate() {
             // Either all by name, or as before: `[model, place]`
             let (id, at) = if p.is_array() { (&p[0], &p[1]) } else { (&p["model"], &p["place"]) };
+            // Beds differ, so there can be a place for each printer.
+            let at = p["places"].get(printer).unwrap_or(at);
             let thing = id.as_u64().unwrap_or(0) as u32;
             let t = self.things.get(&thing).ok_or_else(|| format!("There is no model {id}."))?;
             let place: Transform = std::array::from_fn(|i| at[i].as_f64().unwrap_or(0.0));
@@ -337,26 +351,6 @@ impl Slicer {
         out
     }
 
-    /// Puts the model of each group in the middle, with all that belongs to it.
-    fn center(objects: &mut Vec<Object>, groups: &mut [Vec<usize>]) {
-        let mut out = vec![];
-        for g in groups {
-            let r = g.iter().map(|&k| &objects[k]).find(|o| o.role.is_none()).map_or([[0.0; 3]; 2], |o| o.reach);
-            let by = [0, 1].map(|k| -(r[0][k] + r[1][k]) / 2.0);
-            for k in g {
-                // One can belong to several of them.
-                let mut o = objects[*k].clone();
-                for i in 0..2 {
-                    o.place[9 + i] += by[i];
-                    o.reach.iter_mut().for_each(|r| r[i] += by[i]);
-                }
-                *k = out.len();
-                out.push(o);
-            }
-        }
-        *objects = out;
-    }
-
     /// The settings of a printer for these objects, and those that each of them has
     fn settings(&self, s: &Setup, objects: &[Object]) -> Result<Settings, String> {
         let mut plan = s.plan.clone();
@@ -375,85 +369,71 @@ impl Slicer {
         Ok(all)
     }
 
+    /// What printer `k` is to print. Nothing in here knows of the other printers.
+    fn ready(&self, k: usize, job: &Json) -> Result<Ready, String> {
+        // As it was before there was more to say
+        let list = if job.is_array() { job } else { &job["objects"] };
+        let objects = self.objects(list, k)?;
+        let groups = Slicer::groups(&objects, job["each"] == true);
+        let settings = self.settings(&self.setups[k], &objects)?;
+        // Only what is said about the models in each
+        let some = |g: &Vec<usize>| Settings {
+            objects: g.iter().map(|&k| settings.objects[k].clone()).collect(),
+            ..settings.clone()
+        };
+        let settings = groups.iter().map(some).collect();
+        Ok(Ready { objects, groups, settings })
+    }
+    fn placed(&self, r: &Ready, group: usize) -> Vec<Placed<'_>> {
+        let nozzles = r.settings[group].extruders.len();
+        let place = |o: &Object| {
+            let t = &self.things[&o.thing];
+            let paint = t.paint.as_ref().filter(|_| o.role.is_none()).and_then(|p| p.paint(o.nozzle, nozzles));
+            Placed { model: &t.model, place: o.place, name: o.name.clone(), own: Map::new(), paint }
+        };
+        r.groups[group].iter().map(|&k| place(&r.objects[k])).collect()
+    }
+
     fn make(&mut self, job: &Json) -> Result<Json, String> {
         self.made.clear();
         self.first()?;
         PROGRESS.store(0, Ordering::Relaxed);
-        // As it was before there was more to say
-        let list = if job.is_array() { job } else { &job["objects"] };
-        let mut objects = self.objects(list)?;
-        let each = job["each"] == true;
-        let mut groups = Slicer::groups(&objects, each);
-        // Files for other printers do not end up on the same bed, and what is there is only in the way.
-        let middle = each && self.setups.len() > 1;
-        if middle {
-            Slicer::center(&mut objects, &mut groups);
-        }
-        let (objects, groups) = (objects, groups);
-        let mut settings = vec![];
-        for s in &self.setups {
-            settings.push(self.settings(s, &objects)?);
-        }
-        if self.alike {
-            let (first, rest) = settings.split_at_mut(1);
-            for s in rest {
-                s.shape_like(&first[0]);
-            }
-        }
-        let (order, clear) = turns::order(&objects, &groups, &settings[0].global);
-        let clear = clear || middle;
+        let all: Vec<Ready> = (0..self.setups.len()).map(|k| self.ready(k, job)).collect::<Result<_, _>>()?;
+        let Ready { objects, groups, settings } = &all[0];
+        // The files only have their numbers from this.
+        let (order, clear) = turns::order(objects, groups, &settings[0].global);
         let count = groups.len() as f32;
         let (mut files, mut made) = (vec![], vec![]);
-        let mut raw: Vec<Vec<Result<Output, String>>> = vec![];
-        self.names = groups
-            .iter()
-            .map(|g| g.iter().find(|&&k| objects[k].role.is_none()).map_or(String::new(), |&k| objects[k].name.clone()))
-            .collect();
-        for (n, group) in order.iter().map(|&k| &groups[k]).enumerate() {
+        let name = |g: &Vec<usize>| {
+            g.iter().find(|&&k| objects[k].role.is_none()).map_or(String::new(), |&k| objects[k].name.clone())
+        };
+        let names: Vec<String> = order.iter().map(|&k| name(&groups[k])).collect();
+        for (n, &group) in order.iter().enumerate() {
             let on = |p: f32, _: &str| {
                 // Threads report out of order; the bar must not go back.
                 PROGRESS.fetch_max(((n as f32 + p) / count).to_bits(), Ordering::Relaxed);
                 STOP.load(Ordering::Relaxed) == 0
             };
-            let nozzles = settings.iter().map(|s| s.extruders.len()).max().unwrap_or(1);
-            let mut placed = vec![];
-            for o in group.iter().map(|&k| &objects[k]) {
-                let t = &self.things[&o.thing];
-                let paint = t.paint.as_ref().filter(|_| o.role.is_none()).and_then(|p| p.paint(o.nozzle, nozzles));
-                let name = o.name.clone();
-                placed.push(Placed { model: &t.model, place: o.place, name, own: Map::new(), paint });
-            }
-            // Only what is said about these models
-            let some: Vec<Settings> = settings
-                .iter()
-                .map(|s| Settings { objects: group.iter().map(|&k| s.objects[k].clone()).collect(), ..s.clone() })
-                .collect();
-            // Copies in the middle of the bed are the same file.
-            let what = |g: &[usize]| -> Vec<_> {
-                let all = g.iter().map(|&k| &objects[k]);
-                all.map(|o| (o.thing, o.place, &o.name, o.nozzle, &o.own, o.role)).collect()
+            let jobs: Vec<Job> =
+                all.iter().map(|r| Job { models: self.placed(r, group), settings: &r.settings[group] }).collect();
+            let outs = match &jobs[..] {
+                [one] => vec![cura_engine::slice(&one.models, one.settings, &on)],
+                all => cura_engine::slice_for_all(all, &on),
             };
-            let before = (0..n).find(|&k| middle && what(&groups[order[k]]) == what(group));
-            let outs = match &some[..] {
-                _ if before.is_some() => raw[before.unwrap()].clone(),
-                [one] => vec![cura_engine::slice(&placed, one, &on)],
-                all => cura_engine::slice_for_all(&placed, all, &on),
-            };
-            raw.push(if middle { outs.clone() } else { vec![] });
             for (k, out) in outs.into_iter().enumerate() {
-                let s = &self.setups[k];
+                let (s, r) = (&self.setups[k], &all[k]);
                 let j = &s.printer.json;
+                let some: Vec<&Object> = r.groups[group].iter().map(|&k| &r.objects[k]).collect();
                 let mut file = json!({ "printer": k, "printer_id": j["id"], "printer_name": j["name"], "group": n,
-                    "title": self.names[order[n]], "objects": group.iter().map(|&k| objects[k].index).collect::<Vec<_>>() });
-                let models = group.iter().map(|&k| &objects[k]).filter(|o| o.role.is_none());
-                let out = out.and_then(|o| fits(models, o.moved, &settings[k].global).map(|_| o));
+                    "title": names[n], "objects": some.iter().map(|o| o.index).collect::<Vec<_>>() });
+                let models = some.iter().copied().filter(|o| o.role.is_none());
+                let out = out.and_then(|o| fits(models, &r.settings[group].global).map(|_| o));
                 match out {
                     // The one that is shown has to work, and a stop stops all.
-                    Err(e) if e == "Stopped." || settings.len() * groups.len() == 1 => return Err(e),
+                    Err(e) if e == "Stopped." || all.len() * groups.len() == 1 => return Err(e),
                     Err(e) => file["error"] = json!(e),
                     Ok(out) => {
-                        let some: Vec<&Object> = group.iter().map(|&k| &objects[k]).collect();
-                        self.summary(&mut file, s, &some, &settings[k], &out);
+                        self.summary(&mut file, s, &some, &r.settings[group], &out);
                         file["file"] = json!(made.len());
                         made.push(Made { setup: k, group: n, out });
                     }
@@ -461,9 +441,10 @@ impl Slicer {
                 files.push(file);
             }
         }
-        self.names = order.iter().map(|&k| self.names[k].clone()).collect();
+        self.names = names;
         self.made = made;
-        Ok(json!({ "files": files, "clear": clear }))
+        // Files for several printers do not end up on the same bed.
+        Ok(json!({ "files": files, "clear": clear || self.setups.len() > 1 }))
     }
 
     fn summary(&self, to: &mut Json, s: &Setup, objects: &[&Object], settings: &Settings, out: &Output) {
@@ -479,7 +460,7 @@ impl Slicer {
         let more = json!({
             "time": out.time, "layers": out.layers, "filament": out.filament, "times": out.time_by_feature,
             "filaments": out.filaments, "grams": grams.iter().sum::<f64>(), "grams_each": grams,
-            "bytes": out.gcode.len(), "warnings": warnings, "moved": out.moved,
+            "bytes": out.gcode.len(), "warnings": warnings,
             "layer_height": number(&settings.global, "layer_height"),
             "bed": {
                 "size": size,
@@ -498,15 +479,15 @@ fn belt(s: &Map<String, Json>) -> bool {
     s.get("machine_belt").is_some_and(|b| *b == true || *b == "True")
 }
 
-/// Whether models that were moved like this are on the bed. Belts have room for all.
-fn fits<'a>(models: impl Iterator<Item = &'a Object>, by: [f64; 2], s: &Map<String, Json>) -> Result<(), String> {
+/// Whether models are on the bed. Belts have room for all.
+fn fits<'a>(models: impl Iterator<Item = &'a Object>, s: &Map<String, Json>) -> Result<(), String> {
     let v = |k: &str| number(s, k);
     if belt(s) {
         return Ok(());
     }
     let most = [v("machine_width") / 2.0, v("machine_depth") / 2.0];
     for o in models {
-        let out = (0..2).any(|k| o.reach[0][k] + by[k] < -most[k] - 0.05 || o.reach[1][k] + by[k] > most[k] + 0.05);
+        let out = (0..2).any(|k| o.reach[0][k] < -most[k] - 0.05 || o.reach[1][k] > most[k] + 0.05);
         if out || o.reach[1][2] > v("machine_height") + 0.05 {
             return Err(format!("{} is too large for this printer.", o.name));
         }
@@ -535,9 +516,9 @@ impl Slicer {
         self.setups.splice(..self.setups.len().min(1), [s]);
         Ok(())
     }
-    /// Printers that get files too: `[{ printer, quality, nozzles, changes, own }]`, see `Setup::choose`. With `alike`
-    /// they print the same layers, walls and infill as the one that is shown, if their nozzles are as wide.
-    pub fn set_others(&mut self, json: &str, alike: bool) -> Result<(), JsError> {
+    /// Printers that get files too: `[{ printer, quality, nozzles, changes, own }]`, see `Setup::choose`. Each
+    /// file is the same as if its printer was the only one.
+    pub fn set_others(&mut self, json: &str) -> Result<(), JsError> {
         let list = parse(json)?;
         let mut others = vec![];
         for j in list.as_array().into_iter().flatten() {
@@ -547,7 +528,6 @@ impl Slicer {
         }
         self.setups.truncate(1);
         self.setups.extend(others);
-        self.alike = alike;
         Ok(())
     }
     /// Empty text keeps what was chosen. All nozzles print with the same quality.
@@ -558,6 +538,27 @@ impl Slicer {
             *n = json!({ "variant": variant, "material": material });
         }
         s.choose(&json!({ "quality": quality, "nozzles": list }));
+    }
+    /// What is known of each printer before slicing, the one that is shown first: `[{ id, name, quality, nozzles,
+    /// changed, values }]`. `values` has the settings that `keys` asks for.
+    pub fn printers(&self, keys: &str) -> Result<String, JsError> {
+        let keys = parse(keys)?;
+        let one = |s: &Setup| -> Result<Json, String> {
+            let all = self.settings(s, &[])?.extruder(0);
+            let keys = keys.as_array().into_iter().flatten().filter_map(Json::as_str);
+            let values: Map<String, Json> =
+                keys.map(|k| (k.into(), all.get(k).cloned().unwrap_or(Json::Null))).collect();
+            let j = &s.printer.json;
+            let quality =
+                j["qualities"].as_array().into_iter().flatten().find(|q| q["type"] == s.plan.quality.as_str());
+            let nozzles: Vec<Json> =
+                s.plan.nozzles.iter().map(|c| json!({ "variant": c.variant, "material": c.material })).collect();
+            let changed = s.plan.changes.len() + s.plan.own.iter().map(Map::len).sum::<usize>();
+            Ok(json!({ "id": j["id"], "name": j["name"], "quality": quality.map_or(&Json::Null, |q| &q["name"]),
+                "nozzles": nozzles, "changed": changed, "values": values }))
+        };
+        let all: Result<Vec<Json>, String> = self.setups.iter().map(one).collect();
+        all.map(|a| json!(a).to_string()).map_err(wrong)
     }
     /// How many nozzles are in use
     pub fn set_nozzles(&mut self, n: usize) {
@@ -743,7 +744,11 @@ mod tests {
         s.setups.push(Setup::new(&s.base, &s.materials, printer("monoprice_select_mini_v2")).unwrap());
         s.setups[2]
             .choose(&json!({ "nozzles": [{ "material": "generic_abs" }], "changes": { "layer_height": "0.3" } }));
-        s.alike = true;
+        // Where it stands on the first it is beside the bed of the last.
+        let r = s.make(&job).unwrap();
+        assert_eq!(r["files"].as_array().unwrap().iter().filter(|f| !f["error"].is_null()).count(), 1, "{r}");
+        let mut job = job.clone();
+        job["objects"][2]["places"] = json!([at(60.0), at(60.0), at(-4.0)]);
         let r = s.make(&job).unwrap();
         let files = r["files"].as_array().unwrap();
         assert_eq!(files.len(), 6);
@@ -778,5 +783,72 @@ mod tests {
         let j = s.tell(Some(1), None).unwrap();
         assert_eq!(of(&j, "wall_line_count").unwrap()["value"], 5);
         assert_eq!(j["nozzles"].as_array().unwrap().len(), 2);
+    }
+
+    /// A belt, a printer with a second nozzle for supports, and an ordinary one, in one file
+    #[test]
+    fn very_different_printers() {
+        let read = |n: &str| std::fs::read_to_string(format!("../../web/data/{n}.json"));
+        let Ok(base) = read("base") else { return };
+        let mut s = Slicer { base: serde_json::from_str(&base).unwrap(), next: 1, ..Default::default() };
+        s.materials = serde_json::from_str(&read("materials").unwrap()).unwrap();
+        for p in ["creality_ender3", "creality_cr30", "ultimaker_s5"] {
+            let json = serde_json::from_str(&read(&format!("printers/{p}")).unwrap()).unwrap();
+            s.setups.push(Setup::new(&s.base, &s.materials, json).unwrap());
+        }
+        s.setups[1].choose(&json!({ "changes": { "support_enable": "True" } }));
+        s.setups[2].choose(&json!({ "changes": { "support_enable": "True", "support_extruder_nr": "1" }, "nozzles": [{}, { "variant": "BB 0.4", "material": "ultimaker_pva" }] }));
+        let table = |s: &mut Slicer| {
+            let mut d = block(6.0, 6.0, 12.0);
+            let top = block(24.0, 24.0, 4.0);
+            let n = u32::from_le_bytes(d[80..84].try_into().unwrap()) + 12;
+            d[80..84].copy_from_slice(&n.to_le_bytes());
+            for t in top[84..].chunks(50) {
+                let mut t = t.to_vec();
+                for c in 0..3 {
+                    let at = 12 + c * 12 + 8;
+                    let z = f32::from_le_bytes(t[at..at + 4].try_into().unwrap()) + 11.9;
+                    t[at..at + 4].copy_from_slice(&z.to_le_bytes());
+                }
+                d.extend(t);
+            }
+            s.put(Thing { model: Model::load("a.stl", &d).unwrap(), name: "a".into(), paint: None })
+        };
+        let a = table(&mut s);
+        let at = |x: f64| json!([1, 0, 0, 0, 1, 0, 0, 0, 1, x, 0, 0]);
+        let job = json!([[a, at(0.0)]]);
+        let r = s.make(&job).unwrap();
+        let p = s.bundle(0);
+        let read = gcode_pack::Pack::new(&p).unwrap();
+        let text: Vec<Vec<u8>> = s.made.iter().map(|m| m.out.gcode.clone()).collect();
+        assert_eq!((text.len(), read.files.len()), (3, 3));
+        assert!(p.len() * 8 < text.iter().map(Vec::len).sum());
+        let has = |k: usize, what: &str| String::from_utf8_lossy(&text[k]).contains(what);
+        // Each keeps to its own settings.
+        assert_eq!([0, 1, 2].map(|k| has(k, ";TYPE:SUPPORT\n")), [false, true, true]);
+        assert_eq!([0, 1, 2].map(|k| has(k, "\nT1\n")), [false, false, true]);
+        assert!(r["files"][2]["filaments"][1].as_f64().unwrap() > 100.0);
+        // The belt has a tilted layer for each bit of its length.
+        assert!(r["files"][1]["layers"].as_f64() > r["files"][0]["layers"].as_f64());
+        // Alone, each gets the same to the byte, and so it does out of the small file.
+        for each in [false, true] {
+            let job = json!({ "each": each, "objects": [{ "model": a, "place": at(-20.0), "name": "one", "nozzle": 1 },
+                { "model": a, "place": at(20.0), "name": "two", "own": { "wall_line_count": "4" } }] });
+            let r = s.make(&job).unwrap();
+            let together: Vec<_> = s.made.iter().map(|m| (m.setup, m.group, m.out.gcode.clone())).collect();
+            assert_eq!(together.len(), if each { 6 } else { 3 }, "{r}");
+            let mut setups = std::mem::take(&mut s.setups);
+            for k in 0..3 {
+                s.setups = vec![setups.remove(0)];
+                s.make(&job).unwrap();
+                let mine = together.iter().filter(|t| t.0 == k);
+                assert!(mine.map(|t| (t.1, &t.2)).eq(s.made.iter().map(|m| (m.group, &m.out.gcode))), "{k} {each}");
+                setups.append(&mut s.setups);
+            }
+            s.setups = setups;
+        }
+        for (k, t) in text.iter().enumerate() {
+            assert!(read.unpack(&p, k).unwrap() == *t);
+        }
     }
 }

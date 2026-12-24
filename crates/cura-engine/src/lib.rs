@@ -46,6 +46,7 @@ use geo::*;
 use mesh::{apply, compose, Mesh, Model, Transform};
 use rayon::prelude::*;
 use serde_json::{Map, Value as Json};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A model and where it stands: millimetres from the middle of the bed. On a belt printer the
 /// second axis runs along the belt, from the front to where the layers grow.
@@ -91,153 +92,116 @@ pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) ->
     print(&ground(models, settings, cs, progress, &mut timer)?, models, settings, progress, &mut timer)
 }
 
-/// Slices models for several printers at once. What comes out the same for some of them is worked out only once. Each
-/// gets just what it would get alone, though not with the models in the middle of its bed: see `spots`.
-pub fn slice_for_all(models: &[Placed], printers: &[cfg::Settings], progress: Progress) -> Vec<Result<Output, String>> {
-    let mut timer = now();
-    let spots = spots(models, printers);
-    let all: Vec<Result<(Cfgs, String), String>> = printers
+/// What one printer is to print
+pub struct Job<'a> {
+    pub models: Vec<Placed<'a>>,
+    pub settings: &'a cfg::Settings,
+}
+
+/// Slices for several printers at once. Each gets just what `slice` makes for it alone: work is only shared where all
+/// that goes into it is the same, and nothing about one job changes another.
+pub fn slice_for_all(jobs: &[Job], progress: Progress) -> Vec<Result<Output, String>> {
+    let all: Vec<Result<(Cfgs, String), String>> = jobs
         .iter()
-        .zip(&spots)
-        .map(|(s, spot)| {
-            let cs = Cfgs::new(s, &own(models, s))?;
-            let key = cs.ground(spot.roomy);
-            Ok((cs, format!("{:?} {key}", spot.at)))
+        .map(|j| {
+            let cs = Cfgs::new(j.settings, &own(&j.models, j.settings))?;
+            let spot = spot(j);
+            let key = cs.ground(spot.is_some());
+            let models: Vec<_> = j
+                .models
+                .iter()
+                .map(|m| {
+                    (
+                        m.model as *const Model,
+                        m.place.map(f64::to_bits),
+                        &m.name,
+                        m.paint.as_ref().map(|p| memo::Key::new(0).any(p)),
+                    )
+                })
+                .collect();
+            Ok((cs, format!("{spot:?} {models:?} {key}")))
         })
         .collect();
-    let count = printers.len() as f32;
-    let mut out: Vec<Option<Result<Output, String>>> = printers.iter().map(|_| None).collect();
-    let _memo = memo::share();
-    let mut done = 0.0;
-    for k in 0..printers.len() {
-        if out[k].is_some() {
-            continue;
-        }
-        let (cs, key) = match &all[k] {
-            Ok(v) => v,
-            Err(e) => {
-                out[k] = Some(Err(e.clone()));
-                done += 1.0;
-                continue;
-            }
-        };
-        let moved: Vec<Placed> = models
-            .iter()
-            .map(|m| {
-                let mut m = m.clone();
-                (m.place[9], m.place[10]) = (m.place[9] + spots[k].by[0], m.place[10] + spots[k].by[1]);
-                m
-            })
-            .collect();
-        let at = done;
-        let g = ground(&moved, &printers[k], cs.clone(), &|p, what| progress((at + p) / count, what), &mut timer);
-        // All that can go on from the same
-        let same: Vec<usize> = (k..printers.len()).filter(|&j| all[j].as_ref().is_ok_and(|a| a.1 == *key)).collect();
-        for (n, j) in same.into_iter().enumerate() {
-            let at = done;
-            let from = if n > 0 { 0.65 } else { 0.0 };
-            let progress = |p: f32, what: &str| progress((at + (p - from) / (1.0 - from)) / count, what);
-            out[j] = Some(match &g {
-                Ok(g) => {
-                    print(g, models, &printers[j], &progress, &mut timer).map(|o| Output { moved: spots[j].by, ..o })
-                }
-                Err(e) => Err(e.clone()),
-            });
-            done += 1.0;
+    // Those that can go on from the same
+    let mut groups: Vec<Vec<usize>> = vec![];
+    for k in 0..jobs.len() {
+        let same = |g: &&mut Vec<usize>| matches!((&all[g[0]], &all[k]), (Ok(a), Ok(b)) if a.1 == b.1);
+        match groups.iter_mut().find(same) {
+            Some(g) => g.push(k),
+            None => groups.push(vec![k]),
         }
     }
-    out.into_iter().map(Option::unwrap).collect()
+    // Nothing is the same for models at other places.
+    let places: Vec<_> = all.iter().zip(jobs).filter_map(|(a, j)| a.as_ref().ok().map(|_| spot(j))).collect();
+    let near = (1..places.len()).any(|k| places[k].is_some() && places[..k].contains(&places[k]));
+    let _memo = near.then(memo::share);
+    let far: Vec<AtomicU32> = jobs.iter().map(|_| AtomicU32::new(0)).collect();
+    let tell = |k: usize, p: f32, what: &str| {
+        far[k].store(p.to_bits(), Ordering::Relaxed);
+        progress(far.iter().map(|f| f32::from_bits(f.load(Ordering::Relaxed))).sum::<f32>() / jobs.len() as f32, what)
+    };
+    let work = |group: &Vec<usize>| -> Vec<(usize, Result<Output, String>)> {
+        let mut timer = now();
+        let k = group[0];
+        let (cs, _) = match &all[k] {
+            Ok(v) => v,
+            Err(e) => return vec![(k, Err(e.clone()))],
+        };
+        let g = ground(&jobs[k].models, jobs[k].settings, cs.clone(), &|p, what| tell(k, p, what), &mut timer);
+        let one = |&j: &usize| {
+            let g = g.as_ref().map_err(String::clone)?;
+            print(g, &jobs[j].models, jobs[j].settings, &|p, what| tell(j, p, what), &mut now())
+        };
+        group.iter().map(|j| (*j, one(j))).collect()
+    };
+    // A printer has stretches with work for only one core, which others can fill. Each needs memory, so not all at once.
+    let threads = rayon::current_num_threads();
+    let most = if cfg!(target_arch = "wasm32") { threads / 2 } else { threads }.clamp(1, 4);
+    let next = AtomicU32::new(0);
+    let done: Vec<Vec<_>> = (0..most)
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|_| {
+            let mine = std::iter::from_fn(|| groups.get(next.fetch_add(1, Ordering::Relaxed) as usize));
+            mine.flat_map(work).collect()
+        })
+        .collect();
+    let mut done: Vec<_> = done.into_iter().flatten().collect();
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
 }
 
-/// Where the models go on the bed of one printer of several
-struct Spot {
-    /// How far from where they were, in millimetres
-    by: [f64; 2],
-    /// The middle of the arrangement as the engine counts it
-    at: [C; 2],
-    /// Whether the bed ends far away from all of them
-    roomy: bool,
-}
-
-/// Puts the models at the same spot on every bed, as near to the middle of all of them as they allow: then most of the
-/// work is the same for all, and most of the files too.
-fn spots(models: &[Placed], printers: &[cfg::Settings]) -> Vec<Spot> {
-    let mut low = [f64::MAX; 2];
-    let mut high = [f64::MIN; 2];
-    for m in models {
+/// Where the middle of the bed is as the engine counts it, if the models are so far from its edge and from all that is
+/// in the way there that nothing else about the bed matters
+fn spot(j: &Job) -> Option<[C; 2]> {
+    let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for m in &j.models {
         for p in &m.model.corners {
             let q = apply(&m.place, p.map(|c| c as f64));
             (0..2).for_each(|k| (low[k], high[k]) = (low[k].min(q[k]), high[k].max(q[k])));
         }
     }
-    struct Bed {
-        half: [f64; 3],
-        clips: Vec<[f64; 4]>,
-        room: f64,
+    let s = j.settings;
+    let c = Cfg::new(&s.global);
+    if c.belt.is_some() || c.machine_center_is_zero {
+        return None;
     }
-    let beds: Vec<Option<Bed>> = printers
-        .iter()
-        .map(|s| {
-            let c = Cfg::new(&s.global);
-            let half = [c.machine_width as f64 / 2000.0, c.machine_depth as f64 / 2000.0];
-            // Clips and the like, as x and y from the middle
-            let clips = c.disallowed.iter().filter(|p| !p.is_empty()).map(|p| {
-                let of = |f: fn(&Pt) -> i32| {
-                    let v = p.iter().map(|p| f(p) as f64 / 1000.0);
-                    v.fold((f64::MAX, f64::MIN), |r, v| (r.0.min(v), r.1.max(v)))
-                };
-                let (x, y) = (of(|p| p.x), of(|p| -p.y));
-                [x.0, y.0, x.1, y.1]
-            });
-            // Trees reach out further than anything else.
-            let wide = c.support_enable || s.extruders.iter().any(|e| Cfg::new(e).support_enable);
-            // Belts and beds counted from their middle stay as they are.
-            let far = if c.machine_shape == "elliptic" { half[0].min(half[1]) / 2f64.sqrt() } else { f64::MAX };
-            (c.belt.is_none() && !c.machine_center_is_zero).then_some(Bed {
-                half: [half[0], half[1], far],
-                clips: clips.collect(),
-                room: if wide { 40.0 } else { 10.0 },
-            })
-        })
-        .collect();
-    // How far the models may go from the middle of a bed, with some room for a brim
-    let ways = |b: &Bed, k: usize| {
-        let b = &b.half;
-        let reach = b[k].min(b[2]) - 15.0;
-        let (a, z) = (-reach - low[k], reach - high[k]);
-        (a <= 0.0 && z >= 0.0).then_some((b[k] + a, b[k] + z, b[k]))
-    };
-    let mut at = [None; 2];
-    for (k, at) in at.iter_mut().enumerate() {
-        let all: Vec<(f64, f64, f64)> = beds.iter().flatten().filter_map(|b| ways(b, k)).collect();
-        let (a, z) = all.iter().fold((f64::MIN, f64::MAX), |r, w| (r.0.max(w.0), r.1.min(w.1)));
-        if all.len() > 1 && a <= z {
-            let middle = all.iter().map(|w| w.2).sum::<f64>() / all.len() as f64;
-            *at = Some(middle.clamp(a, z).round());
-        }
-    }
-    beds.iter()
-        .map(|b| {
-            let mut s = Spot { by: [0.0; 2], at: [0; 2], roomy: false };
-            let Some(b) = b else { return Spot { at: [-1; 2], ..s } };
-            let mut room = f64::MAX;
-            let fits = (0..2).all(|k| ways(b, k).is_some());
-            for k in 0..2 {
-                if let Some(at) = at[k].filter(|_| fits) {
-                    s.by[k] = at - b.half[k];
-                }
-                s.at[k] = mesh::micron(b.half[k] + s.by[k]);
-                let reach = b.half[k].min(b.half[2]);
-                room = room.min(low[k] + s.by[k] + reach).min(reach - high[k] - s.by[k]);
-            }
-            let clear = b
-                .clips
-                .iter()
-                .all(|c| (0..2).any(|k| c[k] > high[k] + s.by[k] + b.room || c[k + 2] < low[k] + s.by[k] - b.room));
-            s.roomy = room > b.room && clear;
-            s
-        })
-        .collect()
+    let half = [c.machine_width as f64 / 2000.0, c.machine_depth as f64 / 2000.0];
+    // Trees reach out further than anything else.
+    let wide = c.support_enable || s.extruders.iter().any(|e| Cfg::new(e).support_enable);
+    let room = if wide { 40.0 } else { 10.0 };
+    let far = if c.machine_shape == "elliptic" { half[0].min(half[1]) / 2f64.sqrt() } else { f64::MAX };
+    let inside = (0..2).all(|k| low[k] + half[k].min(far) > room && half[k].min(far) - high[k] > room);
+    // Clips and the like, as x and y from the middle
+    let clear = c.disallowed.iter().filter(|p| !p.is_empty()).all(|p| {
+        let of = |f: fn(&Pt) -> i32| {
+            let v = p.iter().map(|p| f(p) as f64 / 1000.0);
+            v.fold((f64::MAX, f64::MIN), |r, v| (r.0.min(v), r.1.max(v)))
+        };
+        let b = [of(|p| p.x), of(|p| -p.y)];
+        (0..2).any(|k| b[k].0 > high[k] + room || b[k].1 < low[k] - room)
+    });
+    (inside && clear).then(|| half.map(mesh::micron))
 }
 
 /// Where the settings come from that a model has of its own

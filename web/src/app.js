@@ -107,15 +107,12 @@ async function loadPrinter() {
     await engine.call("changes", store.changes);
     await loadOthers();
 }
-/** The other printers that get files too. They take the same filament, unless another one was chosen for them. */
+/** The other printers that get files too, each with what was chosen for it. Nothing goes over from one to another: a file
+ *  has to be the same whichever printers it was made together with. */
 async function loadOthers() {
-    const list = [], mine = store.choice.material;
-    for (const id of store.others) {
-        const printer = JSON.parse(await printerFile(id)), setup = store.setup(id);
-        if (!setup.nozzles.length && mine && !printer.exclude_materials?.includes(mine)) setup.nozzles = [{ material: mine }];
-        list.push({ printer, ...setup });
-    }
-    await engine.call("others", { list, alike: store.alike });
+    const list = [];
+    for (const id of store.others) list.push({ printer: JSON.parse(await printerFile(id)), ...store.setup(id) });
+    await engine.call("others", list);
 }
 async function usePrinter(id) {
     const was = store.printer;
@@ -249,8 +246,9 @@ async function show() {
         b.setAttribute("aria-checked", value("adhesion_type") === v);
         return b;
     }));
-    if (!result) view.bed = bed({ size: ["machine_width", "machine_depth", "machine_height"].map(value), belt: belt && value("machine_belt_angle"), round: value("machine_shape") === "elliptic" });
-    spread();
+    const room = roomOn(value);
+    if (!result) view.bed = room.bed;
+    scene.gap = room.gap;
     view.steep = Math.sin((value("support_angle") ?? 50) * Math.PI / 180) + 0.001;
     view.draw();
 }
@@ -258,16 +256,22 @@ async function show() {
 const bed = ({ size: [w, d, h], belt, round }) => ({
     x: [-w / 2, w / 2], y: belt ? [0, 1e6] : [-d / 2, d / 2], z: belt ? d : h, belt: belt ? belt * Math.PI / 180 : 0, round,
 });
-/** With a file for each model the head needs room around those that are done. */
-function spread() {
+const ROOM = ["machine_width", "machine_depth", "machine_height", "machine_belt", "machine_belt_angle", "machine_shape", "machine_head_with_fans_polygon",
+    "adhesion_type", "brim_width", "raft_margin", "skirt_gap", "skirt_line_count", "skirt_brim_line_width", "support_enable"];
+/** The bed of a printer, and how far apart models stand on it. With a file for each model the head needs room around those
+ *  that are done. `value(key)`: its settings */
+function roomOn(value) {
     let head = 0;
     try {
         const v = value("machine_head_with_fans_polygon");
         head = Math.max(...(typeof v === "string" ? JSON.parse(v) : v).flat().map(Math.abs));
     } catch { /* Not known */ }
-    const line = value("skirt_brim_line_width"), edge = { brim: () => value("brim_width"), raft: () => value("raft_margin"), skirt: () => value("skirt_gap") + value("skirt_line_count") * line }[value("adhesion_type")]?.() || 0;
-    const wide = value("support_enable") === true ? 5 : 0;
-    scene.gap = store.each && !store.others.length ? Math.max(6, Math.min(head, 120) + edge + 2 * wide + 1) : 6;
+    const on = (k) => /^true$/i.test(value(k)), n = (k) => Number(value(k)) || 0;
+    const edge = { brim: n("brim_width"), raft: n("raft_margin"), skirt: n("skirt_gap") + n("skirt_line_count") * n("skirt_brim_line_width") }[value("adhesion_type")] || 0;
+    return {
+        bed: bed({ size: ["machine_width", "machine_depth", "machine_height"].map(n), belt: on("machine_belt") && n("machine_belt_angle"), round: value("machine_shape") === "elliptic" }),
+        gap: store.each ? Math.max(6, Math.min(head, 120) + edge + (on("support_enable") ? 10 : 0) + 1) : 6,
+    };
 }
 
 /** `chosen(id)`: what to do with the printer that is picked */
@@ -306,19 +310,22 @@ async function printerSheet(chosen) {
 
 /** The other printers that get files too */
 async function othersSheet() {
-    const all = await data.printers, again = async () => {
+    const again = async () => {
         await inTurn(async () => { await slicer(); await loadOthers(); await describe(); });
         othersSheet();
     };
-    $("other-list").replaceChildren(...store.others.map((id) => {
-        const name = all.find((p) => p.id === id)?.name || id;
+    const known = await (await slicer()).call("printers", ["support_enable", "infill_sparse_density"]);
+    // The one that is shown comes first, to compare.
+    $("other-list").replaceChildren(...known.map(({ id, name, quality, nozzles, changed, values }, k) => {
+        const plastics = [...new Set(nozzles.map((n) => materials.find((m) => m.id === n.material)?.name || n.material))].join(" and ");
+        const about = [quality, plastics, `${plain(Number(values.infill_sparse_density), 0)}% infill`, /true/i.test(values.support_enable) ? "with supports" : "no supports",
+            changed && `${changed} changed setting${changed > 1 ? "s" : ""}`].filter(Boolean).join(", ");
+        const text = [name, el("small", {}, about)];
+        if (!k) return el("div", { class: "pick" }, el("span", { class: "name" }, ...text));
         const drop = el("button", { class: "round", ariaLabel: `Remove ${name}`, onclick: () => { store.others = store.others.filter((o) => o !== id); again(); } });
         drop.innerHTML = '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
-        return el("div", { class: "pick" }, el("button", { class: "name", onclick: () => { $("others").close(); inTurn(() => usePrinter(id)); } }, name), drop);
+        return el("div", { class: "pick" }, el("button", { class: "name", onclick: () => { $("others").close(); inTurn(() => usePrinter(id)); } }, ...text), drop);
     }));
-    $("alike").checked = store.alike;
-    $("alike-row").hidden = $("alike-note").hidden = !store.others.length;
-    $("alike").onchange = () => { store.alike = $("alike").checked; again(); };
     $("other-add").onclick = () => printerSheet((id) => {
         if (id !== store.printer && !store.others.includes(id)) store.others = [...store.others, id].slice(0, 12);
         again();
@@ -448,7 +455,13 @@ async function slice() {
             await e.call("picture", { id, data: p.data.slice() });
             p.changed = false;
         }
-        const r = await e.call("slice", scene.job(each));
+        const job = scene.job(each);
+        if (store.others.length) {
+            const beds = (await e.call("printers", ROOM)).slice(1).map((p) => roomOn((k) => p.values[k]));
+            const places = beds.map((b) => scene.placesOn(b, each));
+            job.objects.forEach((o, i) => { o.places = [o.place, ...places.map((p) => p[i])]; });
+        }
+        const r = await e.call("slice", job);
         const good = r.files.filter((f) => !f.error);
         if (!good.length) throw new Error(r.files[0].error);
         // Safari shares only straight after a tap, so the files have to be there by then.
@@ -520,7 +533,7 @@ async function bundle(r) {
     let whole = 0;
     for (const group of new Set(r.files.filter((f) => !f.error).map((f) => f.group))) {
         const some = r.files.filter((f) => f.group === group && !f.error);
-        packed.push(new File([await engine.call("bundle", group)], safe(`${some[0].title}.gcodes`), { type: "application/octet-stream" }));
+        packed.push(new File([await engine.call("bundle", group)], safe(`${some[0].title}.printpack`), { type: "application/octet-stream" }));
         whole += some.reduce((n, f) => n + f.bytes, 0);
     }
     if (result !== r) return;
@@ -654,7 +667,7 @@ async function run() {
     $("others-row").onclick = othersSheet;
     $("all").onclick = () => { settings.who = {}; settings.show(about); settings.open(); };
     $("each").checked = store.each;
-    $("each").onchange = () => { store.each = $("each").checked; spread(); scene.arrange(); view.frame(); trouble(); };
+    $("each").onchange = () => { store.each = $("each").checked; scene.gap = roomOn(value).gap; scene.arrange(); view.frame(); trouble(); };
     $("quality").onchange = () => choose({ quality: $("quality").value });
     $("material").onchange = () => choose({ material: $("material").value });
     $("variant").onchange = () => choose({ variant: $("variant").value });
@@ -666,7 +679,7 @@ async function run() {
         $("speed-go").disabled = true;
         inTurn(async () => {
             const e = await slicer();
-            await e.call("others", { list: [], alike: false });
+            await e.call("others", []);
             try { await speedTest(e, printerFile); } finally {
                 $("speed-go").disabled = false;
                 await slicer();

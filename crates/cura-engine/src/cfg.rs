@@ -153,29 +153,6 @@ impl Settings {
     pub fn one(global: Map<String, Json>) -> Settings {
         Settings { global, extruders: vec![Map::new()], ..Default::default() }
     }
-    /// Prints the same walls, skins, infill and supports as `other`, where the nozzle is as wide. Says whether it is.
-    pub fn shape_like(&mut self, other: &Settings) -> bool {
-        let size = |s: &Settings| -> Vec<C> {
-            let of = |n| crate::mesh::micron(number(&s.extruder(n), "machine_nozzle_size"));
-            (0..s.extruders.len()).map(of).collect()
-        };
-        if size(self) != size(other) {
-            return false;
-        }
-        let keys = shape_keys();
-        let copy = |to: &mut Map<String, Json>, from: &Map<String, Json>| {
-            for (k, v) in keys.iter().filter_map(|k| from.get_key_value(*k)) {
-                to.insert(k.clone(), v.clone());
-            }
-        };
-        copy(&mut self.global, &other.global);
-        self.extruders.iter_mut().zip(&other.extruders).for_each(|(a, b)| copy(a, b));
-        for (a, b) in self.objects.iter_mut().zip(&other.objects) {
-            a.retain(|k, _| !keys.contains(&k.as_str()));
-            copy(a, b);
-        }
-        true
-    }
     /// All settings of a nozzle
     pub fn extruder(&self, n: usize) -> Map<String, Json> {
         let mut m = self.global.clone();
@@ -353,13 +330,6 @@ forget! {
     prime_tower_line_width prime_tower_max_bridging_distance prime_tower_min_shell_thickness
     prime_tower_raft_base_line_spacing prime_tower_base_curve_magnitude prime_tower_flow prime_tower_brim_enable
     prime_tower_wipe_enabled prime_tower_mode
-}
-
-/// The settings that say what is printed where, apart from the size of the printer and which nozzle does it. Printers
-/// that share these can share most of the work.
-pub fn shape_keys() -> Vec<&'static str> {
-    let own = |k: &&str| k.starts_with("machine_") || *k == "ppr_enable";
-    Cfg::READ.iter().copied().filter(|k| !MOVES.contains(k) && !own(k)).collect()
 }
 
 impl Cfg {

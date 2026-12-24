@@ -114,7 +114,7 @@ input[role=switch]:checked::after { transform: translateX(19px); }
 #file-list .name, #other-list .name { flex: 1; min-width: 0; min-height: 52px; padding: 6px 0; font-weight: 500; overflow-wrap: anywhere; line-height: 1.25; }
 #file-list .group { color: var(--soft); font-weight: 600; font-size: 15px; padding: 12px 0 4px; }
 [data-stage=done] #panel:not(.tall) { max-height: 48dvh; }
-#file-list small, #bundle small { display: block; font-size: 14px; font-weight: 400; color: var(--soft); white-space: normal; }
+#file-list small, #other-list small, #bundle small { display: block; font-size: 14px; font-weight: 400; color: var(--soft); white-space: normal; }
 #file-list .name[aria-current=true] { color: var(--go); }
 #file-list .name:disabled { cursor: default; opacity: .7; }
 #file-list .round, #other-list .round { background: var(--well); width: 40px; height: 40px; }
