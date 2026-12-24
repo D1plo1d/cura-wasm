@@ -1,12 +1,12 @@
 // The G-code of the app in a browser against that of the command line, which has to be the same to the byte:
 //   node web/test/same.mjs <cura-cli> [model.stl]
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { launch } from "./browser.mjs";
 import { bench } from "./bench.mjs";
-import { data } from "./original.mjs";
+import { data, settings } from "./original.mjs";
 import { samplePart, toStl } from "../src/sample.js";
 
 process.env.PORT ||= "0";
@@ -34,4 +34,16 @@ for (const [printer, changes] of cases) {
 }
 await browser.close();
 server.close();
+// Several printers at once get what each would get alone, and all of it comes out of the small file again.
+const files = [];
+for (const printer of ["creality_ender3", "prusa_i3_mk3", "sovol_sv06"]) {
+    files.push(join(folder, `${printer}.json`));
+    await rename(await settings({ cli, folder }, model, printer, { support_enable: true }), files.at(-1));
+}
+for (const how of [[], ["-s", "alike=1"], ["-s", "alike=1", "-s", "unchecked=1"]]) {
+    const said = execFileSync(cli, ["many", ...files, ...how], { encoding: "utf8" });
+    const right = how.includes("unchecked=1") ? /3: .* 3 right/.test(said) : said.includes(", 0 with differences");
+    if (!right) bad++;
+    console.log(right ? "same" : "wrong", said.trim());
+}
 process.exit(bad ? 1 : 0);

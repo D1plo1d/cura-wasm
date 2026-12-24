@@ -1,7 +1,8 @@
 // Cura's own engine, and models to slice with it
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { toStl } from "../src/sample.js";
 
 export const data = resolve(new URL("../dist/data", import.meta.url).pathname);
@@ -26,20 +27,71 @@ export async function common(folder, name, height) {
     return file;
 }
 
+/** Paints an STL file as Cura does: a picture beside it, on which each triangle has a square of its own.
+ *  `value(x, y, z)`: the byte for a spot. `fields`: the first and the last bit that `seam`, `support` or `extruder` has */
+export async function paint(file, fields, value) {
+    const b = await readFile(file), n = b.readUInt32LE(80), row = Math.ceil(Math.sqrt(n)), size = Math.max(8, Math.min(256, Math.floor(4096 / row))), width = row * size;
+    const uv = Buffer.alloc(4 + n * 24), dots = Buffer.alloc((width + 1) * width), long = size - 4;
+    uv.writeUInt32LE(n * 3, 0);
+    for (let t = 0; t < n; t++) {
+        const [x, y] = [(t % row) * size, Math.floor(t / row) * size];
+        [[2, 2], [2 + long, 2], [2, 2 + long]].forEach(([u, v], k) => { uv.writeFloatLE((x + u) / width, 4 + t * 24 + k * 8); uv.writeFloatLE((y + v) / width, 8 + t * 24 + k * 8); });
+        const p = [0, 1, 2].map((k) => [0, 4, 8].map((c) => b.readFloatLE(96 + t * 50 + k * 12 + c)));
+        for (let v = 0; v < size; v++) {
+            for (let u = 0; u < size; u++) {
+                const [r, s] = [(u - 1.5) / long, (v - 1.5) / long], at = [0, 1, 2].map((c) => p[0][c] * (1 - r - s) + p[1][c] * r + p[2][c] * s);
+                dots[(y + v) * (width + 1) + 1 + x + u] = value(...at);
+            }
+        }
+    }
+    const chunk = (name, data) => {
+        const all = Buffer.concat([Buffer.from(name), data]), out = Buffer.alloc(all.length + 8);
+        out.writeUInt32BE(data.length, 0);
+        all.copy(out, 4);
+        out.writeUInt32BE(crc32(all), out.length - 4);
+        return out;
+    };
+    const head = Buffer.alloc(13);
+    head.writeUInt32BE(width, 0);
+    head.writeUInt32BE(width, 4);
+    head[8] = 8;
+    const about = Buffer.from(`Description\0${JSON.stringify(fields)}`);
+    await writeFile(file.replace(/stl$/, "uv"), uv);
+    await writeFile(file.replace(/stl$/, "png"), Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("tEXt", about), chunk("IDAT", deflateSync(dots)), chunk("IEND", Buffer.alloc(0))]));
+}
+
+/** What `CuraEngine slice -r` reads. `models`: a file, or `[{ file, x, y }]`. Changes are for the printer, for an extruder
+ *  (`1:setting`) or for a model (`m0:setting`), and the printer can say how many extruders it has: `name,nozzles=2`.
+ *  `order`: the numbers of the models as the engine is to find them */
+export async function settings({ cli, folder }, models, printer, changes = {}, order) {
+    const set = Object.entries(changes).flatMap(([k, v]) => ["-s", `${k}=${v}`]), list = Array.isArray(models) ? models : [{ file: models }];
+    const all = JSON.parse(execFileSync(cli, ["resolve", data, printer, ...set], { maxBuffer: 1e8 })), out = {};
+    // The engine cuts numbers to six decimals unless they come as text.
+    const text = (m) => Object.fromEntries(Object.entries(m || {}).map(([k, v]) => [k, typeof v === "number" ? String(v) : v ?? ""]));
+    for (const k in all) if (!k.startsWith("object.")) out[k] = text(all[k]);
+    out.global.center_object = true;
+    const mesh_rotation_matrix = "[[1,0,0],[0,1,0],[0,0,1]]";
+    for (const [i, { file, x = 0, y = 0, z = 0 }] of list.entries()) {
+        const name = `m${order ? order[i] : i}`;
+        for (const end of ["stl", "uv", "png"]) {
+            const [from, to] = [file.replace(/stl$/, end), join(folder, `${name}.${end}`)];
+            await rm(to, { force: true });
+            await copyFile(from, to).catch((e) => { if (end === "stl") throw e; });
+        }
+        out[`${name}.stl`] = { extruder_nr: "0", ...text(all[`object.${i}`]), mesh_rotation_matrix, center_object: true, mesh_position_x: String(x), mesh_position_y: String(y), mesh_position_z: String(z) };
+    }
+    const json = join(folder, "settings.json");
+    await writeFile(json, JSON.stringify(out));
+    return json;
+}
+
 /** How long CuraEngine takes at best, and the G-code of each run */
 export async function original({ engine, cli, folder }, model, printer, changes = {}, { times = 3, args = [] } = {}) {
-    const set = Object.entries(changes).flatMap(([k, v]) => ["-s", `${k}=${v}`]);
-    const all = JSON.parse(execFileSync(cli, ["resolve", data, printer, ...set], { maxBuffer: 1e8 }));
-    // The engine cuts numbers to six decimals unless they come as text.
-    for (const k in all) all[k] = typeof all[k] === "number" ? String(all[k]) : all[k] ?? "";
-    all.center_object = true;
-    const mesh_rotation_matrix = all.mesh_rotation_matrix || "[[1,0,0],[0,1,0],[0,0,1]]";
-    const json = join(folder, "settings.json"), out = join(folder, "original.gcode");
-    execFileSync("cp", [model, join(folder, "model.stl")]);
-    await writeFile(json, JSON.stringify({ global: all, "extruder.0": all, "model.stl": { extruder_nr: 0, mesh_rotation_matrix } }));
+    const json = await settings({ cli, folder }, model, printer, changes), out = join(folder, "original.gcode");
+    // It looks for the paint of a model in the folder that it is started from.
     const took = [], gcodes = [];
     for (let i = 0; i < times; i++) {
-        const start = performance.now(), r = spawnSync(engine, ["slice", ...args, "-r", json, "-o", out], { encoding: "utf8" });
+        const start = performance.now(), r = spawnSync(engine, ["slice", ...args, "-r", json, "-o", out], { encoding: "utf8", cwd: folder });
         if (r.status) throw new Error(`CuraEngine: ${r.stderr.slice(-2000)} ${r.error}`);
         took.push(performance.now() - start);
         gcodes.push(await readFile(out, "utf8"));
