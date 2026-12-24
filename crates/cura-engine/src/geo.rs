@@ -1057,7 +1057,9 @@ impl Simplify {
         loop {
             // The original counts from the full number of points again each time around.
             let mut gone = 0;
-            heap.extend((0..n).filter(|&i| l.next[i] != u32::MAX && worth[i] <= max).map(|i| Reverse((worth[i], i as u32))));
+            heap.extend(
+                (0..n).filter(|&i| l.next[i] != u32::MAX && worth[i] <= max).map(|i| Reverse((worth[i], i as u32))),
+            );
             if heap.is_empty() {
                 break;
             }
@@ -1426,7 +1428,9 @@ mod tests {
 
     #[test]
     fn nearest() {
-        for v in [0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.49999999999999994, 1e15 + 0.5, -7.3, 4503599627370495.5, 9e15, 1e18] {
+        for v in
+            [0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.49999999999999994, 1e15 + 0.5, -7.3, 4503599627370495.5, 9e15, 1e18]
+        {
             assert_eq!(near(v), v.round_ties_even() as C);
         }
     }

@@ -200,7 +200,10 @@ impl Line {
         const UP: f64 = (1u64 << 32) as f64;
         let low = |x: f64| (x + UP + (0.5 - TIE)) as u64;
         let high = |x: f64| (x + UP + (0.5 + TIE)) as u64;
-        self.hot[from - 1..=to].windows(2).position(|w| w[1].x - w[0].x < NEAR && high(w[0].x) > low(w[1].x)).map(|k| from + k)
+        self.hot[from - 1..=to]
+            .windows(2)
+            .position(|w| w[1].x - w[0].x < NEAR && high(w[0].x) > low(w[1].x))
+            .map(|k| from + k)
     }
 }
 
@@ -2131,11 +2134,7 @@ impl Clipper {
                     }
                     let d = e!(self, o);
                     let c = self.curr(o);
-                    if c == h.bot
-                        && d.delta != 0
-                        && d.out >= 0
-                        && c.y > d.top.y
-                        && slopes4(h.top, h.bot, d.top, d.bot)
+                    if c == h.bot && d.delta != 0 && d.out >= 0 && c.y > d.top.y && slopes4(h.top, h.bot, d.top, d.bot)
                     {
                         let op2 = self.add_pt(o, h.bot);
                         self.joins.push(Joint { a: op1, b: op2, off: h.top });
