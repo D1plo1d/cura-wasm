@@ -26,31 +26,38 @@ pub enum Expr {
 impl Expr {
     /// Calls `f` with every name that the formula may look up, settings among them.
     pub fn names(&self, f: &mut dyn FnMut(&str)) {
-        let many = |v: &[Expr], f: &mut dyn FnMut(&str)| v.iter().for_each(|e| e.names(f));
+        self.walk(true, f);
+    }
+    /// The same without those that it only names in quotes, as in `extruderValue(n, 'setting')`
+    pub fn lookups(&self, f: &mut dyn FnMut(&str)) {
+        self.walk(false, f);
+    }
+    fn walk(&self, quoted: bool, f: &mut dyn FnMut(&str)) {
+        let many = |v: &[Expr], f: &mut dyn FnMut(&str)| v.iter().for_each(|e| e.walk(quoted, f));
         match self {
-            Expr::Lit(Value::Str(s)) => f(s), // As in extruderValue(n, 'setting')
+            Expr::Lit(Value::Str(s)) if quoted => f(s),
             Expr::Lit(_) => {}
             Expr::Name(n) => f(n),
             Expr::List(v) | Expr::And(v) | Expr::Or(v) | Expr::Call(_, v) => many(v, f),
-            Expr::Neg(a) | Expr::Not(a) | Expr::Lambda(_, a) => a.names(f),
-            Expr::Bin(_, a, b) | Expr::Index(a, b) => [a, b].iter().for_each(|e| e.names(f)),
+            Expr::Neg(a) | Expr::Not(a) | Expr::Lambda(_, a) => a.walk(quoted, f),
+            Expr::Bin(_, a, b) | Expr::Index(a, b) => [a, b].iter().for_each(|e| e.walk(quoted, f)),
             Expr::Compare(a, v) => {
-                a.names(f);
-                v.iter().for_each(|(_, e)| e.names(f));
+                a.walk(quoted, f);
+                v.iter().for_each(|(_, e)| e.walk(quoted, f));
             }
-            Expr::If(a, b, c) => [a, b, c].iter().for_each(|e| e.names(f)),
+            Expr::If(a, b, c) => [a, b, c].iter().for_each(|e| e.walk(quoted, f)),
             Expr::Method(a, _, v) => {
-                a.names(f);
+                a.walk(quoted, f);
                 many(v, f);
             }
             Expr::Slice(a, b, c) => {
-                a.names(f);
-                [b, c].into_iter().flatten().for_each(|e| e.names(f));
+                a.walk(quoted, f);
+                [b, c].into_iter().flatten().for_each(|e| e.walk(quoted, f));
             }
             Expr::For(a, _, b, c) => {
-                a.names(f);
-                b.names(f);
-                c.iter().for_each(|e| e.names(f));
+                a.walk(quoted, f);
+                b.walk(quoted, f);
+                c.iter().for_each(|e| e.walk(quoted, f));
             }
         }
     }
@@ -423,6 +430,22 @@ impl Parser {
 /// Where a formula finds the settings it names.
 pub trait Scope {
     fn setting(&self, key: &str) -> R<Value>;
+    /// `extruderValue`, or without the user's changes `extruderValueFromContainer`
+    fn nozzle(&self, _n: &Value, key: &str, _default: bool) -> R<Value> {
+        self.setting(key)
+    }
+    /// `extruderValues`
+    fn nozzles(&self, key: &str) -> R<Vec<Value>> {
+        Ok(vec![self.setting(key)?])
+    }
+    /// `resolveOrValue`
+    fn resolved(&self, key: &str) -> R<Value> {
+        self.setting(key)
+    }
+    /// The first nozzle where a setting is true, or whose material says anything about it
+    fn first_with(&self, _key: &str, _in_material: bool) -> Option<usize> {
+        Some(0)
+    }
 }
 
 struct Locals<'a> {
@@ -438,6 +461,18 @@ impl Scope for Locals<'_> {
         } else {
             self.outer.setting(key)
         }
+    }
+    fn nozzle(&self, n: &Value, key: &str, default: bool) -> R<Value> {
+        self.outer.nozzle(n, key, default)
+    }
+    fn nozzles(&self, key: &str) -> R<Vec<Value>> {
+        self.outer.nozzles(key)
+    }
+    fn resolved(&self, key: &str) -> R<Value> {
+        self.outer.resolved(key)
+    }
+    fn first_with(&self, key: &str, in_material: bool) -> Option<usize> {
+        self.outer.first_with(key, in_material)
     }
 }
 
@@ -668,12 +703,15 @@ fn call(name: &str, args: &[Expr], s: &dyn Scope) -> R<Value> {
         }
     };
     Ok(match name {
-        // One extruder: what Cura asks of all of them is asked of that one.
-        "extruderValues" => Value::List(vec![s.setting(key(0)?)?]),
-        "extruderValue" | "extruderValueFromContainer" => s.setting(key(1)?)?,
-        "resolveOrValue" | "defaultExtruderValue" | "valueFromContainer" => s.setting(key(0)?)?,
+        "extruderValues" => Value::List(s.nozzles(key(0)?)?),
+        "extruderValue" | "extruderValueFromContainer" => {
+            s.nozzle(&v[0], key(1)?, name != "extruderValue")?
+        }
+        "resolveOrValue" | "defaultExtruderValue" | "valueFromContainer" => s.resolved(key(0)?)?,
         "defaultExtruderPosition" => Value::Num(0.0),
-        "anyExtruderWithMaterial" | "anyExtruderNrWithOrDefault" => Value::Num(0.0),
+        "anyExtruderWithMaterial" | "anyExtruderNrWithOrDefault" => {
+            s.first_with(key(0)?, name == "anyExtruderWithMaterial").map_or(Value::None, |n| Value::Num(n as f64))
+        }
         "max" | "min" => {
             let mut l = list().into_iter();
             let mut best = l.next().ok_or("nothing to choose from")?;
@@ -694,8 +732,14 @@ fn call(name: &str, args: &[Expr], s: &dyn Scope) -> R<Value> {
         }),
         "list" | "set" | "tuple" | "sorted" => Value::List(list()),
         "round" => {
-            let k = 10f64.powf(if v.len() > 1 { n(1)? } else { 0.0 });
-            Value::Num(round_half_even(n(0)? * k) / k)
+            let (x, digits) = (n(0)?, if v.len() > 1 { n(1)? } else { 0.0 });
+            // The decimal nearest to what the number really is, as in Python: 0.735 is a little less than that.
+            Value::Num(if digits > 0.0 {
+                format!("{x:.*}", digits as usize).parse().map_err(|_| "not a number")?
+            } else {
+                let k = 10f64.powf(digits);
+                round_half_even(x * k) / k
+            })
         }
         "abs" | "math.fabs" => Value::Num(n(0)?.abs()),
         "int" | "math.trunc" => Value::Num(v.first().and_then(Value::num).ok_or("not a number")?.trunc()),
@@ -747,6 +791,7 @@ mod tests {
         assert_eq!(e("1 if pattern == 'grid' and not False else 2"), "1");
         assert_eq!(e("max(extruderValues('line_width')) * 2"), "0.8");
         assert_eq!(e("round(2.5) + round(0.125, 2)"), "2.12");
+        assert_eq!(e("round(0.84 * 0.875, 2)"), "0.73");
         assert_eq!(e("'gri' in pattern and 'x' not in ['y']"), "True");
         assert_eq!(e("sum(d for d in directions if d > 50)"), "135");
         assert_eq!(e("directions[-1] % 90 // 2"), "22");

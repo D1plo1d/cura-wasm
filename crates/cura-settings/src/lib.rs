@@ -2,11 +2,12 @@
 //! it, and the profiles stacked on top, resolved to the values the engine slices with.
 
 pub mod formula;
+mod machine;
 pub mod value;
 
-use formula::{eval, parse, Expr, Scope};
+use formula::{parse, Expr};
+pub use machine::{Machine, Nozzle, Object, Sent, Who};
 use serde_json::{Map, Value as Json};
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 pub use value::Value;
 
@@ -37,8 +38,16 @@ enum Source {
 type Fields = HashMap<&'static str, Source>;
 
 /// The attributes of a setting that can be a formula.
-const FIELDS: [&str; 7] =
-    ["default_value", "value", "resolve", "enabled", "minimum_value", "maximum_value", "maximum_value_warning"];
+const FIELDS: [&str; 8] = [
+    "default_value",
+    "value",
+    "resolve",
+    "enabled",
+    "minimum_value",
+    "maximum_value",
+    "maximum_value_warning",
+    "limit_to_extruder",
+];
 
 /// A profile: some settings' values or formulas, by key.
 #[derive(Default, Clone)]
@@ -75,6 +84,9 @@ impl Layer {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    fn has(&self, k: &str) -> bool {
+        self.0.contains_key(k)
+    }
 }
 
 /// All settings with one printer's changes applied.
@@ -83,6 +95,26 @@ pub struct Definition {
     pub categories: Vec<Category>,
     index: HashMap<String, usize>,
     fields: Vec<Fields>,
+    /// Whether the printer knows it, or only its extruders
+    global: Vec<bool>,
+}
+
+/// What an extruder defines itself. That comes before all that the printer says.
+#[derive(Default)]
+pub struct Train {
+    fields: HashMap<usize, Fields>,
+    /// Those that an extruder cannot have a value of its own for
+    shared: Vec<usize>,
+}
+
+fn read_fields(to: &mut Fields, j: &Json) -> Result<(), String> {
+    for f in FIELDS {
+        if let Some(v) = j.get(f) {
+            // Only `default_value` is always plain; the others hold a formula when they are text.
+            to.insert(f, source(v, f != "default_value").map_err(|e| format!("{f}: {e}"))?);
+        }
+    }
+    Ok(())
 }
 
 fn text(j: &Json, k: &str) -> String {
@@ -91,7 +123,13 @@ fn text(j: &Json, k: &str) -> String {
 
 impl Definition {
     pub fn new(base: &Json) -> Result<Definition, String> {
-        let mut d = Definition { settings: vec![], categories: vec![], index: HashMap::new(), fields: vec![] };
+        let mut d = Definition {
+            settings: vec![],
+            categories: vec![],
+            index: HashMap::new(),
+            fields: vec![],
+            global: vec![],
+        };
         for (key, c) in base["settings"].as_object().ok_or("no settings")? {
             d.categories.push(Category { key: key.clone(), label: text(c, "label") });
             d.walk(&c["children"], key, 0)?;
@@ -119,19 +157,22 @@ impl Definition {
                     .collect(),
             });
             self.fields.push(Fields::new());
-            self.apply_one(self.settings.len() - 1, s)?;
+            let global = s["extruders_only"] != true;
+            self.global.push(global);
+            if global {
+                self.apply_one(self.settings.len() - 1, s)?;
+            } else {
+                self.fields.last_mut().unwrap().insert("default_value", Source::Value(Value::None));
+            }
             self.walk(&s["children"], category, depth + 1)?;
         }
         Ok(())
     }
 
     fn apply_one(&mut self, i: usize, j: &Json) -> Result<(), String> {
-        for f in FIELDS {
-            if let Some(v) = j.get(f) {
-                // Only `default_value` is always plain; the others hold a formula when they are text.
-                let s = source(v, f != "default_value").map_err(|e| format!("{} {f}: {e}", self.settings[i].key))?;
-                self.fields[i].insert(f, s);
-            }
+        read_fields(&mut self.fields[i], j).map_err(|e| format!("{} {e}", self.settings[i].key))?;
+        if let Some(p) = j["settable_per_extruder"].as_bool() {
+            self.settings[i].per_extruder = p;
         }
         if let Some(o) = j.get("options").and_then(Json::as_object) {
             self.settings[i].options =
@@ -140,14 +181,32 @@ impl Definition {
         Ok(())
     }
 
-    /// Applies the `overrides` of a printer or extruder definition.
+    /// Applies the `overrides` of a printer's definition.
     pub fn apply(&mut self, overrides: &Json) -> Result<(), String> {
         for (key, o) in overrides.as_object().into_iter().flatten() {
-            if let Some(&i) = self.index.get(key) {
-                self.apply_one(i, o)?;
+            match self.index.get(key) {
+                Some(&i) if self.global[i] => self.apply_one(i, o)?,
+                _ => {}
             }
         }
         Ok(())
+    }
+
+    /// An extruder: what `fdmextruder.def.json` says, and the changes of the one at hand
+    pub fn train(&self, plain: &Json, overrides: &Json) -> Result<Train, String> {
+        let mut t = Train::default();
+        for (key, o) in [plain, overrides].into_iter().filter_map(Json::as_object).flatten() {
+            // Changes to anything else are passed over, as in the original.
+            let Some(&i) = self.index.get(key).filter(|_| plain.get(key).is_some()) else { continue };
+            read_fields(t.fields.entry(i).or_default(), o).map_err(|e| format!("{key} {e}"))?;
+            if let Some(per) = o["settable_per_extruder"].as_bool() {
+                t.shared.retain(|&k| k != i);
+                if !per {
+                    t.shared.push(i);
+                }
+            }
+        }
+        Ok(t)
     }
 
     /// Which settings have a say in the ones of `read`: those themselves, and what their formulas look up.
@@ -167,213 +226,121 @@ impl Definition {
         fed
     }
 
+    /// Those of `keys` and all whose value or nozzle follows from them: `_addRelations`
+    fn depending<'k>(&self, keys: impl Iterator<Item = &'k str>) -> Vec<usize> {
+        let mut out: Vec<usize> = keys.filter_map(|k| self.index.get(k).copied()).collect();
+        if out.is_empty() {
+            return out;
+        }
+        let mut used: Vec<Vec<usize>> = vec![vec![]; self.settings.len()];
+        for (i, f) in self.fields.iter().enumerate() {
+            for s in ["value", "limit_to_extruder"].iter().filter_map(|k| f.get(k)) {
+                if let Source::Formula(e) = s {
+                    e.names(&mut |n| self.index.get(n).into_iter().for_each(|&k| used[k].push(i)));
+                }
+            }
+        }
+        let mut k = 0;
+        while k < out.len() {
+            for &i in &used[out[k]] {
+                if !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+            k += 1;
+        }
+        out.sort();
+        out
+    }
+
     pub fn find(&self, key: &str) -> Option<&Setting> {
         self.index.get(key).map(|&i| &self.settings[i])
-    }
-}
-
-/// A printer's definition with profiles on top. The first layer wins.
-pub struct Stack<'a> {
-    pub definition: &'a Definition,
-    pub layers: Vec<&'a Layer>,
-    known: RefCell<Vec<Option<Value>>>,
-    depth: Cell<usize>,
-    /// The settings whose `resolve` is being worked out
-    resolving: RefCell<Vec<usize>>,
-}
-
-impl<'a> Stack<'a> {
-    pub fn new(definition: &'a Definition, layers: Vec<&'a Layer>) -> Stack<'a> {
-        let known = RefCell::new(vec![None; definition.settings.len()]);
-        Stack { definition, layers, known, depth: Cell::new(0), resolving: Default::default() }
-    }
-
-    fn resolve(&self, s: &Source) -> Result<Value, String> {
-        match s {
-            Source::Value(v) => Ok(v.clone()),
-            // Some profiles leave out the quotes around a plain word.
-            Source::Formula(e) => match &**e {
-                Expr::Name(n) if !self.definition.index.contains_key(n) && !n.starts_with("math.") => {
-                    Ok(Value::Str(n.clone()))
-                }
-                e => eval(e, self),
-            },
-        }
-    }
-
-    pub fn get(&self, key: &str) -> Result<Value, String> {
-        let i = *self.definition.index.get(key).ok_or_else(|| format!("no setting {key}"))?;
-        if let Some(v) = &self.known.borrow()[i] {
-            return Ok(v.clone());
-        }
-        if self.depth.get() == 0 {
-            self.prepare(vec![i]);
-        }
-        self.work_out(i)
-    }
-
-    fn work_out(&self, i: usize) -> Result<Value, String> {
-        if let Some(v) = &self.known.borrow()[i] {
-            return Ok(v.clone());
-        }
-        let s = &self.definition.settings[i];
-        if self.depth.get() > 30 {
-            return Err(format!("{} depends on itself", s.key));
-        }
-        self.depth.set(self.depth.get() + 1);
-        let v = self.compute(i, &s.key);
-        self.depth.set(self.depth.get() - 1);
-        let v = v?.coerce(&s.kind);
-        if !self.resolving.borrow().contains(&i) {
-            self.known.borrow_mut()[i] = Some(v.clone());
-        }
-        Ok(v)
-    }
-
-    /// Works out `todo` and whatever their formulas look up, the innermost first. Formulas lead from one to the next
-    /// up to forty times, and simply following them takes more stack than an iPhone gives a worker.
-    fn prepare(&self, mut todo: Vec<usize>) {
-        let d = self.definition;
-        let mut seen = vec![false; d.settings.len()];
-        while let Some(&i) = todo.last() {
-            if self.known.borrow()[i].is_some() {
-                todo.pop();
-            } else if std::mem::replace(&mut seen[i], true) {
-                todo.pop();
-                // What fails here fails again when it is asked for, and says why then.
-                let _ = self.work_out(i);
-            } else if let Some(s) = self.layers.iter().find_map(|l| l.0.get(&d.settings[i].key)) {
-                self.sources(s, &seen, &mut todo);
-            } else {
-                let f = &d.fields[i];
-                for s in ["resolve", "value"].iter().filter_map(|k| f.get(k)) {
-                    self.sources(s, &seen, &mut todo);
-                }
-            }
-        }
-    }
-
-    /// Adds the settings that a formula looks up, and that nobody has looked at yet.
-    fn sources(&self, s: &Source, seen: &[bool], todo: &mut Vec<usize>) {
-        if let Source::Formula(e) = s {
-            e.names(&mut |n| todo.extend(self.definition.index.get(n).filter(|&&k| !seen[k])));
-        }
-    }
-
-    fn compute(&self, i: usize, key: &str) -> Result<Value, String> {
-        if let Some(s) = self.layers.iter().find_map(|l| l.0.get(key)) {
-            return self.resolve(s);
-        }
-        let f = &self.definition.fields[i];
-        let main = f.get("value").or(f.get("default_value"));
-        // A setting of the whole printer is worked out from its extruders' values.
-        // Where the formula for that asks for the setting itself, it means those.
-        let within = self.resolving.borrow().contains(&i);
-        if let (false, false, Some(r)) = (within, self.definition.settings[i].per_extruder, f.get("resolve")) {
-            self.resolving.borrow_mut().push(i);
-            let v = self.resolve(r);
-            self.resolving.borrow_mut().pop();
-            if v.is_ok() {
-                return v;
-            }
-        }
-        match main {
-            Some(s) => self.resolve(s),
-            None => Ok(Value::None),
-        }
-    }
-
-    fn field(&self, key: &str, field: &str) -> Option<Value> {
-        let i = *self.definition.index.get(key)?;
-        let s = self.definition.fields[i].get(field)?;
-        let mut todo = vec![];
-        self.sources(s, &vec![false; self.definition.settings.len()], &mut todo);
-        self.prepare(todo);
-        self.resolve(s).ok()
-    }
-
-    pub fn enabled(&self, key: &str) -> bool {
-        self.field(key, "enabled").is_none_or(|v| v.truthy())
-    }
-
-    pub fn minimum(&self, key: &str) -> Option<f64> {
-        self.field(key, "minimum_value")?.num()
-    }
-
-    pub fn maximum(&self, key: &str) -> Option<f64> {
-        self.field(key, "maximum_value")?.num()
-    }
-
-    /// Every setting's value; those that cannot be worked out are listed with the reason.
-    pub fn all(&self) -> (Map<String, Json>, Vec<String>) {
-        let mut out = Map::new();
-        let mut bad = vec![];
-        for s in &self.definition.settings {
-            match self.get(&s.key) {
-                Ok(v) => {
-                    out.insert(s.key.clone(), v.to_json());
-                }
-                Err(e) => bad.push(format!("{}: {e}", s.key)),
-            }
-        }
-        // Printers whose own G-code heats them up do not need more of that: `StartSliceJob`.
-        let code = out.get("machine_start_gcode").and_then(Json::as_str).unwrap_or("").to_string();
-        let bed = ["material_bed_temperature", "material_bed_temperature_layer_0"];
-        let nozzle = [
-            "material_print_temperature",
-            "material_print_temperature_layer_0",
-            "default_material_print_temperature",
-            "material_initial_print_temperature",
-            "material_final_print_temperature",
-            "material_standby_temperature",
-            "print_temperature",
-        ];
-        for (key, names) in [("material_bed_temp_prepend", &bed[..]), ("material_print_temp_prepend", &nozzle[..])] {
-            if out.contains_key(key) && names.iter().any(|n| mentions(&code, n)) {
-                out.insert(key.into(), false.into());
-            }
-        }
-        (out, bad)
-    }
-}
-
-/// Whether G-code uses a setting, as `{name}` or `{name, extruder}`, outside of comments
-fn mentions(code: &str, name: &str) -> bool {
-    code.lines().map(|l| l.split(';').next().unwrap_or("")).any(|l| {
-        l.split('{').skip(1).filter_map(|p| p.split_once('}')).any(|(p, _)| {
-            p.strip_prefix(name).is_some_and(|rest| {
-                rest.is_empty() || rest.strip_prefix(',').is_some_and(|r| !r.trim_start().contains(char::is_whitespace))
-            })
-        })
-    })
-}
-
-impl Scope for Stack<'_> {
-    fn setting(&self, key: &str) -> Result<Value, String> {
-        self.get(key)
     }
 }
 
 /// A printer as packed by `cura-cli pack`, with everything that can be chosen for it.
 pub struct Printer {
     pub definition: Definition,
+    trains: Vec<Train>,
     pub json: Json,
 }
 
-/// What the user chose.
-#[derive(Default, Clone)]
+/// What the user chose for a nozzle. All of them print with the same quality.
+#[derive(Default, Clone, Debug)]
 pub struct Choice {
     pub variant: String,
     pub material: String,
+}
+
+/// Everything the user chose: what goes for the whole printer and all nozzles, for one of them, and for one model.
+#[derive(Default, Clone, Debug)]
+pub struct Plan {
     pub quality: String,
+    pub nozzles: Vec<Choice>,
+    pub changes: Map<String, Json>,
+    /// By nozzle
+    pub own: Vec<Map<String, Json>>,
+    /// The nozzle that prints a model, and what is different for it
+    pub objects: Vec<(usize, Map<String, Json>)>,
 }
 
 impl Printer {
+    /// The printer as it comes, with this many nozzles or its usual number of them
+    pub fn plan(&self, nozzles: Option<usize>) -> Plan {
+        let (most, usual) = self.nozzles();
+        let n = nozzles.map_or(usual, |n| n.clamp(1, most));
+        Plan { quality: self.default_quality(), nozzles: vec![self.default_choice(); n], ..Default::default() }
+    }
+
+    pub fn machine(&self, plan: &Plan, materials: &Json) -> Result<Machine<'_>, String> {
+        let none = Json::Null;
+        let find = |id: &str| materials.as_array().and_then(|l| l.iter().find(|m| m["id"] == id)).unwrap_or(&none);
+        let mut nozzles = vec![];
+        for c in &plan.nozzles {
+            nozzles.push(self.profiles(c, &plan.quality, find(&c.material))?);
+        }
+        let mut user = Layer::default();
+        for (k, v) in &plan.changes {
+            if self.definition.find(k).is_some_and(|s| s.per_extruder) {
+                nozzles.iter_mut().try_for_each(|n| n.user.set_text(k, v))?;
+            } else {
+                user.set_text(k, v)?;
+            }
+        }
+        for (n, own) in nozzles.iter_mut().zip(&plan.own) {
+            own.iter().try_for_each(|(k, v)| n.user.set_text(k, v))?;
+        }
+        let mut general = self.general(&plan.quality)?;
+        for k in ["machine_extruder_count", "extruders_enabled_count"] {
+            general.0.entry(k.into()).or_insert(Source::Value(Value::Num(nozzles.len() as f64)));
+        }
+        let objects = plan.objects.iter().map(|(n, own)| {
+            let nozzle = (*n).min(nozzles.len() - 1);
+            Layer::from_json(&Json::Object(own.clone())).map(|changes| Object { nozzle, changes })
+        });
+        let objects = objects.collect::<Result<_, _>>()?;
+        Ok(Machine::new(self, user, general, nozzles).with_objects(objects))
+    }
+
     pub fn new(base: &Json, json: Json) -> Result<Printer, String> {
         let mut definition = Definition::new(base)?;
         definition.apply(&json["overrides"])?;
-        definition.apply(&json["extruder"])?;
-        Ok(Printer { definition, json })
+        let list = json["trains"].as_array().map_or(&[Json::Null][..], |v| v);
+        let trains = list.iter().map(|t| definition.train(&base["extruder"], t)).collect::<Result<_, _>>()?;
+        Ok(Printer { definition, trains, json })
+    }
+
+    /// How many nozzles it can have, and how many it has unless told otherwise
+    pub fn nozzles(&self) -> (usize, usize) {
+        let i = self.definition.index.get("machine_extruder_count");
+        let n = match i.and_then(|&i| {
+            let f = &self.definition.fields[i];
+            f.get("value").or(f.get("default_value"))
+        }) {
+            Some(Source::Value(v)) => v.num().unwrap_or(1.0) as usize,
+            _ => 1,
+        };
+        (self.trains.len(), n.clamp(1, self.trains.len()))
     }
 
     pub fn default_choice(&self) -> Choice {
@@ -384,19 +351,27 @@ impl Printer {
         Choice {
             variant: if has("variants", &variant) { variant } else { first("variants") },
             material: j["preferred_material"].as_str().unwrap_or("generic_pla").into(),
-            quality: j["preferred_quality"].as_str().unwrap_or("normal").into(),
         }
     }
+    pub fn default_quality(&self) -> String {
+        self.json["preferred_quality"].as_str().unwrap_or("normal").into()
+    }
 
-    /// The profiles under the user's own changes, first wins. `material` is its entry in the
-    /// materials file.
-    pub fn profiles(&self, c: &Choice, material: &Json) -> Result<Vec<Layer>, String> {
+    fn quality(&self, quality: &str) -> Option<&Json> {
+        self.json["qualities"].as_array().into_iter().flatten().rfind(|q| q["type"] == quality)
+    }
+
+    /// The part of a quality profile that is for the whole printer
+    pub fn general(&self, quality: &str) -> Result<Layer, String> {
+        self.quality(quality).map_or(Ok(Layer::default()), |q| Layer::from_json(&q["values"]))
+    }
+
+    /// The profiles for one nozzle under the user's own changes. `material` is its entry in the materials file.
+    pub fn profiles(&self, c: &Choice, quality: &str, material: &Json) -> Result<Nozzle, String> {
         let j = &self.json;
-        let mut out = vec![];
+        let mut out = Nozzle::default();
         let kind = format!("generic_{}", text(material, "type").to_lowercase());
-        let mut general = None;
-        for q in j["qualities"].as_array().into_iter().flatten().filter(|q| q["type"] == c.quality.as_str()) {
-            general = q.get("values");
+        if let Some(q) = self.quality(quality) {
             let fits = |p: &&Json, m: &str| {
                 (p["variant"].is_null() || p["variant"] == c.variant.as_str())
                     && (p["material"].is_null() || p["material"] == m)
@@ -405,23 +380,20 @@ impl Printer {
             // The material's own profile, or else the generic one of its kind.
             if let Some(p) = list.iter().find(|p| fits(p, &c.material)).or_else(|| list.iter().find(|p| fits(p, &kind)))
             {
-                out.push(Layer::from_json(&p["values"])?);
+                out.quality = Layer::from_json(&p["values"])?;
             }
         }
-        let mut m = Layer::from_json(&material["values"])?;
+        out.material = Layer::from_json(&material["values"])?;
         if let Some(own) = j["id"].as_str().and_then(|id| material["machines"].get(id)) {
             for (k, v) in own.as_object().into_iter().flatten() {
-                m.set_text(k, v)?;
+                out.material.set_text(k, v)?;
             }
         }
-        m.0.insert("material_type".into(), Source::Value(Value::Str(text(material, "type"))));
-        m.0.insert("material_brand".into(), Source::Value(Value::Str(text(material, "brand"))));
-        out.push(m);
         if let Some(v) = j["variants"].as_array().into_iter().flatten().find(|v| v["name"] == c.variant.as_str()) {
-            out.push(Layer::from_json(&v["values"])?);
+            out.variant = Layer::from_json(&v["values"])?;
         }
-        if let Some(g) = general {
-            out.push(Layer::from_json(g)?);
+        for (k, from) in [("material_type", "type"), ("material_brand", "brand"), ("filament_type", "type"), ("filament_colour", "color")] {
+            out.notes.insert(k.into(), material[from].clone());
         }
         Ok(out)
     }

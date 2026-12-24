@@ -1,7 +1,7 @@
 mod compare;
 mod pack;
 
-use cura_settings::{Choice, Layer, Printer, Stack};
+use cura_settings::{Printer, Sent};
 use serde_json::{json, Value as Json};
 use std::{fs, path::Path};
 
@@ -10,28 +10,66 @@ fn read(p: &Path) -> Json {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-/// Works out all settings of a printer: `printer[,variant=..][,material=..][,quality=..]`.
-fn resolve(data: &Path, spec: &str, changes: &[(String, String)]) -> (serde_json::Map<String, Json>, Vec<String>) {
+/// Works out all settings of a printer: `printer[,variant=..][,material=..][,quality=..][,nozzles=2][,material1=..]`.
+/// Changes are for all nozzles, or with `1:setting=value` for one of them.
+fn resolve(data: &Path, spec: &str, changes: &[(String, String)]) -> Sent {
     let mut parts = spec.split(',');
     let id = parts.next().unwrap();
     let base = read(&data.join("base.json"));
     let p = Printer::new(&base, read(&data.join("printers").join(format!("{id}.json")))).unwrap();
-    let mut c: Choice = p.default_choice();
-    for x in parts {
-        match x.split_once('=') {
-            Some(("variant", v)) => c.variant = v.into(),
-            Some(("material", v)) => c.material = v.into(),
-            Some(("quality", v)) => c.quality = v.into(),
-            _ => panic!("what is {x}?"),
+    let parts: Vec<(&str, &str)> = parts.map(|x| x.split_once('=').unwrap_or_else(|| panic!("what is {x}?"))).collect();
+    let mut plan = p.plan(parts.iter().find(|p| p.0 == "nozzles").map(|p| p.1.parse().unwrap()));
+    for (k, v) in parts {
+        let name = k.trim_end_matches(|c: char| c.is_ascii_digit());
+        let one: Option<usize> = k[name.len()..].parse().ok();
+        let which = plan.nozzles.iter_mut().enumerate().filter(|n| one.is_none_or(|o| o == n.0)).map(|n| n.1);
+        match name {
+            "variant" => which.for_each(|c| c.variant = v.into()),
+            "material" => which.for_each(|c| c.material = v.into()),
+            "quality" => plan.quality = v.into(),
+            "nozzles" => {}
+            _ => panic!("what is {k}?"),
         }
     }
-    let list = read(&data.join("materials.json"));
-    let m = list.as_array().unwrap().iter().find(|m| m["id"] == c.material.as_str()).cloned().unwrap_or(json!({}));
-    let profiles = p.profiles(&c, &m).unwrap();
-    let user: serde_json::Map<_, _> = changes.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    let user = Layer::from_json(&Json::Object(user)).unwrap();
-    let stack = Stack::new(&p.definition, std::iter::once(&user).chain(&profiles).collect());
-    stack.all()
+    plan.own.resize(plan.nozzles.len(), Default::default());
+    for (k, v) in changes {
+        match k.split_once(':') {
+            // `m0:setting=value` is for the first model.
+            Some((m, k)) if m.starts_with('m') => {
+                let m: usize = m[1..].parse().unwrap();
+                plan.objects.resize(plan.objects.len().max(m + 1), Default::default());
+                if k == "extruder_nr" {
+                    plan.objects[m].0 = v.parse().unwrap();
+                    None
+                } else {
+                    plan.objects[m].1.insert(k.into(), json!(v))
+                }
+            }
+            Some((n, k)) => plan.own[n.parse::<usize>().unwrap()].insert(k.into(), json!(v)),
+            None => plan.changes.insert(k.clone(), json!(v)),
+        };
+    }
+    let sent = p.machine(&plan, &read(&data.join("materials.json"))).unwrap().send();
+    sent
+}
+
+/// As `CuraEngine slice -r` reads it
+fn file(s: Sent) -> Json {
+    let mut out = serde_json::Map::new();
+    out.insert("global".into(), s.global.into());
+    for (n, m) in s.nozzles.into_iter().enumerate() {
+        out.insert(format!("extruder.{n}"), m.into());
+    }
+    for (n, m) in s.objects.into_iter().enumerate() {
+        out.insert(format!("object.{n}"), m.into());
+    }
+    let limit = s.limit.into_iter().map(|(k, n)| (k, json!(format!("extruder.{n}")))).collect();
+    out.insert("limit_to_extruder".into(), Json::Object(limit));
+    out.into()
+}
+fn engine(s: Sent) -> cura_engine::cfg::Settings {
+    let limit = s.limit.into_iter().map(|(k, n)| (k, json!(n))).collect();
+    cura_engine::cfg::Settings { global: s.global, extruders: s.nozzles, limit }
 }
 
 fn slice(placed: &[cura_engine::Placed], settings: &cura_engine::cfg::Settings, out: &str) {
@@ -165,9 +203,7 @@ fn main() {
             pack::pack(Path::new(resources), Path::new(materials), Some(Path::new(own)), Path::new(out))
         }
         (Some("resolve"), [data, printer]) => {
-            let (all, bad) = resolve(Path::new(data), printer, &changes);
-            bad.iter().for_each(|b| eprintln!("{b}"));
-            println!("{}", Json::Object(all));
+            println!("{}", file(resolve(Path::new(data), printer, &changes)));
         }
         // The settings that the engine never looks at
         (Some("idle"), [data]) => {
@@ -181,16 +217,15 @@ fn main() {
             let mut n = 0;
             for p in read(&Path::new(data).join("printers.json")).as_array().unwrap() {
                 let id = p["id"].as_str().unwrap();
-                match std::panic::catch_unwind(|| resolve(Path::new(data), id, &[]).1) {
-                    Ok(bad) => bad.iter().for_each(|b| println!("{id}: {b}")),
-                    Err(_) => println!("{id}: failed"),
+                if std::panic::catch_unwind(|| resolve(Path::new(data), id, &[])).is_err() {
+                    println!("{id}: failed");
                 }
                 n += 1;
             }
             println!("{n} printers resolved");
         }
         (Some("slice"), [data, printer, out, models @ ..]) if !models.is_empty() => {
-            let (all, _) = resolve(Path::new(data), printer, &changes);
+            let all = resolve(Path::new(data), printer, &changes);
             // A model may be moved from the middle: `file@x,y`, or stay where it is: `file@`
             let (models, moves): (Vec<&str>, Vec<Option<[f64; 2]>>) = models
                 .iter()
@@ -209,7 +244,7 @@ fn main() {
                     cura_engine::mesh::Model::load(m, &fs::read(m).expect(m)).unwrap_or_else(|e| panic!("{m}: {e}"))
                 })
                 .collect();
-            let belt = all.get("machine_belt") == Some(&json!(true));
+            let belt = all.global.get("machine_belt") == Some(&json!(true));
             let placed: Vec<_> = models
                 .iter()
                 .zip(names)
@@ -227,7 +262,7 @@ fn main() {
                     cura_engine::Placed { model: m, place, name, own: Default::default(), paint: None }
                 })
                 .collect();
-            slice(&placed, &cura_engine::cfg::Settings::one(all), out);
+            slice(&placed, &engine(all), out);
         }
         // What `CuraEngine slice -r` reads: the settings of the printer, its extruders and each model
         (Some("run"), [file, out]) => run(Path::new(file), out),

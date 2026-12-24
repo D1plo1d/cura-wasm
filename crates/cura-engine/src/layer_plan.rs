@@ -367,6 +367,8 @@ pub struct LayerPlan<'a> {
     pub trips: Vec<Trip>,
     /// By nozzle, whether its skirt and its part of the prime tower are there
     pub skirted: Vec<bool>,
+    /// The models and parts that have their infill, in this order
+    pub filled: Vec<(usize, usize)>,
     pub primed: Vec<bool>,
     /// Where the nozzle is after what is planned so far
     pub last: Option<P3>,
@@ -410,6 +412,7 @@ impl<'a> LayerPlan<'a> {
             before: nozzle,
             done: vec![],
             skirted: vec![false; cs.nozzles.len()],
+            filled: vec![],
             primed: vec![false; cs.nozzles.len()],
             number,
             z,

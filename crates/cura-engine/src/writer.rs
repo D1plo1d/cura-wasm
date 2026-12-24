@@ -228,6 +228,8 @@ struct PartFill {
     under_rings: Shape,
     under_area: Shape,
     under_angle: f64,
+    /// Whether that depends on the order in which the layer below prints its parts
+    unsure: bool,
 }
 
 /// `Raft::LayerType` and how many there are of each
@@ -1375,8 +1377,9 @@ impl<'a> Scene<'a> {
         [under, rest, above.intersection(&below)]
     }
 
-    /// The infill lines of a part: the first half of `processSingleLayerInfill`. `below` lists those of the layer below.
-    fn fill_part(&self, m: usize, i: usize, k: usize, z: C, below: Option<&[PartFill]>) -> PartFill {
+    /// The infill lines of a part: the first half of `processSingleLayerInfill`. `below` lists those of the layer
+    /// below, and in which order they are printed.
+    fn fill_part(&self, m: usize, i: usize, k: usize, z: C, below: Option<(&[PartFill], &[usize])>) -> PartFill {
         let c = self.of(m);
         let part = &self.layers[m][i].parts[k];
         let mut out = PartFill::default();
@@ -1389,17 +1392,26 @@ impl<'a> Scene<'a> {
         let ws = c.walls(false);
         if !under.is_empty() {
             let inner = part.infill.offset(c.infill_overlap_mm - c.infill_wall_line_count * width);
-            let mut lines = |f: &mut dyn FnMut(Pt, Pt)| {
-                for p in below.into_iter().flatten() {
-                    p.lines.iter().for_each(|l| l.windows(2).for_each(|w| f(w[0], w[1])));
-                    for (l, &shut) in p.rings.iter().zip(&p.shut) {
-                        (0..l.len() - shut as usize).for_each(|i| f(l[i], l[(i + 1) % l.len()]));
+            let (parts, order) = below.unwrap_or_default();
+            let held = inner.difference(&between);
+            let over = |order: &[usize]| {
+                let mut lines = |f: &mut dyn FnMut(Pt, Pt)| {
+                    for p in order.iter().filter_map(|&k| parts.get(k)) {
+                        p.lines.iter().for_each(|l| l.windows(2).for_each(|w| f(w[0], w[1])));
+                        for (l, &shut) in p.rings.iter().zip(&p.shut) {
+                            (0..l.len() - shut as usize).for_each(|i| f(l[i], l[(i + 1) % l.len()]));
+                        }
                     }
-                }
+                };
+                bridge::over_sparse(&held, &under, c, &self.layers[m][i - 1], &mut lines, i)
             };
-            let layer = &self.layers[m][i - 1];
-            (under, out.under_angle) =
-                bridge::over_sparse(&inner.difference(&between), &under, c, layer, &mut lines, i);
+            let (area, angle) = over(order);
+            // Lines that end within a few microns of each other are taken as they come.
+            if order.iter().filter(|&&k| parts.get(k).is_some_and(|p| !p.lines.is_empty())).count() > 1 {
+                let back: Vec<usize> = order.iter().rev().copied().collect();
+                out.unsure = over(&back).0 .0 != area.0;
+            }
+            (under, out.under_angle) = (area, angle);
             rest = rest.difference(&under);
         }
         for d in (0..=last).rev() {
@@ -1448,6 +1460,7 @@ impl<'a> Scene<'a> {
     /// Works out infill in advance where that of the layer above depends on it
     pub fn prepare(&mut self) {
         let mut fills = vec![];
+        let mut unsure: Vec<(usize, usize, usize)> = vec![];
         for (m, layers) in self.layers.iter().enumerate() {
             let c = self.of(m);
             if !c.skin_support() {
@@ -1475,14 +1488,16 @@ impl<'a> Scene<'a> {
             }
             let mut all: Vec<Option<Vec<PartFill>>> = vec![None; layers.len()];
             let made: Vec<_> = runs
-                .into_par_iter()
-                .map(|(from, to)| {
+                .par_iter()
+                .map(|&(from, to)| {
                     let mut out: Vec<Vec<PartFill>> = vec![];
                     for i in from..=to {
                         dump::at(i, 2);
                         let z = self.height(i);
-                        let below = out.last().map(|v| &v[..]);
-                        let next = (0..layers[i].parts.len()).map(|k| self.fill_part(m, i, k, z, below)).collect();
+                        let count = |i: usize| 0..layers[i].parts.len();
+                        let order: Vec<usize> = count(i.max(1) - 1).collect();
+                        let below = out.last().map(|v| (&v[..], &order[..]));
+                        let next = count(i).map(|k| self.fill_part(m, i, k, z, below)).collect();
                         out.push(next);
                     }
                     (from, out)
@@ -1491,9 +1506,26 @@ impl<'a> Scene<'a> {
             for (from, v) in made {
                 v.into_iter().enumerate().for_each(|(k, v)| all[from + k] = Some(v));
             }
+            for (from, to) in runs {
+                let sure = |i: &usize| all[*i].iter().flatten().all(|p| !p.unsure);
+                unsure.extend((from..=to).find(|i| !sure(i)).map(|i| (i, m, to)));
+            }
             fills.push(all);
         }
         self.made.fills = fills;
+        // Only planning the layer below tells what comes first there.
+        unsure.sort();
+        for (from, m, to) in unsure {
+            for i in from..=to {
+                let order: Vec<usize> =
+                    self.layer(i as C - 1).filled.into_iter().filter(|p| p.0 == m).map(|p| p.1).collect();
+                dump::at(i, 2);
+                let below = self.made.fills[m][i - 1].as_deref().map(|p| (p, &order[..]));
+                let z = self.height(i);
+                let next = (0..self.layers[m][i].parts.len()).map(|k| self.fill_part(m, i, k, z, below)).collect();
+                self.made.fills[m][i] = Some(next);
+            }
+        }
     }
     fn height(&self, i: usize) -> C {
         let c = &self.cs.nozzles[self.cs.all.by.raft_top];
@@ -1508,6 +1540,7 @@ impl<'a> Scene<'a> {
     fn thin_infill(&self, l: &mut LayerPlan<'a>, m: usize, i: usize, k: usize, near_end: Option<Pt>) -> bool {
         let c = self.of(m);
         let own;
+        l.filled.push((m, k));
         let f = match self.made.fills.get(m).and_then(|f| f.get(i)?.as_ref()) {
             Some(f) => &f[k],
             None => {
