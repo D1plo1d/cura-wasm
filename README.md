@@ -45,18 +45,18 @@ The settings themselves were held against Cura's own Python code: all 615 printe
 
 ## Speed
 
-CuraEngine is Cura's own engine, running natively. The app ran on the same machine, and both used all four cores (Intel Xeon Platinum 8573C). More than 100% means that the browser is faster.
+CuraEngine is Cura's own engine, running natively. The app ran on the same machine, and both used all four cores (AMD EPYC 9V74). 200% means that the browser takes half the time.
 
 | Model | CuraEngine 5.14.0 | Chrome | speed | WebKit (Safari's engine) | speed |
 |---|---|---|---|---|---|
-| Sample part | 2.64 s | 1.52 s (first 2.37 s) | 173% | 1.62 s (first 3.35 s) | 163% |
-| Stanford bunny, 90 mm | 5.47 s | 3.22 s (first 4.20 s) | 170% | 3.32 s (first 5.43 s) | 165% |
-| Armadillo, 120 mm | 8.51 s | 5.14 s (first 6.08 s) | 166% | 5.36 s (first 7.35 s) | 159% |
-| Armadillo, supports | 27.69 s | 19.71 s (first 20.79 s) | 140% | 19.27 s (first 21.55 s) | 144% |
+| Sample part | 2.67 s | 0.93 s (first 1.65 s) | 289% | 1.00 s (first 3.07 s) | 267% |
+| Stanford bunny, 90 mm | 5.42 s | 2.17 s (first 2.78 s) | 250% | 2.11 s (first 5.21 s) | 257% |
+| Armadillo, 120 mm | 8.49 s | 2.98 s (first 3.79 s) | 285% | 3.15 s (first 6.12 s) | 270% |
+| Armadillo, supports | 27.30 s | 10.04 s (first 11.06 s) | 272% | 10.15 s (first 13.28 s) | 269% |
 
 The first time a page slices, the browser is still compiling. In Safari that takes longer with several threads, because each gets a copy of the slicer of its own: its compiler crashes now and then when they share one. Every change is timed like this in CI, on Linux and on an Apple M1; the tables are in the summaries of the "Check" runs.
 
-The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. Before the G-code was made the same as Cura's, an iPhone 16e sliced the part in 1.7 s on one core, 121% of that server's speed. One core takes about 13% longer since then. With all of its cores it has not been measured.
+The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. Before the G-code was made the same as Cura's, an iPhone 16e sliced the part in 1.7 s on one core, 121% of that server's speed. The slicer has become faster since then, but has not been timed on a phone again.
 
 ## Build and run
 
@@ -81,12 +81,16 @@ There is also a command line: `cargo run --release -p cura-cli -- slice web/dist
 
 For a queue that does not know yet which printer will take a job, one slice makes G-code for all of them. **Each file is, to the byte, what that printer gets alone**, with its own profile, on its own bed. No setting goes over from one printer to another, and no file depends on what else is in the set. The tests compare the two, with ordinary printers, a belt and one that prints supports with a second nozzle together.
 
-| Five at once, two cores | CuraEngine 5.14.0, one printer | CuraEngine, all five in turn | This, all five |
+| Five at once, natively | CuraEngine 5.14.0, Ender-3 only | CuraEngine, all five in turn | This, all five |
 |---|---|---|---|
-| Benchy | 1.89 s | 11.1 s | 5.0 s |
-| Benchy, supports | 4.61 s | 29.7 s | 12.7 s |
+| Four cores (EPYC): sample part, supports | 7.42 s | 33.5 s | **7.31 s** |
+| Sample part | 2.67 s | 12.8 s | 3.33 s |
+| Stanford bunny, 90 mm | 5.41 s | 28.2 s | 8.30 s |
+| Three cores (Apple M1): sample part, supports | 4.69 s | 21.4 s | 4.92 s |
+| Sample part | 1.68 s | 8.1 s | 2.17 s |
+| Stanford bunny, 90 mm | 3.47 s | 18.1 s | 5.51 s |
 
-Creality Ender-3 and CR-10, Prusa i3 MK3, Anycubic Kobra and Sovol SV06 with the profiles that Cura has for them. Those have little in common: the Prusa's layers are half as high, and beds of other sizes put the model at other coordinates, which is enough for a corner to be rounded to another micron. Work is shared only where everything that goes into it is the same. That is so for printers of one model, or with beds of one size, that differ in speeds, temperatures, retraction or start code: five of those take 1.4 times as long as one of them.
+Creality Ender-3 and CR-10, Prusa i3 MK3, Anycubic Kobra and Sovol SV06 with the profiles that Cura has for them. Those have little in common: the Prusa's layers are half as high, and beds of other sizes put the model at other coordinates, which is enough for a corner to be rounded to another micron. Work is shared only where everything that goes into it is the same. That is so for printers of one model, or with beds of one size, that differ in speeds, temperatures, retraction or start code: five of those take 1.5 times as long as one of them.
 
 `crates/gcode-pack` puts the G-code of a print for all printers into one file (`.printpack`). It keeps each line that several of them draw once, and works out how far the extruder turns instead of storing it. Any of them comes out again to the byte.
 

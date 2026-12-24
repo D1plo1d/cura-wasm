@@ -2,7 +2,7 @@
 
 use crate::arachne::{Inwards, Line};
 use crate::cfg::{Cfg, Cfgs};
-use crate::comb::{self, Comb};
+use crate::comb::{self, Comb, Later};
 use crate::config::{Config, Configs};
 use crate::geo::*;
 use crate::order::{self, InsetOrder, Order, Path, Seam, WallPart};
@@ -380,7 +380,7 @@ pub struct LayerPlan<'a> {
     is_inside: bool,
     pub mesh: Option<usize>,
     /// `comb_boundary_minimum_` and `comb_boundary_preferred_`
-    pub least: Shape,
+    least: Arc<Later<'a>>,
     pub best: Shape,
     comb: Option<Comb<'a>>,
     /// `boundary` of `addLinesByOptimizer`
@@ -399,8 +399,8 @@ impl<'a> LayerPlan<'a> {
         number: C,
         z: C,
         thickness: C,
-        (least, best): (Shape, Shape),
-        comb: impl FnOnce(&Shape, &Shape) -> Comb<'a>,
+        (least, best): (Arc<Later<'a>>, Shape),
+        comb: impl FnOnce(Arc<Later<'a>>, &Shape) -> Comb<'a>,
     ) -> LayerPlan<'a> {
         let combs = cs.all.retraction_combing != "off" && cs.all.retraction_combing_avoid_distance > 0;
         LayerPlan {
@@ -425,7 +425,7 @@ impl<'a> LayerPlan<'a> {
             was_inside: true,
             is_inside: false,
             mesh: None,
-            comb: combs.then(|| comb(&least, &best)),
+            comb: combs.then(|| comb(least.clone(), &best)),
             least,
             best,
             wide: None,
@@ -1306,7 +1306,8 @@ impl<'a> LayerPlan<'a> {
             let more = self.cs.models.iter().map(more).max().unwrap_or(0);
             let far = if self.number >= 0 { more + 100 } else { 0 };
             let s = Simplify { resolution: 100, deviation: 100, area_deviation: 0 };
-            self.wide = Some(if self.least.is_empty() { Shape::new() } else { self.least.offset(far).simplify(&s) });
+            let least = self.least.get();
+            self.wide = Some(if least.is_empty() { Shape::new() } else { least.offset(far).simplify(&s) });
         }
         let ordered = Order {
             detect_loops,
