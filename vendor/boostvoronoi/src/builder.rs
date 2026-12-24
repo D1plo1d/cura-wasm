@@ -27,9 +27,7 @@ use crate::{
     tln,
 };
 
-use crate::beach_line::BeachlineCursor;
 use std::collections::BinaryHeap;
-use std::rc::Rc;
 
 #[cfg(test)]
 mod tests;
@@ -180,6 +178,8 @@ impl<I: InputType> Builder<I> {
     /// Run sweep-line algorithm and fill output data structure.
     pub fn build(mut self) -> Result<vd::Diagram, BvError> {
         let mut output: vd::Diagram = vd::Diagram::new(self.site_events_.len());
+        self.beach_line_.reserve(self.site_events_.len());
+        self.circle_events_.reserve(self.site_events_.len());
 
         let mut site_event_iterator_: vse::SiteEventIndexType = self.init_sites_queue();
 
@@ -218,19 +218,16 @@ impl<I: InputType> Builder<I> {
                 self.process_site_event(&mut site_event_iterator_, &mut output)?;
             } else if site_event_iterator_ as usize == self.site_events_.len() {
                 self.process_circle_event(&mut output)?;
-            } else if vp::event_comparison_predicate::event_comparison_bif::<I>(
-                &self.site_events_[site_event_iterator_ as usize],
-                // we checked with !is_empty(), unwrap is safe
-                self.circle_events_.peek().unwrap(),
-            ) {
+            } else if self
+                .circle_events_
+                .after(crate::cast::<I, f64>(self.site_events_[site_event_iterator_ as usize].x0()))
+            {
                 self.process_site_event(&mut site_event_iterator_, &mut output)?;
             } else {
                 self.process_circle_event(&mut output)?;
             }
             self.circle_events_.pop_inactive_at_top()?;
         }
-
-        self.beach_line_.clear();
 
         // Finish the diagram construction.
         output.finish();
@@ -314,7 +311,7 @@ impl<I: InputType> Builder<I> {
             first,
             first,
             second,
-            self.beach_line_.last_position(),
+            None,
             output,
         );
 
@@ -335,26 +332,11 @@ impl<I: InputType> Builder<I> {
             let first = &self.site_events_[it_first as usize];
             let second = &self.site_events_[it_second as usize];
 
-            // Create a new beach line node.
-            let new_node_key = vb::BeachLineNodeKey::<I>::new_2(*first, *second);
-
             // Update the output.
             let edge = output.insert_new_edge_2_(*first, *second).0;
 
             // Insert a new bisector into the beach line.
-            #[cfg(feature = "console_debug")]
-            let _ = self.beach_line_.insert(
-                self.beach_line_.last_position(),
-                new_node_key,
-                vb::BeachLineNodeData::new_1(edge),
-                &self.circle_events_,
-            );
-            #[cfg(not(feature = "console_debug"))]
-            let _ = self.beach_line_.insert(
-                self.beach_line_.last_position(),
-                new_node_key,
-                Some(vb::BeachLineNodeData::new_1(edge)),
-            );
+            self.beach_line_.insert(None, vb::BeachLineNodeKey::<I>::new_2(*first, *second), Some(edge));
             // Update iterators.
             it_first += 1;
             it_second += 1;
@@ -362,20 +344,11 @@ impl<I: InputType> Builder<I> {
         Ok(())
     }
 
-    #[inline(always)]
-    fn deactivate_circle_event(
-        &mut self,
-        beachline_ptr: &BeachlineCursor<I>,
-    ) -> Result<(), BvError> {
-        if let Some(mut node_cell) = beachline_ptr.get_v()?.get() {
-            self.circle_events_
-                .deactivate(node_cell.get_circle_event_id());
-
-            // make sure there are no dangling references to deactivated circle events..
-            node_cell.set_circle_event_id(None);
-            beachline_ptr.get_v()?.set(Some(node_cell));
-        }
-        Ok(())
+    /// Forgets the circle event of a node.
+    #[inline]
+    fn deactivate(&mut self, node: vb::BeachLineIndex) {
+        let id = self.beach_line_[node].circle.take();
+        self.circle_events_.deactivate(id);
     }
 
     pub(crate) fn process_site_event(
@@ -383,219 +356,98 @@ impl<I: InputType> Builder<I> {
         site_event_iterator_: &mut vse::SiteEventIndexType,
         output: &mut vd::Diagram,
     ) -> Result<(), BvError> {
-        #[cfg(feature = "console_debug")]
-        {
-            //tln!("->process_site_event");
-            if self.debug_site_counter_ >= 109 {
-                print!("");
-            }
-            //self.beach_line_.debug_print_all();
-            //}
-            self.debug_site_counter_ += 1;
-        }
-        let (mut right_it, last_index) = {
-            // Get next site event to process.
-            let site_event = self
-                .site_events_
-                .get(*site_event_iterator_ as usize)
-                .ok_or_else(|| {
-                    BvError::InternalError(format!(
-                        "Could not get a site event from list. {}{}",
-                        file!(),
-                        line!()
-                    ))
-                })?;
-            tln!("processing site:{}", site_event); //dbg!(&site_event);
+        let first = *site_event_iterator_ as usize;
+        let site_event = self.site_events_[first];
+        let mut last_index = first + 1;
 
-            // Move site iterator.
-            let mut last_index = *site_event_iterator_ + 1;
-
+        if !site_event.is_segment() {
             // If a new site is an end point of some segment,
             // remove temporary nodes from the beach line data structure.
-            if !site_event.is_segment() {
-                while !self.end_points_.is_empty()
-                    // we checked with !is_empty(), unwrap is safe
-                    && self.end_points_.peek().unwrap().site() == site_event.point0()
-                {
-                    // we checked with !is_empty(), unwrap is safe
-                    let b_it = self.end_points_.pop().unwrap();
-                    let mut b_it = BeachlineCursor::new_2(
-                        Rc::clone(&self.beach_line_.beach_line_),
-                        *b_it.beachline_index(),
-                    )?;
-                    #[cfg(feature = "console_debug")]
-                    {
-                        self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-                        t!("erasing beach_line:");
-                        self.beach_line_.dbgpa_compat_node_(
-                            &b_it.get_k()?,
-                            &b_it.get_v()?,
-                            &self.circle_events_,
-                        )?;
-                    }
-                    b_it.remove_current()?;
-                    #[cfg(feature = "console_debug")]
-                    {
-                        self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-                    }
-                }
-            } else {
-                let mut last = self.site_events_.get(last_index as usize);
-                while (last_index as usize) < self.site_events_.len()
-                    && last.is_some()
-                    // we checked with is_some(), unwrap is safe
-                    && last.unwrap().is_segment()
-                    && last.unwrap().point0() == site_event.point0()
-                {
-                    last_index += 1;
-                    last = self.site_events_.get(last_index as usize);
-                }
+            while self.end_points_.peek().is_some_and(|e| e.site() == site_event.point0()) {
+                let e = self.end_points_.pop().unwrap();
+                self.beach_line_.remove(*e.beachline_index());
             }
-
-            // Find the node in the binary search tree with left arc
-            // lying above the new site point.
-
-            let new_key = vb::BeachLineNodeKey::<I>::new_1(*site_event);
-            tln!("\nbeach_line_.lower_bound key  : {:?} ", site_event);
-            let right_it = self.beach_line_.lower_bound(new_key)?;
-            #[cfg(feature = "console_debug")]
+        } else {
+            while self
+                .site_events_
+                .get(last_index)
+                .is_some_and(|s| s.is_segment() && s.point0() == site_event.point0())
             {
-                if right_it.is_ok()? {
-                    tln!("beach_line_.lower_bound found: {:?}: \n", right_it.get_k()?);
-                } else {
-                    tln!("beach_line_.lower_bound found: Nothing (not an error)\n");
-                }
-            }
-
-            (right_it, last_index)
-        };
-        #[cfg(feature = "console_debug")]
-        {
-            let debug_range = 999999;
-            if self.debug_circle_counter_ >= debug_range
-                && self.debug_circle_counter_ <= debug_range + 2
-            {
-                self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
+                last_index += 1;
             }
         }
-        while *site_event_iterator_ != last_index {
-            // site_event is a copy of the event site_event_iterator_ is indexing
-            let mut site_event = self.site_events_[*site_event_iterator_ as usize];
-            let mut left_it = right_it.clone();
 
+        // Find the node in the binary search tree with left arc
+        // lying above the new site point.
+        let mut right = self.beach_line_.lower_bound(site_event);
+
+        for k in first..last_index {
+            let mut site_event = self.site_events_[k];
             // Do further processing depending on the above node position.
             // For any two neighboring nodes the second site of the first node
             // is the same as the first site of the second node.
-            if !right_it.is_ok()? {
+            let Some(node) = right else {
                 // The above arc corresponds to the second arc of the last node.
-                // Move the iterator to the last node.
+                let left = self.beach_line_.last().ok_or_else(|| BvError::InternalError("No beach line".to_string()))?;
+                let key = self.beach_line_[left].key;
+                let site_arc = *key.right_site();
 
-                left_it = self.beach_line_.last()?;
-
-                // Get the second site of the last node
-                let site_arc = *(left_it.get_k()?.right_site());
-
-                // todo: insert_new_arc should return a new pointer
                 // Insert new nodes into the beach line. Update the output.
-                let right_it_idx = self.insert_new_arc(
-                    site_arc,
-                    site_arc,
-                    site_event,
-                    right_it.current(),
-                    output,
-                )?;
-                right_it = self.beach_line_.get_pointer(right_it_idx)?;
+                let new = self.insert_new_arc(site_arc, site_arc, site_event, None, output);
 
                 // Add a candidate circle to the circle event queue.
                 // There could be only one new circle event formed by
                 // a new bisector and the one on the left.
-                {
-                    let key = left_it.get_k()?;
-                    self.activate_circle_event(
-                        *(key.left_site()),
-                        *(key.right_site()),
-                        site_event,
-                        right_it_idx,
-                    )?;
-                }
-            } else if right_it.is_at_head()? {
+                self.activate_circle_event(*key.left_site(), site_arc, site_event, new);
+                right = Some(new);
+                continue;
+            };
+            let key = self.beach_line_[node].key;
+            let Some(left) = self.beach_line_.prev(node) else {
                 // The above arc corresponds to the first site of the first node.
-                let site_arc = *right_it.get_k()?.left_site();
+                let site_arc = *key.left_site();
 
                 // Insert new nodes into the beach line. Update the output.
-                left_it = {
-                    let new_key_id = self.insert_new_arc(
-                        site_arc,
-                        site_arc,
-                        site_event,
-                        right_it.current(),
-                        output,
-                    )?;
-                    self.beach_line_.get_pointer(new_key_id)?
-                };
+                let new = self.insert_new_arc(site_arc, site_arc, site_event, right, output);
 
                 // If the site event is a segment, update its direction.
                 if site_event.is_segment() {
-                    let _ = site_event.inverse();
+                    site_event.inverse();
                 }
 
                 // Add a candidate circle to the circle event queue.
                 // There could be only one new circle event formed by
                 // a new bisector and the one on the right.
-                self.activate_circle_event(
-                    site_event,
-                    *(right_it.get_k()?.left_site()),
-                    *(right_it.get_k()?.right_site()),
-                    right_it.current_must_be_valid()?,
-                )?;
-                right_it = left_it;
-            } else {
-                let (site_arc2, site3) = {
-                    // The above arc corresponds neither to the first,
-                    // nor to the last site in the beach line.
-                    let key = right_it.get_k()?;
-                    (*key.left_site(), *key.right_site())
-                };
+                self.activate_circle_event(site_event, site_arc, *key.right_site(), node);
+                right = Some(new);
+                continue;
+            };
+            // The above arc corresponds neither to the first,
+            // nor to the last site in the beach line.
+            let (site_arc2, site3) = (*key.left_site(), *key.right_site());
 
-                // Remove the candidate circle from the event queue.
-                self.deactivate_circle_event(&right_it)?;
+            // Remove the candidate circle from the event queue.
+            self.deactivate(node);
 
-                // emulate --left_site
-                left_it.prev()?;
+            let before = self.beach_line_[left].key;
+            let (site1, site_arc1) = (*before.left_site(), *before.right_site());
 
-                let site_arc1 = *(left_it.get_k()?.right_site());
-                let site1 = *(left_it.get_k()?.left_site());
+            // Insert new nodes into the beach line. Update the output.
+            let new = self.insert_new_arc(site_arc1, site_arc2, site_event, right, output);
 
-                // Insert new nodes into the beach line. Update the output.
-                let new_node_it = self.insert_new_arc(
-                    site_arc1,
-                    site_arc2,
-                    site_event,
-                    right_it.current(),
-                    output,
-                )?;
+            // Add candidate circles to the circle event queue.
+            // There could be up to two circle events formed by
+            // a new bisector and the one on the left or right.
+            self.activate_circle_event(site1, site_arc1, site_event, new);
 
-                // Add candidate circles to the circle event queue.
-                // There could be up to two circle events formed by
-                // a new bisector and the one on the left or right.
-                self.activate_circle_event(site1, site_arc1, site_event, new_node_it)?;
-
-                // If the site event is a segment, update its direction.
-                if site_event.is_segment() {
-                    let _ = site_event.inverse();
-                }
-
-                self.activate_circle_event(
-                    site_event,
-                    site_arc2,
-                    site3,
-                    right_it.current_must_be_valid()?,
-                )?;
-                //right_it = new_node_it;
-                right_it = self.beach_line_.get_pointer(new_node_it)?;
+            // If the site event is a segment, update its direction.
+            if site_event.is_segment() {
+                site_event.inverse();
             }
-            *site_event_iterator_ += 1;
+            self.activate_circle_event(site_event, site_arc2, site3, node);
+            right = Some(new);
         }
+        *site_event_iterator_ = last_index as vse::SiteEventIndexType;
         Ok(())
     }
 
@@ -609,229 +461,60 @@ impl<I: InputType> Builder<I> {
     /// why we use replace_key() there and take all the responsibility that
     /// map data structure keeps correct ordering.
     pub(crate) fn process_circle_event(&mut self, output: &mut vd::Diagram) -> Result<(), BvError> {
-        #[cfg(feature = "console_debug")]
-        {
-            self.debug_circle_counter_ += 1;
-        }
-        #[cfg(feature = "ce_corruption_check")]
-        self.circle_events_.ce_corruption_check();
-
+        let wrong = |what: &str| BvError::InternalError(format!("{what} missing at a circle event"));
         // Get the topmost circle event.
-        let circle_event = self.circle_events_.top()?.ok_or_else(|| {
-            BvError::InternalError(format!(
-                "No topmost circle event found. {}:{}",
-                file!(),
-                line!()
-            ))
-        })?;
-        tln!("processing:{:?}", circle_event);
+        self.circle_events_.place_top();
+        let circle_event = self.circle_events_.top()?.ok_or_else(|| wrong("event"))?;
+        let second = circle_event.beach_line_index().ok_or_else(|| wrong("node"))?;
 
-        if !self
-            .circle_events_
-            .is_active(circle_event.get_index().unwrap())
-        {
-            return Err(BvError::InternalError(format!(
-                "Internal error, the topmost circle event should be active. {}:{}",
-                file!(),
-                line!()
-            )));
-        }
-        let mut it_first =
-            self.beach_line_
-                .get_pointer(circle_event.beach_line_index().ok_or_else(|| {
-                    BvError::InternalError(format!(
-                        "No beachline index found for circle event. {}:{}",
-                        file!(),
-                        line!()
-                    ))
-                })?)?;
-        let mut it_last = it_first.clone();
-        #[cfg(feature = "console_debug")]
-        {
-            t!("it_first:");
-            self.beach_line_.dbgpa_compat_node_(
-                &it_first.get_k()?,
-                &it_first.get_v()?,
-                &self.circle_events_,
-            )?;
-        }
         // Get the C site.
-        let site3 = *it_first.get_k()?.right_site();
-
+        let mut site3 = *self.beach_line_[second].key.right_site();
         // Get the half-edge corresponding to the second bisector - (B, C).
-        let bisector2 = it_first
-            .get_v()?
-            .get()
-            .ok_or_else(|| {
-                BvError::InternalError(format!("bisector2.is_none() {}:{}", file!(), line!()))
-            })?
-            .edge_id();
+        let bisector2 = self.beach_line_[second].edge.ok_or_else(|| wrong("second bisector"))?;
 
         // Get the half-edge corresponding to the first bisector - (A, B).
-        it_first.prev()?;
-
-        let bisector1 = it_first
-            .get_v()?
-            .get()
-            .ok_or_else(|| {
-                BvError::InternalError(format!("bisector1.is_none() {}:{}", file!(), line!()))
-            })?
-            .edge_id();
+        let first = self.beach_line_.prev(second).ok_or_else(|| wrong("node before"))?;
+        let bisector1 = self.beach_line_[first].edge.ok_or_else(|| wrong("first bisector"))?;
 
         // Get the A site.
-        let site1 = *it_first.get_k()?.left_site();
+        let site1 = *self.beach_line_[first].key.left_site();
         #[allow(clippy::suspicious_operation_groupings)]
-        let site3 = if !site1.is_segment() && site3.is_segment() && site3.point1() == site1.point0()
-        {
-            *site3.clone().inverse()
-        } else {
-            site3
-        };
+        if !site1.is_segment() && site3.is_segment() && site3.point1() == site1.point0() {
+            site3.inverse();
+        }
 
         // Change the (A, B) bisector node to the (A, C) bisector node.
-        {
-            let it_first_key_before = it_first.get_k()?;
-            let it_first_key_after = {
-                let mut tmp = it_first_key_before;
-                tmp.set_right_site(&site3);
-                tmp
-            };
-            #[cfg(feature = "console_debug")]
-            {
-                self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-                //t!("pre: it_first:");
-                //self.beach_line_
-                //    .dbgpa_compat_node_(&it_first.get_k()?, &it_first.get_v()?, &self.circle_events_)?;
-                t!("replace key ");
-                self.beach_line_.dbgpa_compat_node_(
-                    &it_first_key_before,
-                    &it_first.get_v()?,
-                    &self.circle_events_,
-                )?;
-                t!("with:       ");
-                self.beach_line_.dbgpa_compat_node_(
-                    &it_first_key_after,
-                    &it_first.get_v()?,
-                    &self.circle_events_,
-                )?;
-            }
-
-            let _ = it_first.replace_key(it_first_key_after)?;
-
-            #[cfg(feature = "console_debug")]
-            {
-                //t!("post: it_first:");
-                //self.beach_line_
-                //    .dbgpa_compat_node_(&it_first.get_k()?, &it_first.get_v()?, &self.circle_events_)?;
-
-                self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-                self.beach_line_.dbgp_all_cmp();
-                tln!();
-            }
-        }
+        self.beach_line_.set_right_site(first, site3);
 
         // Insert the new bisector into the beach line.
-        {
-            let edge = output
-                .insert_new_edge_5_(site1, site3, circle_event, bisector1, bisector2)
-                .0;
-            let data = if let Some(ref mut node) = it_first.get_v()?.get() {
-                node.set_edge_id(edge);
-                //tln!("Updated node data: {:?} new edge:{}", node, edge.0);
-                *node
-            } else {
-                //tln!("Created new node data: new edge:{}", edge.0);
-                vb::BeachLineNodeData::new_1(edge)
-            };
-            let _ = it_first.get_v()?.replace(Some(data));
-        }
-        #[cfg(feature = "console_debug")]
-        {
-            self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-            t!("pre: it_first:");
-            self.beach_line_.dbgpa_compat_node_(
-                &it_first.get_k()?,
-                &it_first.get_v()?,
-                &self.circle_events_,
-            )?;
-            t!("pre: it_last:");
-            self.beach_line_.dbgpa_compat_node_(
-                &it_last.get_k()?,
-                &it_last.get_v()?,
-                &self.circle_events_,
-            )?;
-            t!("erasing beach_line:");
-            self.beach_line_.dbgpa_compat_node_(
-                &it_last.get_k()?,
-                &it_last.get_v()?,
-                &self.circle_events_,
-            )?;
-        }
+        let edge = output.insert_new_edge_5_(site1, site3, circle_event, bisector1, bisector2).0;
+        self.beach_line_[first].edge = Some(edge);
+
         // Remove the (B, C) bisector node from the beach line.
-        if it_first.current() == it_last.current() {
-            // todo: is this correct?
-            //println!("------- it_first.next()?");
-            it_first.next()?;
-        }
-        #[cfg(feature = "console_debug")]
-        assert_ne!(
-            it_first.current_must_be_valid()?,
-            it_last.current_must_be_valid()?
-        );
-
-        it_last.remove_current()?;
-
-        #[cfg(feature = "console_debug")]
-        {
-            t!("post: it_first:");
-            self.beach_line_.dbgpa_compat_node_(
-                &it_first.get_k()?,
-                &it_first.get_v()?,
-                &self.circle_events_,
-            )?;
-        }
-        //self.beach_line_.erase(it_last.get_k()?.index())?;
-        #[cfg(feature = "console_debug")]
-        self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-
-        let mut it_last = it_first.clone();
+        self.beach_line_.remove(second);
 
         // Pop the topmost circle event from the event queue.
         self.circle_events_.pop_and_destroy()?;
 
         // Check new triplets formed by the neighboring arcs
         // to the left for potential circle events.
-        if !self.beach_line_.is_empty() && !it_first.is_at_head()? {
-            self.circle_events_.deactivate(
-                it_first
-                    .get_v()?
-                    .get()
-                    .and_then(|x| x.get_circle_event_id()),
-            );
-            //--it_first;
-            it_first.prev()?;
-
-            let site_l1 = *it_first.get_k()?.left_site();
-            self.activate_circle_event(site_l1, site1, site3, it_last.current_must_be_valid()?)?;
+        if let Some(before) = self.beach_line_.prev(first) {
+            self.deactivate(first);
+            let site_l1 = *self.beach_line_[before].key.left_site();
+            self.activate_circle_event(site_l1, site1, site3, first);
         }
 
         // Check the new triplet formed by the neighboring arcs
         // to the right for potential circle events.
-
-        it_last.next()?;
-
-        if it_last.is_ok()? {
-            let it_last_node = it_last.get_v()?;
-            self.circle_events_
-                .deactivate(it_last_node.get().and_then(|x| x.get_circle_event_id()));
-
-            let site_r1 = *it_last.get_k()?.right_site();
-            self.activate_circle_event(site1, site3, site_r1, it_last.current_must_be_valid()?)?;
+        if let Some(after) = self.beach_line_.next(first) {
+            self.deactivate(after);
+            let site_r1 = *self.beach_line_[after].key.right_site();
+            self.activate_circle_event(site1, site3, site_r1, after);
         }
         Ok(())
     }
 
-    /// Insert new nodes into the beach line. Update the output.
+    /// Insert new nodes into the beach line, before `position` or at its end. Update the output.
     fn insert_new_arc(
         &mut self,
         site_arc1: vse::SiteEvent<I>,
@@ -839,89 +522,26 @@ impl<I: InputType> Builder<I> {
         site_event: vse::SiteEvent<I>,
         position: Option<vb::BeachLineIndex>,
         output: &mut vd::Diagram,
-    ) -> Result<vb::BeachLineIndex, BvError> {
-        tln!(
-            "->insert_new_arc(\n  site_arc1:{:?}\n  ,site_arc2:{:?}\n  ,site_event:{:?}",
-            site_arc1,
-            site_arc2,
-            site_event
-        );
+    ) -> vb::BeachLineIndex {
         // Create two new bisectors with opposite directions.
-        let new_left_node = vb::BeachLineNodeKey::<I>::new_2(site_arc1, site_event);
-        let new_right_node =
+        let mut other_side = site_event;
+        if site_event.is_segment() {
             // Set correct orientation for the first site of the second node.
-            if site_event.is_segment() {
-                vb::BeachLineNodeKey::<I>::new_2(*site_event.clone().inverse(), site_arc2)
-            } else {
-                vb::BeachLineNodeKey::<I>::new_2(site_event, site_arc2)
-            };
-
-        tln!("new bl key:{:?}", new_right_node);
+            other_side.inverse();
+        }
         // Update the output.
         let edges = output.insert_new_edge_2_(site_arc2, site_event);
-
-        #[cfg(not(feature = "console_debug"))]
-        let _ = self.beach_line_.insert(
-            position,
-            new_right_node,
-            Some(vb::BeachLineNodeData::new_1(edges.1)),
-        );
-        #[cfg(feature = "console_debug")]
-        let _ = self.beach_line_.insert(
-            position,
-            new_right_node,
-            vb::BeachLineNodeData::new_1(edges.1),
-            &self.circle_events_,
-        )?;
-
-        #[cfg(feature = "console_debug")]
-        {
-            self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-            self.beach_line_.dbgp_all_cmp();
-            println!();
-        }
+        let key = vb::BeachLineNodeKey::<I>::new_2;
+        let mut next = self.beach_line_.insert(position, key(other_side, site_arc2), Some(edges.1));
         if site_event.is_segment() {
             // Update the beach line with temporary bisector, that will
             // disappear after processing site event corresponding to the
             // second endpoint of the segment site.
-            let new_node =
-                vb::BeachLineNodeKey::<I>::new_2(site_event, *site_event.clone().inverse());
-
-            #[cfg(feature = "console_debug")]
-            let (_, index) = self.beach_line_.insert_2(new_node, &self.circle_events_)?;
-            #[cfg(not(feature = "console_debug"))]
-            let (_, index) = self.beach_line_.insert_2(new_node)?;
-
-            #[cfg(feature = "console_debug")]
-            {
-                self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-                self.beach_line_.dbgp_all_cmp();
-                println!();
-            }
+            next = self.beach_line_.insert(Some(next), key(site_event, other_side), None);
             // Update the data structure that holds temporary bisectors.
-            self.end_points_
-                .push(vep::EndPointPair::new(site_event.point1(), index));
+            self.end_points_.push(vep::EndPointPair::new(site_event.point1(), next));
         }
-        let new_node_data = vb::BeachLineNodeData::new_1(edges.0);
-
-        #[cfg(not(feature = "console_debug"))]
-        {
-            Ok(self
-                .beach_line_
-                .insert(position, new_left_node, Some(new_node_data))?
-                .1)
-        }
-        #[cfg(feature = "console_debug")]
-        {
-            let rv = Ok(self
-                .beach_line_
-                .insert(position, new_left_node, new_node_data, &self.circle_events_)?
-                .1);
-            self.beach_line_.dbgpa_compat_(&self.circle_events_)?;
-            self.beach_line_.dbgp_all_cmp();
-            println!();
-            rv
-        }
+        self.beach_line_.insert(Some(next), key(site_arc1, site_event), Some(edges.0))
     }
 
     /// Add a new circle event to the event queue.
@@ -932,46 +552,17 @@ impl<I: InputType> Builder<I> {
         site2: vse::SiteEvent<I>,
         site3: vse::SiteEvent<I>,
         bisector_node: vb::BeachLineIndex,
-    ) -> Result<(), BvError> {
+    ) {
         // Check if the three input sites create a circle event.
-        if let Some(c_event) = vp::circle_formation_predicate::circle_formation::<I>(
-            &site1,
-            &site2,
-            &site3,
-            bisector_node,
-        ) {
+        let how = vp::lazy_circle_formation::How::Quick;
+        if let Some(c) =
+            vp::circle_formation_predicate::circle_formation::<I>(&site1, &site2, &site3, bisector_node, how)
+        {
             // Add the new circle event to the circle events queue.
             // Update bisector's circle event iterator to point to the
             // new circle event in the circle event queue.
-            tln!("added circle event:{:?}", c_event);
-
-            let circle_event_id = self.circle_events_.associate_and_push(c_event, [site1, site2, site3]);
-            let bn = self.beach_line_.get_node(&bisector_node)?;
-            if let Some(mut bd) = bn.1.get() {
-                bd.set_circle_event_id(Some(circle_event_id));
-                bn.1.set(Some(bd));
-                #[cfg(feature = "console_debug")]
-                {
-                    t!("with bisector_node: ");
-                    self.beach_line_
-                        .dbgpa_compat_node_(&bn.0, &bn.1, &self.circle_events_)?;
-                }
-            } else {
-                return Err(BvError::InternalError(format!(
-                    "activate_circle_event could not find node by key {bisector_node}",
-                )));
-            }
+            let id = self.circle_events_.associate_and_push(c, [site1, site2, site3]);
+            self.beach_line_[bisector_node].circle = Some(id);
         }
-        Ok(())
-    }
-
-    #[allow(dead_code)]
-    #[cfg(feature = "console_debug")]
-    fn debug_site_events(&self) {
-        tln!("Site event list:");
-        for s in self.site_events_.iter() {
-            tln!("{}", s);
-        }
-        tln!("#site_events={}", self.site_events_.len());
     }
 }

@@ -14,5 +14,10 @@ builder by Andrii Sydorchuk, under the Boost Software License 1.0 (see LICENSE).
   cut to whole units, an edge between two that fall on the same unit is left out, and a check that throws away wrong
   point-point-segment events is off, since Boost lacks it.
 - Circle events wait in a heap like that of GNU's `std::priority_queue`, so that events at the very same spot come up
-  in the same order. Events that are nearly at one spot
-  are worked out again with big integers before they are compared, so that their last bits are those of Boost.
+  in the same order.
+- A circle event is worked out only as well as it has to be (`How`). First with ordinary floating point and a bound of
+  how far off that may be. If that bound leaves open which of two events comes first, on which side of a site one is,
+  or on which whole unit its vertex falls, then with pairs of floating point numbers, and in the end in the same steps
+  as Boost, so that the last bits are those of Boost. Most events go away or are far from all others.
+- The beach line (`beach_line.rs`) is a linked list whose nodes also stand in a sorted row, in place of the skip list
+  of `cpp_map`. It is asked in the same way as Boost asks its `std::map`, and answers the same.

@@ -25,7 +25,7 @@ use std::fmt::Debug;
 
 // TODO: how to make these generic?
 //const ULPS: u64 = 64;
-const ULPSX2: u64 = 64; // Todo: This is what c++ boost uses. Find a fix for this
+pub(crate) const ULPSX2: u64 = 64; // Todo: This is what c++ boost uses. Find a fix for this
 
 #[derive(Copy, Clone, Eq, PartialEq)]
 pub(crate) enum SiteIndex {
@@ -58,35 +58,8 @@ pub(crate) fn is_vertical<I: InputType>(point1: Point<I>, point2: Point<I>) -> b
 /// with epsilon relative error equal to 1EPS.
 #[inline]
 fn robust_cross_product<I: InputType>(s_a1: I, s_b1: I, s_a2: I, s_b2: I) -> f64 {
-    // Why can't *all* integers implement is_negative()? E.g u64 would just always return false.
-    // It would make it easier to implement generic code
-    let u_a1 = if s_a1 < I::zero() { -s_a1 } else { s_a1 };
-    let u_b1 = if s_b1 < I::zero() { -s_b1 } else { s_b1 };
-    let u_a2 = if s_a2 < I::zero() { -s_a2 } else { s_a2 };
-    let u_b2 = if s_b2 < I::zero() { -s_b2 } else { s_b2 };
-
-    let l = u_a1 * u_b2;
-    let r = u_b1 * u_a2;
-
-    if (s_a1 < I::zero()) ^ (s_b2 < I::zero()) {
-        return if (s_a2 < I::zero()) ^ (s_b1 < I::zero()) {
-            if l > r {
-                -cast::<I, f64>(l - r)
-            } else {
-                cast::<I, f64>(r - l)
-            }
-        } else {
-            -cast::<I, f64>(l + r)
-        };
-    }
-    if (s_a2 < I::zero()) ^ (s_b1 < I::zero()) {
-        return cast::<I, f64>(l + r);
-    }
-    if l < r {
-        -cast::<I, f64>(r - l)
-    } else {
-        cast::<I, f64>(l - r)
-    }
+    // The original takes care not to subtract unsigned numbers from smaller ones. Signed ones need none of that.
+    cast::<I, f64>(s_a1 * s_b2 - s_b1 * s_a2)
 }
 
 pub(crate) mod orientation_predicate {
@@ -581,6 +554,7 @@ pub(crate) mod node_comparison_predicate {
 
 pub(crate) mod circle_formation_predicate {
     use crate::beach_line as vb;
+    use crate::predicate::lazy_circle_formation::How;
     use crate::predicate::{SiteIndex, circle_existence, lazy_circle_formation};
     use crate::utils::ctypes::ulp_comparison;
     use crate::{InputType, cast, circle_event::CircleEvent, site_event::SiteEvent};
@@ -609,6 +583,7 @@ pub(crate) mod circle_formation_predicate {
         site2: &SiteEvent<I>,
         site3: &SiteEvent<I>,
         bisector_node: vb::BeachLineIndex,
+        how: How,
     ) -> Option<CircleEvent> {
         let circle = if !site1.is_segment() {
             if !site2.is_segment() {
@@ -622,6 +597,7 @@ pub(crate) mod circle_formation_predicate {
                         site2.point0(),
                         site3.point0(),
                         CircleEvent::new(bisector_node),
+                        how,
                     )
                 } else {
                     // (point, point, segment) sites.
@@ -639,6 +615,7 @@ pub(crate) mod circle_formation_predicate {
                         site3,
                         SiteIndex::Three,
                         CircleEvent::new(bisector_node),
+                        how,
                     )
                 }
             } else if !site3.is_segment() {
@@ -657,6 +634,7 @@ pub(crate) mod circle_formation_predicate {
                     site2,
                     SiteIndex::Two,
                     CircleEvent::new(bisector_node),
+                        how,
                 )
             } else {
                 // (point, segment, segment) sites.
@@ -669,6 +647,7 @@ pub(crate) mod circle_formation_predicate {
                     site3,
                     SiteIndex::One,
                     CircleEvent::new(bisector_node),
+                        how,
                 )
             }
         } else if !site2.is_segment() {
@@ -688,6 +667,7 @@ pub(crate) mod circle_formation_predicate {
                     site1,
                     SiteIndex::One,
                     CircleEvent::new(bisector_node),
+                        how,
                 )
             } else {
                 // (segment, point, segment) sites.
@@ -700,6 +680,7 @@ pub(crate) mod circle_formation_predicate {
                     site3,
                     SiteIndex::Two,
                     CircleEvent::new(bisector_node),
+                        how,
                 )
             }
         } else if !site3.is_segment() {
@@ -713,16 +694,26 @@ pub(crate) mod circle_formation_predicate {
                 site2,
                 SiteIndex::Three,
                 CircleEvent::new(bisector_node),
+                        how,
             )
         } else {
             // (segment, segment, segment) sites.
             if !circle_existence::sss::<I>(site1, site2, site3) {
                 return None;
             }
-            lazy_circle_formation::sss::<I>(site1, site2, site3, CircleEvent::new(bisector_node))
+            lazy_circle_formation::sss::<I>(site1, site2, site3, CircleEvent::new(bisector_node), how)
         };
 
         if let Some(circle) = circle.as_ref() {
+            if how == How::Quick && circle.how() == How::Quick {
+                let at = |s: &SiteEvent<I>| {
+                    let near = |y: I| (circle.y() - cast::<I, f64>(y)).abs() <= circle.error() + circle.y().abs() * 4e-14;
+                    s.is_segment() && s.is_vertical() && (near(s.y0()) || near(s.y1()))
+                };
+                if at(site1) || at(site2) || at(site3) {
+                    return circle_formation(site1, site2, site3, bisector_node, How::Exact);
+                }
+            }
             if lies_outside_vertical_segment(circle, site1)
                 || lies_outside_vertical_segment(circle, site2)
                 || lies_outside_vertical_segment(circle, site3)

@@ -22,23 +22,52 @@ use crate::predicate::{ULPSX2, exact_circle_formation, robust_cross_product};
 use crate::site_event as vse;
 use crate::{InputType, cast, geometry::Point, predicate::SiteIndex, t, tln};
 
-thread_local! {
-    /// Set while an event is worked out again in the same steps as Boost does
-    static EXACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-pub(crate) fn exactly<T>(f: impl FnOnce() -> T) -> T {
-    EXACT.set(true);
-    let v = f();
-    EXACT.set(false);
-    v
+/// How well a circle event is worked out
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum How {
+    /// With ordinary numbers, and a bound of how wrong they may be. That is enough for most events: they go away again,
+    /// or are far from all others.
+    Quick,
+    /// With pairs of them: right but for the last bits
+    Fine,
+    /// In the same steps as Boost does, to the last bit
+    Exact,
 }
 
 /// Whether the last few bits decide which whole unit the vertex is cut to. Then it has to be worked
 /// out in the same steps as Boost does.
 #[inline]
-fn on_edge(c: &CircleEvent) -> bool {
-    let near = |v: f64| (v - v.round_ties_even()).abs() < 1e-7;
+pub(crate) fn on_edge(c: &CircleEvent) -> bool {
+    let near = |v: f64| (v - v.round_ties_even()).abs() < 1e-7 + c.error();
     near(c.x()) || near(c.y())
+}
+
+/// Leaves an event as it is if that will do, or works it out better. `wrong`: by how many units in the last place its
+/// x, y and lower x may be off; the original takes those that are more than `ULPSX2` for not good enough. `better`:
+/// does those over again, with pairs of numbers or with integers
+#[inline]
+fn finish(c: &mut CircleEvent, wrong: [f64; 3], how: How, better: impl Fn(&mut CircleEvent, bool, [bool; 3])) {
+    let again = wrong.map(|w| w > ULPSX2 as f64);
+    if again == [false; 3] {
+        return;
+    }
+    if how == How::Quick {
+        // Twice the bound of what rounding does, as that is about units and not about halves of them
+        let off = |v: f64, w: f64| v.abs() * w * (4.0 * f64::EPSILON);
+        let e = off(c.x(), wrong[0]) + off(c.y(), wrong[1]) + off(c.lower_x(), wrong[2]);
+        // Everything up to here is a sum of products of numbers that are nearly right, and then at most a quotient of two
+        // such sums. So the bound holds, as long as that is not off by much. Also false if something is no number.
+        if e < 100.0 && wrong.iter().all(|w| *w < 1e13) {
+            c.set_error(How::Quick, e);
+            return;
+        }
+    }
+    better(c, false, again);
+    c.set_error(How::Fine, 0.0);
+    if doubt() || on_edge(c) || how == How::Exact {
+        better(c, true, again);
+        c.set_error(How::Exact, 0.0);
+    }
 }
 
 /// Lazy evaluation of point, point, point circle events
@@ -47,6 +76,7 @@ pub(crate) fn ppp<I: InputType>(
     point2: Point<I>,
     point3: Point<I>,
     mut c_event: CircleEvent,
+    how: How,
 ) -> Option<CircleEvent> {
     let dif_x1 = cast::<I, f64>(point1.x) - cast::<I, f64>(point2.x);
     let dif_x2 = cast::<I, f64>(point2.x) - cast::<I, f64>(point3.x);
@@ -93,10 +123,7 @@ pub(crate) fn ppp<I: InputType>(
         c_y.dif().fpv() * inv_orientation.fpv(),
         lower_x.dif().fpv() * inv_orientation.fpv(),
     );
-    let ulps = ULPSX2 as f64;
-    let recompute_c_x = c_x.dif().ulp() > ulps;
-    let recompute_c_y = c_y.dif().ulp() > ulps;
-    let recompute_lower_x = lower_x.dif().ulp() > ulps;
+    let wrong = [c_x.dif().ulp(), c_y.dif().ulp(), lower_x.dif().ulp()];
     #[cfg(feature = "console_debug")]
     {
         assert!(!c_x.dif().ulp().is_nan());
@@ -104,29 +131,13 @@ pub(crate) fn ppp<I: InputType>(
         assert!(!lower_x.dif().ulp().is_nan());
     }
 
-    if recompute_c_x || recompute_c_y || recompute_lower_x {
-        exact_circle_formation::ppp::<I, DoubleDouble>(
-            point1,
-            point2,
-            point3,
-            &mut c_event,
-            recompute_c_x,
-            recompute_c_y,
-            recompute_lower_x,
-        );
-        c_event.set_rough(!(doubt() || on_edge(&c_event) || EXACT.get()));
-        if !c_event.is_rough() {
-            exact_circle_formation::ppp::<I, ExtendedInt>(
-                point1,
-                point2,
-                point3,
-                &mut c_event,
-                recompute_c_x,
-                recompute_c_y,
-                recompute_lower_x,
-            );
+    finish(&mut c_event, wrong, how, |c, exact, [x, y, low]| {
+        if exact {
+            exact_circle_formation::ppp::<I, ExtendedInt>(point1, point2, point3, c, x, y, low);
+        } else {
+            exact_circle_formation::ppp::<I, DoubleDouble>(point1, point2, point3, c, x, y, low);
         }
-    }
+    });
     Some(c_event)
 }
 
@@ -137,6 +148,7 @@ pub(crate) fn pps<I: InputType>(
     site3: &vse::SiteEvent<I>,
     segment_index: SiteIndex,
     mut c_event: CircleEvent,
+    how: How,
 ) -> Option<CircleEvent> {
     tln!(
         "->LazyCircleFormationFunctor::pps(site1:{:?}, site2:{:?}, site3:{:?}, segment_index:{:?})",
@@ -244,16 +256,7 @@ pub(crate) fn pps<I: InputType>(
 
     tln!("  c_x:{:?}, c_y:{:?}, l_x:{:?}", c_x, c_y, lower_x);
 
-    let ulps = ULPSX2 as f64;
-    let recompute_c_x = c_x.dif().ulp() > ulps;
-    let recompute_c_y = c_y.dif().ulp() > ulps;
-    let recompute_lower_x = lower_x.dif().ulp() > ulps;
-    tln!(
-        "  recompute_c_x:{}, recompute_c_y:{}, recompute_lower_x:{}",
-        recompute_c_x,
-        recompute_c_y,
-        recompute_lower_x
-    );
+    let wrong = [c_x.dif().ulp(), c_y.dif().ulp(), lower_x.dif().ulp()];
 
     #[cfg(feature = "console_debug")]
     {
@@ -262,31 +265,13 @@ pub(crate) fn pps<I: InputType>(
         assert!(!lower_x.dif().ulp().is_nan());
     }
 
-    if recompute_c_x || recompute_c_y || recompute_lower_x {
-        exact_circle_formation::pps::<I, DoubleDouble>(
-            point1,
-            point2,
-            site3,
-            segment_index,
-            &mut c_event,
-            recompute_c_x,
-            recompute_c_y,
-            recompute_lower_x,
-        );
-        c_event.set_rough(!(doubt() || on_edge(&c_event) || EXACT.get()));
-        if !c_event.is_rough() {
-            exact_circle_formation::pps::<I, ExtendedInt>(
-                point1,
-                point2,
-                site3,
-                segment_index,
-                &mut c_event,
-                recompute_c_x,
-                recompute_c_y,
-                recompute_lower_x,
-            );
+    finish(&mut c_event, wrong, how, |c, exact, [x, y, low]| {
+        if exact {
+            exact_circle_formation::pps::<I, ExtendedInt>(point1, point2, site3, segment_index, c, x, y, low);
+        } else {
+            exact_circle_formation::pps::<I, DoubleDouble>(point1, point2, site3, segment_index, c, x, y, low);
         }
-    }
+    });
     // All sites must be unique, or the dot calculation will be invalid
     let (a, b) = (site3.point0(), site3.point1());
     if !cfg!(feature = "whole") && point1 != point2 && ![point1, point2].iter().any(|p| *p == a || *p == b) {
@@ -309,6 +294,7 @@ pub(crate) fn pss<I: InputType>(
     site3: &vse::SiteEvent<I>,
     point_index: SiteIndex,
     mut c_event: CircleEvent,
+    how: How,
 ) -> Option<CircleEvent> {
     let segm_start1 = site2.point1();
     let segm_end1 = site2.point0();
@@ -343,9 +329,7 @@ pub(crate) fn pss<I: InputType>(
     let b1 = cast::<I, f64>(segm_end1.y) - cast::<I, f64>(segm_start1.y);
     let a2 = cast::<I, f64>(segm_end2.x) - cast::<I, f64>(segm_start2.x);
     let b2 = cast::<I, f64>(segm_end2.y) - cast::<I, f64>(segm_start2.y);
-    let recompute_c_x: bool;
-    let recompute_c_y: bool;
-    let recompute_lower_x: bool;
+    let wrong: [f64; 3];
 
     let orientation = rf::RobustFpt::new(
         robust_cross_product::<i64>(
@@ -432,10 +416,7 @@ pub(crate) fn pss<I: InputType>(
         } else {
             lower_x += rf::RobustFpt::from(0.5) * c / a.sqrt();
         }
-        let ulps = ULPSX2 as f64;
-        recompute_c_x = c_x.dif().ulp() > ulps;
-        recompute_c_y = c_y.dif().ulp() > ulps;
-        recompute_lower_x = lower_x.dif().ulp() > ulps;
+        wrong = [c_x.dif().ulp(), c_y.dif().ulp(), lower_x.dif().ulp()];
         #[cfg(feature = "console_debug")]
         {
             tln!(
@@ -605,10 +586,7 @@ pub(crate) fn pss<I: InputType>(
             lower_x
         );
 
-        let ulps = ULPSX2 as f64;
-        recompute_c_x = c_x.dif().ulp() > ulps;
-        recompute_c_y = c_y.dif().ulp() > ulps;
-        recompute_lower_x = lower_x.dif().ulp() > ulps;
+        wrong = [c_x.dif().ulp(), c_y.dif().ulp(), lower_x.dif().ulp()];
         #[cfg(feature = "console_debug")]
         {
             assert!(!c_x.dif().ulp().is_nan());
@@ -619,31 +597,13 @@ pub(crate) fn pss<I: InputType>(
         c_event.set_3(c_x.dif().fpv(), c_y.dif().fpv(), lower_x.dif().fpv());
     }
 
-    if recompute_c_x || recompute_c_y || recompute_lower_x {
-        exact_circle_formation::pss::<I, DoubleDouble>(
-            point1,
-            site2,
-            site3,
-            point_index,
-            &mut c_event,
-            recompute_c_x,
-            recompute_c_y,
-            recompute_lower_x,
-        );
-        c_event.set_rough(!(doubt() || on_edge(&c_event) || EXACT.get()));
-        if !c_event.is_rough() {
-            exact_circle_formation::pss::<I, ExtendedInt>(
-                point1,
-                site2,
-                site3,
-                point_index,
-                &mut c_event,
-                recompute_c_x,
-                recompute_c_y,
-                recompute_lower_x,
-            );
+    finish(&mut c_event, wrong, how, |c, exact, [x, y, low]| {
+        if exact {
+            exact_circle_formation::pss::<I, ExtendedInt>(point1, site2, site3, point_index, c, x, y, low);
+        } else {
+            exact_circle_formation::pss::<I, DoubleDouble>(point1, site2, site3, point_index, c, x, y, low);
         }
-    }
+    });
     Some(c_event)
 }
 
@@ -653,6 +613,7 @@ pub(crate) fn sss<I: InputType>(
     site2: &vse::SiteEvent<I>,
     site3: &vse::SiteEvent<I>,
     mut c_event: CircleEvent,
+    how: How,
 ) -> Option<CircleEvent> {
     let a1 = rf::RobustFpt::from(cast::<I, f64>(site1.x1()) - cast::<I, f64>(site1.x0()));
     let b1 = rf::RobustFpt::from(cast::<I, f64>(site1.y1()) - cast::<I, f64>(site1.y0()));
@@ -757,10 +718,7 @@ pub(crate) fn sss<I: InputType>(
     let c_y_dif = c_y.dif() / denom_dif;
     let lower_x_dif = lower_x.dif() / denom_dif;
 
-    let ulps = ULPSX2 as f64;
-    let recompute_c_x = c_x_dif.ulp() > ulps;
-    let recompute_c_y = c_y_dif.ulp() > ulps;
-    let recompute_lower_x = lower_x_dif.ulp() > ulps;
+    let wrong = [c_x_dif.ulp(), c_y_dif.ulp(), lower_x_dif.ulp()];
 
     t!(" c_x_dif.ulp():{:.12}", c_x_dif.ulp());
     t!("  c_y_dif.ulp() :{:.12}", c_y_dif.ulp());
@@ -775,29 +733,13 @@ pub(crate) fn sss<I: InputType>(
     }
     c_event.set_3(c_x_dif.fpv(), c_y_dif.fpv(), lower_x_dif.fpv());
 
-    if recompute_c_x || recompute_c_y || recompute_lower_x {
-        exact_circle_formation::sss::<I, DoubleDouble>(
-            site1,
-            site2,
-            site3,
-            &mut c_event,
-            recompute_c_x,
-            recompute_c_y,
-            recompute_lower_x,
-        );
-        c_event.set_rough(!(doubt() || on_edge(&c_event) || EXACT.get()));
-        if !c_event.is_rough() {
-            exact_circle_formation::sss::<I, ExtendedInt>(
-                site1,
-                site2,
-                site3,
-                &mut c_event,
-                recompute_c_x,
-                recompute_c_y,
-                recompute_lower_x,
-            );
+    finish(&mut c_event, wrong, how, |c, exact, [x, y, low]| {
+        if exact {
+            exact_circle_formation::sss::<I, ExtendedInt>(site1, site2, site3, c, x, y, low);
+        } else {
+            exact_circle_formation::sss::<I, DoubleDouble>(site1, site2, site3, c, x, y, low);
         }
-    }
+    });
 
     tln!("<-LazyCircleFormationFunctor::sss(");
     tln!("  site1:{:?}", site1);

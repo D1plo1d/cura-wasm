@@ -27,25 +27,6 @@ static HEAP: heap::Heap = heap::Heap;
 static PROGRESS: AtomicU32 = AtomicU32::new(0);
 static STOP: AtomicU32 = AtomicU32::new(0);
 
-#[no_mangle]
-unsafe extern "Rust" fn __getrandom_v03_custom(dest: *mut u8, len: usize) -> Result<(), getrandom_error::Error> {
-    // Only the height of a skip list in the Voronoi builder is drawn from this.
-    static STATE: AtomicU32 = AtomicU32::new(0x9E37_79B9);
-    for i in 0..len {
-        let s = STATE.fetch_add(0x6D2B_79F5, Ordering::Relaxed);
-        let s = (s ^ (s >> 15)).wrapping_mul(0x2C1B_3C6D);
-        dest.add(i).write((s ^ (s >> 12)) as u8);
-    }
-    Ok(())
-}
-
-#[cfg(target_arch = "wasm32")]
-use getrandom as getrandom_error;
-#[cfg(not(target_arch = "wasm32"))]
-mod getrandom_error {
-    pub struct Error;
-}
-
 /// A printer, and what the user chose for it
 struct Setup {
     printer: Printer,

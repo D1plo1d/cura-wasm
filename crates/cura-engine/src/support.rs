@@ -506,12 +506,12 @@ impl Job<'_> {
             .into_par_iter()
             .map(|i| {
                 let mut here = over.get(i + gap).map(|o| o.1.clone()).unwrap_or_default();
-                if c.support_offset != 0 && !made {
+                if c.support_offset != 0 && !made && !here.is_empty() {
                     // The original takes one step more than the setting says.
                     let step = line_width / 2;
                     let (mut model, mut grown) = (all[i].clone(), here.clone());
                     let mut d = 0;
-                    while d <= c.support_offset {
+                    while d <= c.support_offset && !grown.is_empty() {
                         grown = grown.offset(step);
                         model = model.difference(&grown).offset(step);
                         grown = grown.difference(&model);
@@ -525,58 +525,77 @@ impl Job<'_> {
                 here
             })
             .collect();
-        let mut roofs: Vec<Shape> = vec![];
+        let mut standing: Vec<Tower> = vec![];
         let mut stair = Shape::new();
         let mut areas = vec![Shape::new(); n];
         for i in (0..n - gap).rev() {
             let mut here = std::mem::take(&mut starts[i]);
             if towers && !made {
-                grow_towers(c, &keep_off[i], &mut here, &mut roofs, tips, i);
+                grow_towers(c, &keep_off[i], &mut here, &mut standing, tips, i);
             }
-            if stays {
-                let own = self.mods.mesh.get(i).cloned().unwrap_or_default();
-                here = self.join(&Shape::new(), &here.union(&own));
-            } else {
-                here = self.join(&areas[i + 1], &here);
-                if i > 0 || self.belt.is_some() {
-                    here = here.difference(&all[i]);
-                }
-            }
-            if towers && i + 6 < n && i >= 6 + bottom_gap {
-                // What has become too thin to stand gets a tower under it.
-                for part in here.parts(false) {
-                    let left = part.difference(&keep_off[i]).offset(-half).offset(half);
-                    let a = left.area() as C;
-                    if a != 0 && a <= most * most {
-                        roofs.push(left);
+            let above = areas.get(i + 1);
+            let (rest, _) = rayon::join(
+                || {
+                    if stays {
+                        let own = self.mods.mesh.get(i).cloned().unwrap_or_default();
+                        here = self.join(&Shape::new(), &here.union(&own));
+                    } else {
+                        here = self.join(above.unwrap(), &here);
+                        if i > 0 || self.belt.is_some() {
+                            here = here.difference(&all[i]);
+                        }
                     }
-                }
-            }
-            if let Some(d) = on(&self.mods.drop, i).filter(|_| falls) {
-                here = here.union(d);
-            }
-            // `moveUpFromModel`
-            if i >= bottom_gap && (bottom_gap > 0 || stairs > 1) {
-                let low = i - bottom_gap;
-                if stairs <= 1 {
-                    here = here.difference(&all[low]);
-                } else {
-                    let gone = stair.union(&all[low]);
-                    if i.is_multiple_of(stairs) {
-                        let below = low.checked_sub(1).map(|l| all[l].clone()).unwrap_or_default();
-                        let step = below.offset(mesh.support_bottom_stair_step_width.max(0)).intersection(&slopes[i]);
-                        stair = match (low + 1).checked_sub(stairs) {
-                            Some(l) => all[l].intersection(&step),
-                            None => step,
-                        };
+                    // What has become too thin to stand gets a tower under it.
+                    let thin = || -> Vec<Tower> {
+                        if !towers || i + 6 >= n || i < 6 + bottom_gap {
+                            return vec![];
+                        }
+                        let left = here.parts(false).into_par_iter().with_max_len(1).filter_map(|part| {
+                            let left = part.difference(&keep_off[i]).offset(-half).offset(half);
+                            let a = left.area() as C;
+                            (a != 0 && a <= most * most).then(|| Tower::new(left))
+                        });
+                        left.collect()
+                    };
+                    // `moveUpFromModel`, and what else is not to be there
+                    let mut less = || {
+                        let mut here = here.clone();
+                        if let Some(d) = on(&self.mods.drop, i).filter(|_| falls) {
+                            here = here.union(d);
+                        }
+                        if i >= bottom_gap && (bottom_gap > 0 || stairs > 1) {
+                            let low = i - bottom_gap;
+                            if stairs <= 1 {
+                                here = here.difference(&all[low]);
+                            } else {
+                                let gone = stair.union(&all[low]);
+                                if i.is_multiple_of(stairs) {
+                                    let below = low.checked_sub(1).map(|l| all[l].clone()).unwrap_or_default();
+                                    let wide = mesh.support_bottom_stair_step_width.max(0);
+                                    let step = below.offset(wide).intersection(&slopes[i]);
+                                    stair = match (low + 1).checked_sub(stairs) {
+                                        Some(l) => all[l].intersection(&step),
+                                        None => step,
+                                    };
+                                }
+                                here = here.difference(&gone);
+                            }
+                        }
+                        if let Some(f) = self.floor(i) {
+                            here = here.difference(&f);
+                        }
+                        here
+                    };
+                    rayon::join(&mut less, thin)
+                },
+                || {
+                    if i > 0 && !standing.is_empty() {
+                        look_ahead(c, &keep_off[i - 1], &mut standing);
                     }
-                    here = here.difference(&gone);
-                }
-            }
-            if let Some(f) = self.floor(i) {
-                here = here.difference(&f);
-            }
-            areas[i] = here;
+                },
+            );
+            areas[i] = rest.0;
+            standing.extend(rest.1);
         }
         areas.par_iter_mut().zip(&keep_off).for_each(|(a, k)| {
             *a = a.difference(k).offset(-half).offset(half);
@@ -854,8 +873,74 @@ fn struts(here: &mut Shape, c: &Cfg) {
     }
 }
 
-/// `handleTowers`: adds the towers of a layer, each a little wider than on the layer above until it has its full width.
-fn grow_towers(c: &Cfg, keep_off: &Shape, here: &mut Shape, roofs: &mut Vec<Shape>, tips: &mut [Vec<Shape>], i: usize) {
+/// A tower on its way down
+struct Tower {
+    is: Shape,
+    /// What `grown` says about the next layer. That only depends on the tower and the model, so it is found out while
+    /// the rest of a layer is still being done.
+    next: Option<Step>,
+}
+enum Step {
+    /// Goes on with this
+    On(Shape),
+    /// Has its full width, or there is no room left
+    Done(Option<Shape>),
+}
+
+impl Tower {
+    fn new(is: Shape) -> Tower {
+        Tower { is, next: None }
+    }
+    /// A tower gets a little wider with every layer, until it has its full width.
+    fn grown(&self, c: &Cfg, keep_off: &Shape) -> Step {
+        let full = (c.support_tower_diameter * c.support_tower_diameter) as f64;
+        let wider = if c.support_tower_roof_angle == 0.0 {
+            c.support_tower_diameter / 2
+        } else {
+            (c.layer_height as f64 / tan(c.support_tower_roof_angle)) as C
+        };
+        let step = (c.support_line_width / 2).max(wider).max(1);
+        if self.is.area() >= full {
+            return Step::Done(None);
+        }
+        // Around the model, not through it
+        let mut model = keep_off.clone();
+        let mut t = self.is.clone();
+        let mut d = 0;
+        while d <= wider {
+            t = t.offset_with(step, Join::Round);
+            model = model.difference(&t).offset_with(step, Join::Round);
+            t = t.difference(&model);
+            if t.is_empty() {
+                return Step::Done(None);
+            }
+            if t.area() >= full {
+                return Step::Done(Some(t));
+            }
+            d += step;
+        }
+        Step::On(t)
+    }
+}
+
+/// Finds out how towers go on. Not needed, but then it is done one after the other later.
+fn look_ahead(c: &Cfg, keep_off: &Shape, towers: &mut [Tower]) {
+    towers
+        .par_iter_mut()
+        .with_max_len(1)
+        .filter(|t| t.next.is_none())
+        .for_each(|t| t.next = Some(t.grown(c, keep_off)));
+}
+
+/// `handleTowers`: adds the towers of a layer.
+fn grow_towers(
+    c: &Cfg,
+    keep_off: &Shape,
+    here: &mut Shape,
+    towers: &mut Vec<Tower>,
+    tips: &mut [Vec<Shape>],
+    i: usize,
+) {
     let n = tips.len();
     let top = i + 1;
     if top + 1 >= n {
@@ -867,45 +952,33 @@ fn grow_towers(c: &Cfg, keep_off: &Shape, here: &mut Shape, roofs: &mut Vec<Shap
             *t = t.difference(&b.offset(c.support_tower_maximum_supported_diameter * 2));
         }
         if !t.is_empty() {
-            roofs.push(t.clone());
+            towers.push(Tower::new(t.clone()));
         }
     }
-    let full = (c.support_tower_diameter * c.support_tower_diameter) as f64;
-    let wider = if c.support_tower_roof_angle == 0.0 {
-        c.support_tower_diameter / 2
-    } else {
-        (c.layer_height as f64 / tan(c.support_tower_roof_angle)) as C
-    };
-    let step = (c.support_line_width / 2).max(wider).max(1);
-    for t in roofs.iter_mut().filter(|t| !t.is_empty()) {
-        *here = here.union(t);
-        if t.area() >= full {
-            *t = Shape::new();
-            continue;
-        }
-        // Around the model, not through it
-        let mut model = keep_off.clone();
-        let mut d = 0;
-        while d <= wider {
-            *t = t.offset_with(step, Join::Round);
-            model = model.difference(t).offset_with(step, Join::Round);
-            *t = t.difference(&model);
-            if t.is_empty() {
-                break;
+    look_ahead(c, keep_off, towers);
+    towers.retain_mut(|t| {
+        *here = here.union(&t.is);
+        match t.next.take() {
+            Some(Step::On(s)) => {
+                t.is = s;
+                true
             }
-            if t.area() >= full {
-                *here = here.union(t);
-                *t = Shape::new();
-                break;
+            Some(Step::Done(last)) => {
+                if let Some(last) = last {
+                    *here = here.union(&last);
+                }
+                false
             }
-            d += step;
+            None => false,
         }
-    }
-    roofs.retain(|t| !t.is_empty());
+    });
 }
 
 /// `generateSupportInterfaceLayer`: the part of a support that touches the model, which is taken out of it
 fn interface(support: &mut Shape, model: &Shape, width: C, offset: C, least: f64) -> Shape {
+    if support.is_empty() {
+        return Shape::new();
+    }
     let mut s = support.offset(width / 2).intersection(&model.merged());
     s = s.offset(width).intersection(support);
     if offset != 0 {

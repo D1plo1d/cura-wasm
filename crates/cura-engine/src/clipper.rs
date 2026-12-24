@@ -141,6 +141,83 @@ impl Tree {
     }
 }
 
+/// What the sweep needs to know at every height of an active edge. Mostly nothing happens there but that one edge goes
+/// over into the next, and this says so without a look at the edges themselves.
+#[derive(Clone, Copy)]
+struct Hot {
+    bot_x: f64,
+    bot_y: f64,
+    dx: f64,
+    /// Where it is now, not rounded
+    x: f64,
+    top_y: i32,
+    id: Id,
+}
+impl Hot {
+    #[inline(always)]
+    fn new(id: Id, d: &Edge, x: i32) -> Hot {
+        Hot { bot_x: d.bot.x as f64, bot_y: d.bot.y as f64, dx: d.dx, x: x as f64, top_y: d.top.y, id }
+    }
+}
+/// Rounded to whole microns, two edges can only be the wrong way round if they are nearer than this.
+const NEAR: f64 = 1.01;
+
+/// The active edges from left to right
+#[derive(Default)]
+struct Line {
+    /// They are others now, or in another order.
+    stale: bool,
+    hot: Vec<Hot>,
+    /// Places of those that end at this height
+    ends: Vec<u32>,
+}
+
+impl Line {
+    /// Goes to the next height.
+    #[inline]
+    fn look(&mut self, y: i32) -> Look {
+        let (at, mut last) = (y as f64, f64::MIN);
+        let mut l = Look { near: (u32::MAX, 0), ends: 0, end: 0, next: i32::MIN };
+        for (k, h) in (0..).zip(&mut self.hot) {
+            h.x = h.bot_x + h.dx * (at - h.bot_y);
+            let near = h.x - last < NEAR;
+            l.near.0 = l.near.0.min(if near { k } else { u32::MAX });
+            l.near.1 = if near { k } else { l.near.1 };
+            last = h.x;
+            let here = h.top_y == y;
+            l.ends += here as u32;
+            l.end = if here { k } else { l.end };
+            l.next = l.next.max(if here { i32::MIN } else { h.top_y });
+        }
+        l
+    }
+    /// The first place from `from` up to `to` where an edge may have changed places with the one before it
+    #[inline]
+    fn doubt(&self, from: usize, to: usize) -> Option<usize> {
+        // An edge is rounded one way or the other only where it is right between two units.
+        const TIE: f64 = 1e-4;
+        // Makes all of them positive, and still leaves a millionth of a unit.
+        const UP: f64 = (1u64 << 32) as f64;
+        let low = |x: f64| (x + UP + (0.5 - TIE)) as u64;
+        let high = |x: f64| (x + UP + (0.5 + TIE)) as u64;
+        self.hot[from - 1..=to]
+            .windows(2)
+            .position(|w| w[1].x - w[0].x < NEAR && high(w[0].x) > low(w[1].x))
+            .map(|k| from + k)
+    }
+}
+
+/// What there is to do at a height
+struct Look {
+    /// The first and the last edge so close to the one before it that they may have changed places
+    near: (u32, u32),
+    /// How many edges end, and where the last of them is
+    ends: u32,
+    end: u32,
+    /// Where the next edge ends
+    next: i32,
+}
+
 struct Failed;
 type Res<T> = Result<T, Failed>;
 
@@ -150,6 +227,8 @@ pub struct Clipper {
     current: usize,
     open: bool,
     beams: BinaryHeap<i32>,
+    /// For closed outlines it is enough to know the first of them.
+    next: i32,
     active: Id,
     sorted: Id,
     p: Vec<OutPt>,
@@ -158,6 +237,11 @@ pub struct Clipper {
     ghosts: Vec<Joint>,
     crosses: Vec<Cross>,
     maxima: Vec<i32>,
+    /// The height the sweep is at
+    now: i32,
+    /// Whether every edge gets its `curr` at each height, as in the original
+    eager: bool,
+    line: Box<Line>,
     op: Op,
     subject: Fill,
     clip: Fill,
@@ -322,6 +406,7 @@ impl Clipper {
             current: 0,
             open: false,
             beams: BinaryHeap::new(),
+            next: i32::MIN,
             active: NIL,
             sorted: NIL,
             p: vec![],
@@ -330,6 +415,9 @@ impl Clipper {
             ghosts: vec![],
             crosses: vec![],
             maxima: vec![],
+            now: 0,
+            eager: false,
+            line: Box::default(),
             op: Op::Union,
             subject: Fill::EvenOdd,
             clip: Fill::EvenOdd,
@@ -667,9 +755,16 @@ impl Clipper {
         self.crosses.clear();
         self.maxima.clear();
         self.beams.clear();
+        self.line.hot.clear();
+        self.line.stale = false;
+        self.next = i32::MIN;
+        // Open lines have level edges that stay, and strictly simple outlines look at every edge.
+        self.eager = self.open || self.strict;
         sort(&mut self.minima, |a, b| b.y < a.y);
         for m in &self.minima {
-            self.beams.push(m.y);
+            if self.eager {
+                self.beams.push(m.y);
+            }
             for (i, side) in [(m.left, LEFT), (m.right, RIGHT)] {
                 if i != NIL {
                     let d = &mut self.e[i as usize];
@@ -681,7 +776,19 @@ impl Clipper {
         }
     }
 
+    #[inline]
+    fn push_beam(&mut self, y: i32) {
+        if self.eager {
+            self.beams.push(y);
+        } else {
+            self.next = self.next.max(y);
+        }
+    }
     fn pop_beam(&mut self) -> Option<i32> {
+        if !self.eager {
+            let y = self.minima.get(self.current).map_or(self.next, |m| self.next.max(m.y));
+            return (y != i32::MIN).then_some(y);
+        }
         let y = self.beams.pop()?;
         while self.beams.peek() == Some(&y) {
             self.beams.pop();
@@ -804,6 +911,7 @@ impl Clipper {
         let Some(mut y) = self.pop_beam() else {
             return Err(Failed);
         };
+        self.now = y;
         self.insert_minima(y);
         loop {
             match self.pop_beam() {
@@ -811,12 +919,228 @@ impl Clipper {
                 None if self.current < self.minima.len() => {}
                 None => return Ok(()),
             }
-            self.horizontals()?;
+            self.next = i32::MIN;
+            if self.sorted != NIL {
+                self.line.stale = true;
+                self.horizontals()?;
+            }
             self.ghosts.clear();
-            self.intersections(y)?;
-            self.beam_top(y)?;
+            if self.eager {
+                self.intersections(y)?;
+                self.now = y;
+                self.beam_top(y)?;
+            } else {
+                self.beam(y)?;
+            }
             self.insert_minima(y);
         }
+    }
+
+    /// Where an edge is at the height of the sweep
+    #[inline]
+    fn curr(&self, i: Id) -> Pt {
+        let d = &e!(self, i);
+        if self.eager || d.horizontal() {
+            d.curr
+        } else {
+            Pt { x: d.top_x(self.now), y: self.now }
+        }
+    }
+
+    /// Reads the active edges again if they have changed.
+    fn refresh(&mut self) {
+        if !self.line.stale {
+            return;
+        }
+        self.line.stale = false;
+        self.line.hot.clear();
+        let mut i = self.active;
+        while i != NIL {
+            let d = &e!(self, i);
+            let x = if d.horizontal() { d.curr.x } else { d.top_x(self.now) };
+            self.line.hot.push(Hot::new(i, d, x));
+            i = d.next_ael;
+        }
+    }
+
+    /// `intersections` and `beam_top` in one, for closed outlines: does the same in the same order, but only looks at
+    /// the edges to which something happens.
+    fn beam(&mut self, y: i32) -> Res<()> {
+        // A level edge can be followed by one that ends right here. The original comes back to this height then.
+        let again = self.next == y;
+        self.refresh();
+        let Look { near, ends, end, next } = self.line.look(y);
+        self.next = if again { y } else { next };
+        let moved = near.1 > 0 && self.exchange(y, near)?;
+        self.now = y;
+        if ends == 1 && !moved {
+            // Nearly always it is this.
+            let i = self.line.hot[end as usize].id;
+            let n = e!(self, i).next_lml;
+            if n != NIL && !e!(self, n).horizontal() {
+                self.bend(i)?;
+                let d = &e!(self, n);
+                self.line.hot[end as usize] = Hot::new(n, d, d.bot.x);
+                return Ok(());
+            }
+        }
+        if ends > 0 {
+            self.tops(y)?;
+        }
+        Ok(())
+    }
+
+    /// `intersections`: neighbours that have changed places since the last height. Whether there are any
+    fn exchange(&mut self, y: i32, (from, to): (u32, u32)) -> Res<bool> {
+        let Some(mut k) = self.line.doubt(from as usize, to as usize) else { return Ok(false) };
+        let before = self.now;
+        let mut end = self.line.hot.len();
+        // Those from here on are all in order.
+        let mut until = to as usize + 1;
+        loop {
+            let mut first = end;
+            let mut last = 0;
+            while k < until {
+                let (a, b) = (self.line.hot[k - 1], self.line.hot[k]);
+                if b.x - a.x < NEAR && e!(self, a.id).top_x(y) > e!(self, b.id).top_x(y) {
+                    e!(self, a.id).curr.y = before;
+                    let mut p = meet(&e!(self, a.id), &e!(self, b.id));
+                    if p.y < y {
+                        p = Pt { x: e!(self, a.id).top_x(y), y };
+                    }
+                    // Whether they can be done in the order of their height is seen from where they were before.
+                    for (i, k) in [(a.id, k - 1), (b.id, k)] {
+                        let d = &mut e!(self, i);
+                        if d.prev_sel == NIL {
+                            d.prev_sel = k as Id;
+                        }
+                    }
+                    self.crosses.push(Cross { a: a.id, b: b.id, p });
+                    self.line.hot.swap(k - 1, k);
+                    first = first.min(k);
+                    last = k;
+                    until = until.max(k + 2).min(end);
+                }
+                k += 1;
+            }
+            // What is last now stays there, and nothing before the first pair that changed can have to.
+            if first == end {
+                break;
+            }
+            end -= 1;
+            until = (last + 2).min(end);
+            k = (first - 1).max(1);
+        }
+        let n = self.crosses.len();
+        let fine = n < 2 || self.order_places();
+        for k in 0..n {
+            let c = self.crosses[k];
+            e!(self, c.a).prev_sel = NIL;
+            e!(self, c.b).prev_sel = NIL;
+        }
+        if !fine {
+            return Err(Failed);
+        }
+        for k in 0..n {
+            let c = self.crosses[k];
+            self.cross(c.a, c.b, c.p);
+            self.swap_ael(c.a, c.b);
+        }
+        self.crosses.clear();
+        self.sorted = NIL;
+        Ok(n > 0)
+    }
+
+    /// `beam_top` for the edges that end here, from left to right
+    fn tops(&mut self, y: i32) -> Res<()> {
+        let mut ends = std::mem::take(&mut self.line.ends);
+        ends.clear();
+        for (k, h) in self.line.hot.iter().enumerate() {
+            if h.top_y == y {
+                ends.push(k as u32);
+            }
+        }
+        let gone = |s: &Self, i: Id| e!(s, i).prev_ael == NIL && e!(s, i).next_ael == NIL && s.active != i;
+        let mut fewer = false;
+        for &k in &ends {
+            let i = self.line.hot[k as usize].id;
+            // One that is gone went together with the one it meets at its top.
+            if gone(self, i) {
+                continue;
+            }
+            let (next, beside) = (e!(self, i).next_lml, e!(self, i).next_ael);
+            if next == NIL {
+                let pair = self.maxima_pair_ex(i);
+                if pair == NIL || !e!(self, pair).horizontal() {
+                    self.line.stale |= pair != beside;
+                    fewer = true;
+                    self.maxima_at(i)?;
+                }
+            } else if e!(self, next).horizontal() {
+                self.line.stale = true;
+                let i = self.advance(i)?;
+                if e!(self, i).out >= 0 {
+                    self.add_pt(i, e!(self, i).bot);
+                }
+                self.add_sel(i);
+            }
+        }
+        if self.sorted != NIL {
+            self.line.stale = true;
+            self.horizontals()?;
+            let mut i = self.active;
+            while i != NIL {
+                if e!(self, i).top.y == y && e!(self, i).next_lml != NIL {
+                    i = self.bend(i)?;
+                }
+                i = e!(self, i).next_ael;
+            }
+        } else {
+            for &k in &ends {
+                let i = self.line.hot[k as usize].id;
+                if e!(self, i).next_lml != NIL && !gone(self, i) {
+                    let n = self.bend(i)?;
+                    let d = &e!(self, n);
+                    self.line.hot[k as usize] = Hot::new(n, d, d.bot.x);
+                }
+            }
+            if fewer && !self.line.stale {
+                let mut hot = std::mem::take(&mut self.line.hot);
+                // Only those that went have nothing beside them.
+                hot.retain(|h| h.top_y != y || !gone(self, h.id));
+                self.line.hot = hot;
+            }
+        }
+        self.line.ends = ends;
+        Ok(())
+    }
+
+    /// An edge ends in the middle of its bound, and the next one goes on from there.
+    fn bend(&mut self, mut i: Id) -> Res<Id> {
+        let d = &e!(self, i);
+        let mut op = NIL;
+        if d.out >= 0 {
+            op = self.add_pt(i, d.top);
+        }
+        i = self.advance(i)?;
+        let d = e!(self, i);
+        if op != NIL && d.delta != 0 {
+            for o in [d.prev_ael, d.next_ael] {
+                if o == NIL {
+                    continue;
+                }
+                let q = &e!(self, o);
+                if q.out >= 0 && q.delta != 0 && self.now > q.top.y {
+                    let c = self.curr(o);
+                    if c == d.bot && slopes4(d.curr, d.top, c, q.top) {
+                        let op2 = self.add_pt(o, d.bot);
+                        self.joins.push(Joint { a: op, b: op2, off: d.top });
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(i)
     }
 
     #[inline(always)]
@@ -951,6 +1275,45 @@ impl Clipper {
         }
     }
 
+    /// `InsertEdgeIntoAEL`. `start`: where to look from, none for the left end. Returns its place in the line.
+    fn insert(&mut self, i: Id, start: Option<usize>) -> usize {
+        self.refresh();
+        let new = e!(self, i);
+        let at = new.curr.x as f64;
+        let before = |h: &Hot| {
+            if (h.x - at).abs() > NEAR {
+                return at < h.x;
+            }
+            let a = &e!(self, h.id);
+            let x = if a.horizontal() { a.curr.x } else { a.top_x(self.now) };
+            if new.curr.x == x {
+                if new.top.y > a.top.y {
+                    new.top.x < a.top_x(new.top.y)
+                } else {
+                    a.top.x > new.top_x(a.top.y)
+                }
+            } else {
+                new.curr.x < x
+            }
+        };
+        let from = start.map_or(0, |k| k + 1);
+        let hot = &self.line.hot;
+        let k = hot[from..].iter().position(before).map_or(hot.len(), |k| from + k);
+        let (prev, next) = (if k > 0 { hot[k - 1].id } else { NIL }, hot.get(k).map_or(NIL, |h| h.id));
+        e!(self, i).prev_ael = prev;
+        e!(self, i).next_ael = next;
+        if prev == NIL {
+            self.active = i;
+        } else {
+            e!(self, prev).next_ael = i;
+        }
+        if next != NIL {
+            e!(self, next).prev_ael = i;
+        }
+        self.line.hot.insert(k, Hot::new(i, &new, new.curr.x));
+        k
+    }
+
     fn insert_edge(&mut self, i: Id, mut start: Id) {
         if self.active == NIL {
             e!(self, i).prev_ael = NIL;
@@ -1008,28 +1371,33 @@ impl Clipper {
                     op1 = self.add_pt(i, e!(self, i).bot);
                 }
                 if l != NIL {
-                    self.beams.push(e!(self, l).top.y);
+                    self.push_beam(e!(self, l).top.y);
                 }
             } else {
-                self.insert_edge(l, NIL);
-                self.insert_edge(r, l);
+                if self.eager {
+                    self.insert_edge(l, NIL);
+                    self.insert_edge(r, l);
+                } else {
+                    let k = self.insert(l, None);
+                    self.insert(r, Some(k));
+                }
                 self.set_winding(l);
                 e!(self, r).cnt = e!(self, l).cnt;
                 e!(self, r).cnt2 = e!(self, l).cnt2;
                 if self.contributing(l) {
                     op1 = self.local_min(l, r, e!(self, l).bot);
                 }
-                self.beams.push(e!(self, l).top.y);
+                self.push_beam(e!(self, l).top.y);
             }
             if r != NIL {
                 if e!(self, r).horizontal() {
                     self.add_sel(r);
                     let n = e!(self, r).next_lml;
                     if n != NIL {
-                        self.beams.push(e!(self, n).top.y);
+                        self.push_beam(e!(self, n).top.y);
                     }
                 } else {
-                    self.beams.push(e!(self, r).top.y);
+                    self.push_beam(e!(self, r).top.y);
                 }
             }
             if l == NIL || r == NIL {
@@ -1047,8 +1415,8 @@ impl Clipper {
             let lb = e!(self, l);
             if lb.out >= 0 && lb.prev_ael != NIL {
                 let o = e!(self, lb.prev_ael);
-                if o.curr.x == lb.bot.x
-                    && o.out >= 0
+                if o.out >= 0
+                    && self.curr(lb.prev_ael).x == lb.bot.x
                     && slopes4(o.bot, o.top, lb.curr, lb.top)
                     && lb.delta != 0
                     && o.delta != 0
@@ -1060,7 +1428,11 @@ impl Clipper {
             if e!(self, l).next_ael != r {
                 let rb = e!(self, r);
                 let o = e!(self, rb.prev_ael);
-                if rb.out >= 0 && o.out >= 0 && slopes4(o.curr, o.top, rb.curr, rb.top) && rb.delta != 0 && o.delta != 0
+                if rb.out >= 0
+                    && o.out >= 0
+                    && slopes4(self.curr(rb.prev_ael), o.top, rb.curr, rb.top)
+                    && rb.delta != 0
+                    && o.delta != 0
                 {
                     let op2 = self.add_pt(rb.prev_ael, rb.bot);
                     self.joins.push(Joint { a: op1, b: op2, off: rb.top });
@@ -1141,8 +1513,9 @@ impl Clipper {
         x.curr = x.bot;
         x.prev_ael = p;
         x.next_ael = a;
-        if !x.horizontal() {
-            self.beams.push(x.top.y);
+        let (level, top) = (x.horizontal(), x.top.y);
+        if !level {
+            self.push_beam(top);
         }
         Ok(n)
     }
@@ -1694,7 +2067,7 @@ impl Clipper {
             let step = |s: &Self, k: Id, right: bool| if right { e!(s, k).next_ael } else { e!(s, k).prev_ael };
             let mut k = step(self, i, right);
             while k != NIL {
-                let x = e!(self, k).curr.x;
+                let x = self.curr(k).x;
                 while top < tops.len() && (if right { tops[top] < x } else { tops[top] > x }) {
                     if e!(self, i).out >= 0 && !open {
                         let at = Pt { x: tops[top], y: e!(self, i).bot.y };
@@ -1710,7 +2083,7 @@ impl Clipper {
                     break;
                 }
                 if h.out >= 0 && !open {
-                    op1 = self.add_pt(i, e!(self, k).curr);
+                    op1 = self.add_pt(i, self.curr(k));
                     self.join_level(i, op1);
                     self.ghosts.push(Joint { a: op1, b: NIL, off: h.bot });
                 }
@@ -1760,11 +2133,8 @@ impl Clipper {
                         continue;
                     }
                     let d = e!(self, o);
-                    if d.curr == h.bot
-                        && d.delta != 0
-                        && d.out >= 0
-                        && d.curr.y > d.top.y
-                        && slopes4(h.top, h.bot, d.top, d.bot)
+                    let c = self.curr(o);
+                    if c == h.bot && d.delta != 0 && d.out >= 0 && c.y > d.top.y && slopes4(h.top, h.bot, d.top, d.bot)
                     {
                         let op2 = self.add_pt(o, h.bot);
                         self.joins.push(Joint { a: op1, b: op2, off: h.top });
@@ -1846,6 +2216,29 @@ impl Clipper {
             e!(self, p).next_sel = NIL;
         }
         self.sorted = NIL;
+    }
+
+    /// The same with the places in the line, which are in `prev_sel` meanwhile
+    fn order_places(&mut self) -> bool {
+        sort(&mut self.crosses, |a, b| b.p.y < a.p.y);
+        let place = |s: &Self, i: Id| e!(s, i).prev_sel;
+        let adjacent = |s: &Self, c: &Cross| place(s, c.a).abs_diff(place(s, c.b)) == 1;
+        let n = self.crosses.len();
+        let mut fine = true;
+        for i in 0..n {
+            if !adjacent(self, &self.crosses[i]) {
+                let Some(j) = (i + 1..n).find(|&j| adjacent(self, &self.crosses[j])) else {
+                    fine = false;
+                    break;
+                };
+                self.crosses.swap(i, j);
+            }
+            let c = self.crosses[i];
+            let a = place(self, c.a);
+            e!(self, c.a).prev_sel = place(self, c.b);
+            e!(self, c.b).prev_sel = a;
+        }
+        fine
     }
 
     fn order_crosses(&mut self) -> bool {

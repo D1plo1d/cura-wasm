@@ -258,6 +258,7 @@ pub fn micron(mm: f64) -> C {
 }
 
 /// Triangles that know their neighbours, ready to be sliced.
+#[derive(Clone)]
 pub struct Mesh {
     pub v: Vec<Point3>,
     pub f: Vec<[u32; 3]>,

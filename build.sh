@@ -11,7 +11,7 @@ OPT=${WASM_OPT:-$(command -v wasm-opt || true)}
 [ -n "$OPT" ] || echo "No wasm-opt: the slicer comes out half as large again."
 one() { # name, features, linker flags, std features
     echo "== $1"
-    CARGO_TARGET_DIR=target/$1 RUSTFLAGS="--cfg getrandom_backend=\"custom\" -C target-feature=$2 $3" \
+    CARGO_TARGET_DIR=target/$1 RUSTFLAGS="-C target-feature=$2 $3" \
         cargo build --release --locked --target wasm32-unknown-unknown -p cura-web \
         -Zbuild-std=std,panic_abort --config 'profile.release.panic="abort"' --config 'profile.release.debug=0'
     wasm-bindgen --target no-modules --no-typescript --out-dir $OUT --out-name $1 \

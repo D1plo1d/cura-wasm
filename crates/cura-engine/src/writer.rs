@@ -479,7 +479,7 @@ impl<'a> Scene<'a> {
         let c = &self.cs.nozzles[nozzle];
         let least = |c: &Cfg| c.machine_nozzle_size / 2 + c.wall_line_width_0 / 2 + 10;
         let best = |c: &Cfg| c.retraction_combing_avoid_distance + c.wall_line_width_0 / 2 + 10;
-        let bounds = (self.comb_boundary(number, &least), self.comb_boundary(number, &best));
+        let bounds = self.comb_boundaries(number, [&least, &best]).into();
         // Copies of what the closure looks at, so that it can outlive this scene's borrow
         let (all, support, around, tower) = (self.outlines, self.support, self.around, self.tower);
         let kind = Raft::part(self.cs, number);
@@ -502,47 +502,52 @@ impl<'a> Scene<'a> {
         })
     }
 
-    /// `computeCombBoundary`
-    fn comb_boundary(&self, number: C, d: &dyn Fn(&Cfg) -> C) -> Shape {
+    /// `computeCombBoundary` for two distances from the outlines
+    fn comb_boundaries(&self, number: C, d: [&dyn Fn(&Cfg) -> C; 2]) -> [Shape; 2] {
         let key = || {
-            let of = |c: &Cfg| (c.is_model(), c.retraction_combing.clone(), d(c));
+            let of = |c: &Cfg| (c.is_model(), c.retraction_combing.clone(), d.map(|d| d(c)));
             let models: Vec<_> = self.cs.models.iter().map(of).collect();
             Key::new(1).num(self.id).any(&(number, &self.cs.all.retraction_combing, models))
         };
         if number < 0 {
-            return self.comb_boundary_of(number, d);
+            return self.comb_boundaries_of(number, d);
         }
-        memo::once(key, || self.comb_boundary_of(number, d))
+        memo::once(key, || self.comb_boundaries_of(number, d))
     }
-    fn comb_boundary_of(&self, number: C, d: &dyn Fn(&Cfg) -> C) -> Shape {
+    fn comb_boundaries_of(&self, number: C, d: [&dyn Fn(&Cfg) -> C; 2]) -> [Shape; 2] {
         let mode = self.cs.all.retraction_combing.as_str();
+        let mut all = [Shape::new(), Shape::new()];
         if mode == "off" || (number < 0 && mode == "noskin") {
-            return Shape::new();
+            return all;
         }
         if let Some(k) = Raft::part(self.cs, number) {
-            return self.around.raft[k].offset(100);
+            let around = self.around.raft[k].offset(100);
+            return [around.clone(), around];
         }
-        let mut all = Shape::new();
         if number < 0 {
             return all;
         }
         for (m, c) in self.layers.iter().zip(&self.cs.models).filter(|m| m.1.is_model()) {
             let Some(l) = m.get(number as usize) else { continue };
-            let (mode, d) = (c.retraction_combing.as_str(), d(c));
+            let (mode, d) = (c.retraction_combing.as_str(), d.map(|d| d(c)));
             for p in &l.parts {
                 if mode == "infill" {
-                    all.push_all(&p.infill);
+                    all.iter_mut().for_each(|a| a.push_all(&p.infill));
                     continue;
                 }
-                let mut b = p.outline.offset(10).offset(-d - 10);
-                if mode == "noskin" {
-                    b = b.difference(&p.inner.difference(&p.infill));
-                } else if mode == "no_outer_surfaces" {
-                    for q in &l.parts {
-                        b = b.difference(&q.topmost).difference(&q.bottommost);
+                let grown = p.outline.offset(10).merged();
+                let skin = if mode == "noskin" { p.inner.difference(&p.infill) } else { Shape::new() };
+                for (all, d) in all.iter_mut().zip(d) {
+                    let mut b = if d == -10 { p.outline.offset(10) } else { grown.offset_merged(-d - 10, MITER) };
+                    if mode == "noskin" {
+                        b = b.difference(&skin);
+                    } else if mode == "no_outer_surfaces" {
+                        for q in &l.parts {
+                            b = b.difference(&q.topmost).difference(&q.bottommost);
+                        }
                     }
+                    all.push_all(&b);
                 }
-                all.push_all(&b);
             }
         }
         all
@@ -1839,7 +1844,7 @@ impl<'a> Scene<'a> {
         let exposed = if c.small_skin_on_surface || small <= 0 || kind == "concentric" {
             Shape::new()
         } else {
-            memo::once(|| Key::new(6).num(self.id).num(layer as *const Layer as u64), || layer.top.union(&layer.bottom))
+            layer.either.get_or_init(|| layer.top.union(&layer.bottom)).clone()
         };
         let distance = (w as f64 / density) as C;
         let mut f = Infill {
