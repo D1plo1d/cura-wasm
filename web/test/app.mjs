@@ -257,6 +257,7 @@ await test("several extruders", phone, false, async (page) => {
     await page.click("#grip");
     await page.click("#all");
     await page.click("#setting-tabs button >> nth=2");
+    await page.waitForSelector("#setting-tabs button:last-child[aria-checked=true]");
     await page.fill("#find-setting", "wall line count");
     await page.fill("#s-wall_line_count", "4");
     await page.keyboard.press("Tab");

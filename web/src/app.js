@@ -611,13 +611,13 @@ function grip() {
 async function run() {
     try { view = new View($("canvas")); } catch (e) { return said(e); }
     scene = new Scene(view);
-    settings = new Settings(changeShown, (who) => inTurn(() => look(who)));
+    settings = new Settings(changeShown, (who) => { settings.who = who; inTurn(() => look(who)); });
     painter = new Painter(view, paintable);
     core = new Core((l) => { view.layer = l; view.draw(); });
     tools = new Tools({
         view, scene, remove: removeObject, pick, painter, addBlock: (o) => addBlock(o).catch(said),
         nozzles: () => (about.nozzles.length > 1 ? view.colors : [view.color]),
-        settings: (o) => { settings.open(); inTurn(() => look({ object: o })); },
+        settings: (o) => { settings.who = { object: o }; settings.open(); inTurn(() => look({ object: o })); },
         changed: (all) => { trouble(); count(); if (all) view.frame(); view.draw(); },
     });
     view.onPick = (hit) => {
