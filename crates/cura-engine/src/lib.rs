@@ -89,7 +89,7 @@ fn own<'a>(models: &'a [Placed], settings: &'a cfg::Settings) -> Vec<&'a Map<Str
 pub fn slice(models: &[Placed], settings: &cfg::Settings, progress: Progress) -> Result<Output, String> {
     let mut timer = now();
     let cs = Cfgs::new(settings, &own(models, settings))?;
-    print(&ground(models, settings, cs, progress, &mut timer)?, models, settings, progress, &mut timer)
+    print(&ground(models, settings, cs, &[], progress, &mut timer)?, models, settings, progress, &mut timer)
 }
 
 /// What one printer is to print
@@ -135,6 +135,7 @@ pub fn slice_for_all(jobs: &[Job], progress: Progress) -> Vec<Result<Output, Str
     let places: Vec<_> = all.iter().zip(jobs).filter_map(|(a, j)| a.as_ref().ok().map(|_| spot(j))).collect();
     let near = (1..places.len()).any(|k| places[k].is_some() && places[..k].contains(&places[k]));
     let _memo = near.then(memo::share);
+    let bodies = bodies(jobs, &all.iter().map(|a| a.as_ref().ok().map(|a| &a.0)).collect::<Vec<_>>());
     let far: Vec<AtomicU32> = jobs.iter().map(|_| AtomicU32::new(0)).collect();
     let tell = |k: usize, p: f32, what: &str| {
         far[k].store(p.to_bits(), Ordering::Relaxed);
@@ -147,7 +148,7 @@ pub fn slice_for_all(jobs: &[Job], progress: Progress) -> Vec<Result<Output, Str
             Ok(v) => v,
             Err(e) => return vec![(k, Err(e.clone()))],
         };
-        let g = ground(&jobs[k].models, jobs[k].settings, cs.clone(), &|p, what| tell(k, p, what), &mut timer);
+        let g = ground(&jobs[k].models, jobs[k].settings, cs.clone(), &bodies, &|p, what| tell(k, p, what), &mut timer);
         let one = |&j: &usize| {
             let g = g.as_ref().map_err(String::clone)?;
             print(g, &jobs[j].models, jobs[j].settings, &|p, what| tell(j, p, what), &mut now())
@@ -169,6 +170,68 @@ pub fn slice_for_all(jobs: &[Job], progress: Progress) -> Vec<Result<Output, Str
     let mut done: Vec<_> = done.into_iter().flatten().collect();
     done.sort_by_key(|d| d.0);
     done.into_iter().map(|d| d.1).collect()
+}
+
+/// How a model is turned and scaled first, and by how many whole microns it is moved then, as CuraEngine does it. On a
+/// belt all of that is one.
+fn stand(m: &Placed, c: &cfg::Cfg) -> (mesh::Transform, [C; 3]) {
+    let mut t = m.place;
+    if let Some(angle) = c.belt {
+        return (compose(&t, &Belt::turn(angle.to_radians())), [0; 3]);
+    }
+    let mut by = [t[9], t[10], t[11]].map(|c| near(c * 1000.0));
+    t[9..].fill(0.0);
+    if !c.machine_center_is_zero {
+        by[0] += c.machine_width / 2;
+        by[1] += c.machine_depth / 2;
+    }
+    (t, by)
+}
+
+/// A model turned and scaled, but not moved yet
+fn body(m: &Placed, t: &mesh::Transform) -> Mesh {
+    let on = m.paint.as_ref().filter(|p| p.at.len() == m.model.corners.len()).map_or(&[][..], |p| &p.at);
+    let corners = m.model.corners.iter().map(|p| apply(t, p.map(|c| c as f64)));
+    // A mirrored model has its triangles inside out.
+    let d = |a: usize, b: usize| t[a] * t[b];
+    let det = t[0] * (d(4, 8) - d(5, 7)) - t[1] * (d(3, 8) - d(5, 6)) + t[2] * (d(3, 7) - d(4, 6));
+    if det < 0.0 {
+        let all: Vec<[f64; 3]> = corners.collect();
+        let on: Vec<[f32; 2]> = on.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]).collect();
+        return Mesh::painted(all.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]), &on);
+    }
+    Mesh::painted(corners, on)
+}
+
+/// Models that are the same for several printers until they are moved to their places
+struct Body<'a> {
+    of: &'a Placed<'a>,
+    turned: mesh::Transform,
+    mesh: Mesh,
+}
+impl Body<'_> {
+    fn fits(&self, m: &Placed, t: &mesh::Transform) -> bool {
+        same_body((self.of, &self.turned), (m, t))
+    }
+}
+fn same_body(a: (&Placed, &mesh::Transform), b: (&Placed, &mesh::Transform)) -> bool {
+    let paint = |m: &Placed| m.paint.as_ref().map(std::sync::Arc::as_ptr);
+    std::ptr::eq(a.0.model, b.0.model) && a.1.map(f64::to_bits) == b.1.map(f64::to_bits) && paint(a.0) == paint(b.0)
+}
+fn bodies<'a>(jobs: &'a [Job], all: &[Option<&Cfgs>]) -> Vec<Body<'a>> {
+    let mut each: Vec<(&Placed, mesh::Transform, usize)> = vec![];
+    for (j, cs) in jobs.iter().zip(all) {
+        let Some(cs) = cs else { continue };
+        for m in &j.models {
+            let t = stand(m, &cs.all).0;
+            match each.iter_mut().find(|e| same_body((e.0, &e.1), (m, &t))) {
+                Some(e) => e.2 += 1,
+                None => each.push((m, t, 1)),
+            }
+        }
+    }
+    each.retain(|e| e.2 > 1);
+    each.into_par_iter().map(|(of, turned, _)| Body { of, turned, mesh: body(of, &turned) }).collect()
 }
 
 /// Where the middle of the bed is as the engine counts it, if the models are so far from its edge and from all that is
@@ -258,6 +321,7 @@ fn ground(
     models: &[Placed],
     settings: &cfg::Settings,
     mut cs: Cfgs,
+    bodies: &[Body],
     progress: Progress,
     timer: &mut Option<Timer>,
 ) -> Result<Ground, String> {
@@ -273,35 +337,11 @@ fn ground(
 
     // Where the models are, turned for a belt if there is one
     let angle = c.belt.map(f64::to_radians);
-    let turn = angle.map(Belt::turn);
     let mut meshes: Vec<Mesh> = models
         .par_iter()
         .map(|m| {
-            let mut t = m.place;
-            // Turned and scaled first, then moved by whole microns, as CuraEngine does.
-            let mut by = [t[9], t[10], t[11]].map(|c| near(c * 1000.0));
-            if let Some(r) = &turn {
-                t = compose(&t, r);
-                by = [0; 3];
-            } else {
-                t[9..].fill(0.0);
-                if !c.machine_center_is_zero {
-                    by[0] += c.machine_width / 2;
-                    by[1] += c.machine_depth / 2;
-                }
-            }
-            let on = m.paint.as_ref().filter(|p| p.at.len() == m.model.corners.len()).map_or(&[][..], |p| &p.at);
-            let corners = m.model.corners.iter().map(|p| apply(&t, p.map(|c| c as f64)));
-            // A mirrored model has its triangles inside out.
-            let d = |a: usize, b: usize| t[a] * t[b];
-            let det = t[0] * (d(4, 8) - d(5, 7)) - t[1] * (d(3, 8) - d(5, 6)) + t[2] * (d(3, 7) - d(4, 6));
-            let mut mesh = if det < 0.0 {
-                let all: Vec<[f64; 3]> = corners.collect();
-                let on: Vec<[f32; 2]> = on.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]).collect();
-                Mesh::painted(all.chunks_exact(3).flat_map(|c| [c[0], c[2], c[1]]), &on)
-            } else {
-                Mesh::painted(corners, on)
-            };
+            let (t, by) = stand(m, c);
+            let mut mesh = bodies.iter().find(|b| b.fits(m, &t)).map_or_else(|| body(m, &t), |b| b.mesh.clone());
             mesh.shift(by[0], by[1], by[2]);
             mesh
         })
