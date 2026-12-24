@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { inflateRawSync } from "node:zlib";
 import { launch, kind } from "./browser.mjs";
 
 const shots = process.env.SHOTS;
@@ -164,7 +165,8 @@ await test("model tools", desktop, false, async (page) => {
     await page.click("[data-tool=size]");
     assert.equal(await page.locator("#tool-panel .sizes input").nth(1).inputValue(), "30");
     // Laying it on its flat end makes it stand again.
-    await page.click("[data-do=flat]");
+    await page.click("[data-tool=turn]");
+    await page.click("#flat");
     const v = await page.locator("#canvas").boundingBox();
     await page.shot("lying");
     await page.mouse.click(v.x + v.width * 0.418, v.y + v.height * 0.7);
@@ -180,6 +182,136 @@ await test("model tools", desktop, false, async (page) => {
     await stage(page, "empty");
     await page.setInputFiles("#file", { name: "bad.stl", mimeType: "model/stl", buffer: Buffer.from("solid nothing") });
     await page.waitForFunction(() => document.querySelector("#trouble").textContent.includes("could not be opened"));
+});
+
+/** All files of a ZIP without compression of its own, by name */
+async function unzip(page) {
+    const [d] = await Promise.all([page.waitForEvent("download"), page.click("#go")]);
+    assert.equal(d.suggestedFilename(), "G-code.zip");
+    const b = await readFile(await d.path()), out = {};
+    for (let at = b.readUInt32LE(b.length - 6), n = b.readUInt16LE(b.length - 12); n; n--) {
+        const [how, size, name, from] = [b.readUInt16LE(at + 10), b.readUInt32LE(at + 20), b.readUInt16LE(at + 28), b.readUInt32LE(at + 42)];
+        const start = from + 30 + b.readUInt16LE(from + 26), data = b.subarray(start, start + size);
+        out[b.toString("utf8", at + 46, at + 46 + name)] = (how ? inflateRawSync(data) : data).toString();
+        at += 46 + name;
+    }
+    return out;
+}
+const stroke = async (page, from, to) => {
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(...to, { steps: 12 });
+    await page.mouse.up();
+};
+
+for (const [size, options, x, y] of [["phone", phone, 195, 180], ["desktop", desktop, 502, 270]]) {
+    await test(`paint and blocks, ${size}`, options, false, async (page) => {
+        await page.click("#sample");
+        await stage(page, "edit");
+        await page.click("[data-tool=paint]");
+        await page.waitForTimeout(600);
+        await stroke(page, [x, y - 50], [x, y + 50]);
+        await page.shot("seam");
+        await fits(page);
+        await page.click("#tool-panel button:has-text('Supports')");
+        await stroke(page, [x - 20, y - 40], [x + 20, y - 40]);
+        await page.click("[data-tool=own]");
+        await page.click("#add-block");
+        await fits(page);
+        await page.shot("block");
+        await page.click("#own-settings");
+        await page.fill("#find-setting", "infill density");
+        await page.fill("#s-infill_sparse_density", "80");
+        await page.keyboard.press("Tab");
+        await page.waitForSelector(".setting:has(#s-infill_sparse_density) .undo:not([hidden])");
+        await page.click("#settings [data-close]");
+        assert.match(await text(page, "#own-settings"), /1 changed/);
+        await page.click("#go");
+        await stage(page, "done");
+        await page.shot("sliced");
+        const { text: g } = await gcode(page);
+        assert.match(g, /;TYPE:SUPPORT/);
+        // Where the outer walls begin, as seen from the middle of the bed: on the side that was painted
+        const way = [];
+        let at = null, z = 0, wall = false;
+        for (const l of g.split("\n")) {
+            const [, , px, py] = /^G[01]( F\S+)? X(\S+) Y(\S+)/.exec(l) || [], [, pz] = /^G[01] .*Z(\S+)/.exec(l) || [];
+            if (px) at = [px - 117.5, py - 117.5];
+            if (pz) z = Number(pz);
+            if (l === ";TYPE:WALL-OUTER" && !wall && z > 43 && z < 52) way.push(Math.atan2(at[1], at[0]) * 180 / Math.PI);
+            if (l.startsWith(";LAYER")) wall = false; else if (l === ";TYPE:WALL-OUTER") wall = true;
+        }
+        const near = way.filter((a) => Math.abs(a + 124) < 40).length;
+        assert.ok(way.length > 30 && near > way.length * 0.8, `${near} of ${way.length}: ${way.slice(0, 9)}`);
+    });
+}
+
+await test("several extruders", phone, false, async (page) => {
+    await pickPrinter(page, "ultimaker s5", "S5");
+    await page.click("#sample");
+    await stage(page, "edit");
+    await page.click("[data-tool=own]");
+    await page.click("#tool-panel .choices button >> nth=1");
+    await fits(page);
+    await page.shot("own");
+    await page.click("#grip");
+    await page.click("#all");
+    await page.click("#setting-tabs button >> nth=2");
+    await page.fill("#find-setting", "wall line count");
+    await page.fill("#s-wall_line_count", "4");
+    await page.keyboard.press("Tab");
+    await page.waitForSelector(".setting:has(#s-wall_line_count) .undo:not([hidden])");
+    await page.click("#setting-tabs button >> nth=1");
+    await page.waitForFunction(() => document.querySelector("#s-wall_line_count").value !== "4");
+    await page.shot("tabs");
+    await page.click("#settings [data-close]");
+    await page.click("#go");
+    await stage(page, "done");
+    const { text: g } = await gcode(page);
+    assert.match(g, /^T1$/m);
+    assert.doesNotMatch(g, /^T0$/m);
+    await page.reload();
+    await page.waitForSelector("body[data-ready]");
+    assert.equal(await page.locator("#nozzle-row button").count(), 2);
+});
+
+await test("a file for each model and printer", phone, false, async (page) => {
+    await page.click("#sample");
+    await stage(page, "edit");
+    await page.click("[data-tool=size]");
+    await page.locator("#tool-panel .scale input").fill("40");
+    await page.locator("#tool-panel .scale input").press("Enter");
+    await page.click("[data-do=copy]");
+    await page.click("#tool-panel .main");
+    await page.click("#each-row");
+    await page.click("#go");
+    await stage(page, "done");
+    await fits(page);
+    await page.shot("each");
+    assert.match(await text(page, "#in-turn"), /In this order/);
+    let files = await unzip(page);
+    assert.deepEqual(Object.keys(files), ["1 Sample vase.gcode", "2 Sample vase.gcode"]);
+    for (const g of Object.values(files)) assert.ok(g.includes("G28") && g.endsWith(";End of Gcode\n"));
+    // Another printer too
+    await page.click("#back");
+    await page.click("#grip");
+    await page.click("#others-row");
+    await page.click("#other-add");
+    await page.fill("#find-printer", "prusa i3 mk3");
+    await page.locator("#printer-list .pick").first().click();
+    await page.waitForSelector("#other-list .pick");
+    await page.shot("others");
+    await page.click("#others [data-close]");
+    await page.click("#go");
+    await stage(page, "done");
+    await page.waitForSelector("#bundle:not([hidden])");
+    await fits(page);
+    await page.shot("printers");
+    files = await unzip(page);
+    assert.equal(Object.keys(files).length, 4);
+    assert.ok(Object.entries(files).every(([n, g]) => /Prusa/.test(n) === /Prusa/.test(/TARGET_MACHINE.NAME:(.*)/.exec(g)[1])), Object.keys(files).join());
+    const [d] = await Promise.all([page.waitForEvent("download"), page.click("#bundle")]);
+    assert.match(d.suggestedFilename(), /zip$/);
 });
 
 await test("stop and go on", desktop, false, async (page) => {

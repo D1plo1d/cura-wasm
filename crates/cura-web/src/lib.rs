@@ -52,19 +52,35 @@ struct Setup {
     /// For each setting whether it changes anything
     works: Vec<bool>,
     plan: Plan,
+    /// What a nozzle has unless told otherwise
+    usual: Choice,
 }
 impl Setup {
-    fn new(base: &Json, json: Json) -> Result<Setup, String> {
+    fn new(base: &Json, materials: &Json, json: Json) -> Result<Setup, String> {
         let printer = Printer::new(base, json)?;
         let works = printer.definition.feeding(&cura_engine::cfg::read());
         let mut plan = printer.plan(None);
         plan.own.resize(plan.nozzles.len(), Map::new());
-        Ok(Setup { printer, works, plan })
+        let mut usual = printer.default_choice();
+        // Colours are left out of the materials, but some printers prefer one.
+        let has = |id: &str| {
+            let out = printer.json["exclude_materials"].as_array();
+            materials.as_array().into_iter().flatten().any(|m| m["id"] == id)
+                && !out.is_some_and(|o| o.iter().any(|m| m == id))
+        };
+        let plain = usual.material.rsplit_once('_').map_or(String::new(), |m| m.0.to_lowercase());
+        let first = materials.as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).find(|id| has(id));
+        let some = [&usual.material[..], &plain, "generic_pla"].into_iter().chain(first).find(|id| has(id));
+        if let Some(id) = some.map(String::from) {
+            usual.material = id;
+        }
+        plan.nozzles.fill(usual.clone());
+        Ok(Setup { printer, works, plan, usual })
     }
     /// How many nozzles are in use
     fn count(&mut self, n: usize) {
         let n = n.clamp(1, self.printer.nozzles().0);
-        self.plan.nozzles.resize_with(n, || self.printer.default_choice());
+        self.plan.nozzles.resize(n, self.usual.clone());
         self.plan.own.resize(n, Map::new());
     }
     /// Reads `{ quality, nozzles: [{ variant, material }], changes, own: [changes] }`. All of it can be left out.
@@ -528,7 +544,7 @@ impl Slicer {
 
     /// The printer that is shown. Others that get files too stay.
     pub fn set_printer(&mut self, json: &str) -> Result<(), JsError> {
-        let s = Setup::new(&self.base, parse(json)?).map_err(wrong)?;
+        let s = Setup::new(&self.base, &self.materials, parse(json)?).map_err(wrong)?;
         self.setups.splice(..self.setups.len().min(1), [s]);
         Ok(())
     }
@@ -538,7 +554,7 @@ impl Slicer {
         let list = parse(json)?;
         let mut others = vec![];
         for j in list.as_array().into_iter().flatten() {
-            let mut s = Setup::new(&self.base, j["printer"].clone()).map_err(wrong)?;
+            let mut s = Setup::new(&self.base, &self.materials, j["printer"].clone()).map_err(wrong)?;
             s.choose(j);
             others.push(s);
         }
@@ -709,7 +725,7 @@ mod tests {
         let mut s = Slicer { base: serde_json::from_str(&base).unwrap(), next: 1, ..Default::default() };
         s.materials = serde_json::from_str(&read("materials").unwrap()).unwrap();
         let printer = |n: &str| -> Json { serde_json::from_str(&read(&format!("printers/{n}")).unwrap()).unwrap() };
-        s.setups.push(Setup::new(&s.base, printer("ultimaker_s5")).unwrap());
+        s.setups.push(Setup::new(&s.base, &s.materials, printer("ultimaker_s5")).unwrap());
         assert_eq!(s.setups[0].plan.nozzles.len(), 2);
         let add = |s: &mut Slicer, d: Vec<u8>| {
             s.put(Thing { model: Model::load("a.stl", &d).unwrap(), name: "a".into(), paint: None })
@@ -736,8 +752,8 @@ mod tests {
         assert!(text(&s, 1).contains(";MESH:two") && !text(&s, 1).contains(";MESH:one"));
         let with = files[0]["filaments"][0].as_f64().unwrap();
         // For other printers too, one of them too small
-        s.setups.push(Setup::new(&s.base, printer("creality_ender3")).unwrap());
-        s.setups.push(Setup::new(&s.base, printer("monoprice_select_mini_v2")).unwrap());
+        s.setups.push(Setup::new(&s.base, &s.materials, printer("creality_ender3")).unwrap());
+        s.setups.push(Setup::new(&s.base, &s.materials, printer("monoprice_select_mini_v2")).unwrap());
         s.setups[2]
             .choose(&json!({ "nozzles": [{ "material": "generic_abs" }], "changes": { "layer_height": "0.3" } }));
         s.alike = true;

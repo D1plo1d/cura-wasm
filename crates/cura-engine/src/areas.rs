@@ -710,7 +710,7 @@ fn gradual(layers: &mut [Layer], cfg: &Cfg) {
     let walls = cfg.infill_wall_line_count.max(0) as usize;
     let plain = cfg.from.simplify_infill;
     let s = cfg.walls(false).uniform(cfg.infill_line_width);
-    let out: Vec<Vec<(Vec<Vec<Shape>>, Vec<Vec<Line>>)>> = (0..layers.len())
+    let out: Vec<Vec<(Vec<Vec<Shape>>, Vec<Vec<Line>>, bool)>> = (0..layers.len())
         .into_par_iter()
         .map(|i| {
             crate::dump::at(i, 3);
@@ -721,7 +721,7 @@ fn gradual(layers: &mut [Layer], cfg: &Cfg) {
                     (infill, lines) = (w.inner, w.lines);
                 }
                 if infill.is_empty() || (i as i64) < min || i as i64 > max {
-                    return (vec![vec![Shape::new()]], lines);
+                    return (vec![vec![Shape::new()]], lines, false);
                 }
                 let mut sparse = infill.clone();
                 let mut denser = Shape::new();
@@ -754,16 +754,19 @@ fn gradual(layers: &mut [Layer], cfg: &Cfg) {
                     }
                 }
                 out.push(vec![infill.difference(&denser).simplify(&plain)]);
-                (out, lines)
+                (out, lines, true)
             };
             layers[i].parts.iter().map(one).collect()
         })
         .collect();
     for (l, parts) in layers.iter_mut().zip(out) {
-        for (p, (d, w)) in l.parts.iter_mut().zip(parts) {
+        for (p, (d, w, done)) in l.parts.iter_mut().zip(parts) {
             p.densities = d;
             p.infill_walls = w;
-            p.own = None;
+            if done {
+                // What later steps ask for is then the area with that of the models in it.
+                p.own = None;
+            }
         }
     }
 }

@@ -261,8 +261,13 @@ const bed = ({ size: [w, d, h], belt, round }) => ({
 /** With a file for each model the head needs room around those that are done. */
 function spread() {
     let head = 0;
-    try { head = Math.max(...JSON.parse(value("machine_head_with_fans_polygon")).flat().map(Math.abs)); } catch { /* Not known */ }
-    scene.gap = store.each && !store.others.length ? Math.max(6, Math.min(head, 120) + 8) : 6;
+    try {
+        const v = value("machine_head_with_fans_polygon");
+        head = Math.max(...(typeof v === "string" ? JSON.parse(v) : v).flat().map(Math.abs));
+    } catch { /* Not known */ }
+    const line = value("skirt_brim_line_width"), edge = { brim: () => value("brim_width"), raft: () => value("raft_margin"), skirt: () => value("skirt_gap") + value("skirt_line_count") * line }[value("adhesion_type")]?.() || 0;
+    const wide = value("support_enable") === true ? 5 : 0;
+    scene.gap = store.each && !store.others.length ? Math.max(6, Math.min(head, 120) + edge + 2 * wide + 1) : 6;
 }
 
 /** `chosen(id)`: what to do with the printer that is picked */
@@ -581,7 +586,7 @@ function room() {
     const left = body.dataset.stage === "done" ? (wide.matches ? 100 : 56) : 0;
     // The model's buttons need their place too.
     const tools = body.dataset.stage === "edit" ? Math.max($("tools").offsetHeight, 70) + 10 : 0;
-    view.inset = wide.matches ? { left, right: p.width, bottom: 0 } : { left, right: 0, bottom: under + tools };
+    view.inset = wide.matches ? { left, right: p.width, bottom: tools > 100 ? tools : 0 } : { left, right: 0, bottom: under + tools };
     view.draw();
 }
 function tall(on) {
