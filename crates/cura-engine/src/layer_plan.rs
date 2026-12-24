@@ -773,7 +773,8 @@ impl<'a> LayerPlan<'a> {
         if s.is_empty() {
             return;
         }
-        let mut o = Order { paint: r.paint, ..Order::new(r.near.unwrap_or(self.at()), r.seam) };
+        let from = r.near.unwrap_or(self.at());
+        let mut o = Order { paint: r.paint, chance: Some(&self.chance), ..Order::new(from, r.seam) };
         let paths = o.optimize(s.iter().enumerate().map(|(i, p)| Path::new(&p[..], i, true)).collect());
         self.rings_in_order(paths, config, r);
     }

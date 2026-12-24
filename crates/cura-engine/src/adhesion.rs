@@ -402,7 +402,12 @@ impl Around<'_> {
         let plain = self.p.cs.all.simplify_plain();
         for l in out.skirt.iter_mut().flatten() {
             for l in l.iter_mut() {
-                l.p = plain.run(&l.p, l.ends == Ends::Shut).unwrap_or_default();
+                let (shut, n) = (l.ends == Ends::Shut, l.p.len());
+                l.p = plain.run(&l.p, shut).unwrap_or_default();
+                if shut && n != 3 {
+                    // Smoothing forgets that the last point is there twice.
+                    l.ends = Ends::Polygon;
+                }
             }
             l.retain(|l| !l.p.is_empty());
         }
