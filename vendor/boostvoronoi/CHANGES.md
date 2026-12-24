@@ -14,4 +14,5 @@ builder by Andrii Sydorchuk, under the Boost Software License 1.0 (see LICENSE).
   cut to whole units, an edge between two that fall on the same unit is left out, and a check that throws away wrong
   point-point-segment events is off, since Boost lacks it.
 - Circle events wait in a heap like that of GNU's `std::priority_queue`, so that events at the very same spot come up
-  in the same order.
+  in the same order. Events that are nearly at one spot
+  are worked out again with big integers before they are compared, so that their last bits are those of Boost.

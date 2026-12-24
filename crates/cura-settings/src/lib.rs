@@ -286,10 +286,10 @@ pub struct Plan {
 
 impl Printer {
     /// The printer as it comes, with this many nozzles or its usual number of them
-    pub fn plan(&self, nozzles: Option<usize>) -> Plan {
+    pub fn plan(&self, nozzles: Option<usize>, materials: &Json) -> Plan {
         let (most, usual) = self.nozzles();
         let n = nozzles.map_or(usual, |n| n.clamp(1, most));
-        Plan { quality: self.default_quality(), nozzles: vec![self.default_choice(); n], ..Default::default() }
+        Plan { quality: self.default_quality(), nozzles: vec![self.default_choice(materials); n], ..Default::default() }
     }
 
     pub fn machine(&self, plan: &Plan, materials: &Json) -> Result<Machine<'_>, String> {
@@ -343,15 +343,20 @@ impl Printer {
         (self.trains.len(), n.clamp(1, self.trains.len()))
     }
 
-    pub fn default_choice(&self) -> Choice {
+    pub fn default_choice(&self, materials: &Json) -> Choice {
         let j = &self.json;
+        let list = || materials.as_array().into_iter().flatten().filter_map(|m| m["id"].as_str());
+        let out = j["exclude_materials"].as_array();
+        let good = |id: &str| list().any(|m| m == id) && !out.is_some_and(|o| o.iter().any(|m| m == id));
+        // Colours are left out of the materials, but some printers prefer one.
+        let material = j["preferred_material"].as_str().unwrap_or("generic_pla");
+        let plain = material.rsplit_once('_').map_or(String::new(), |m| m.0.to_lowercase());
+        let some = [material, &plain, "generic_pla"].into_iter().chain(list()).find(|id| good(id));
+        let material = some.unwrap_or(material).to_string();
         let first = |k: &str| j[k].as_array().and_then(|a| a.first()).map_or(String::new(), |v| text(v, "name"));
         let has = |k: &str, n: &str| j[k].as_array().is_some_and(|a| a.iter().any(|v| v["name"] == n));
         let variant = text(j, "preferred_variant");
-        Choice {
-            variant: if has("variants", &variant) { variant } else { first("variants") },
-            material: j["preferred_material"].as_str().unwrap_or("generic_pla").into(),
-        }
+        Choice { variant: if has("variants", &variant) { variant } else { first("variants") }, material }
     }
     pub fn default_quality(&self) -> String {
         self.json["preferred_quality"].as_str().unwrap_or("normal").into()

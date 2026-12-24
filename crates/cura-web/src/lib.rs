@@ -59,22 +59,9 @@ impl Setup {
     fn new(base: &Json, materials: &Json, json: Json) -> Result<Setup, String> {
         let printer = Printer::new(base, json)?;
         let works = printer.definition.feeding(&cura_engine::cfg::read());
-        let mut plan = printer.plan(None);
+        let mut plan = printer.plan(None, materials);
         plan.own.resize(plan.nozzles.len(), Map::new());
-        let mut usual = printer.default_choice();
-        // Colours are left out of the materials, but some printers prefer one.
-        let has = |id: &str| {
-            let out = printer.json["exclude_materials"].as_array();
-            materials.as_array().into_iter().flatten().any(|m| m["id"] == id)
-                && !out.is_some_and(|o| o.iter().any(|m| m == id))
-        };
-        let plain = usual.material.rsplit_once('_').map_or(String::new(), |m| m.0.to_lowercase());
-        let first = materials.as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).find(|id| has(id));
-        let some = [&usual.material[..], &plain, "generic_pla"].into_iter().chain(first).find(|id| has(id));
-        if let Some(id) = some.map(String::from) {
-            usual.material = id;
-        }
-        plan.nozzles.fill(usual.clone());
+        let usual = plan.nozzles[0].clone();
         Ok(Setup { printer, works, plan, usual })
     }
     /// How many nozzles are in use

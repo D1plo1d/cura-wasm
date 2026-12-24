@@ -18,7 +18,8 @@ fn resolve(data: &Path, spec: &str, changes: &[(String, String)]) -> Sent {
     let base = read(&data.join("base.json"));
     let p = Printer::new(&base, read(&data.join("printers").join(format!("{id}.json")))).unwrap();
     let parts: Vec<(&str, &str)> = parts.map(|x| x.split_once('=').unwrap_or_else(|| panic!("what is {x}?"))).collect();
-    let mut plan = p.plan(parts.iter().find(|p| p.0 == "nozzles").map(|p| p.1.parse().unwrap()));
+    let materials = read(&data.join("materials.json"));
+    let mut plan = p.plan(parts.iter().find(|p| p.0 == "nozzles").map(|p| p.1.parse().unwrap()), &materials);
     for (k, v) in parts {
         let name = k.trim_end_matches(|c: char| c.is_ascii_digit());
         let one: Option<usize> = k[name.len()..].parse().ok();
@@ -49,7 +50,7 @@ fn resolve(data: &Path, spec: &str, changes: &[(String, String)]) -> Sent {
             None => plan.changes.insert(k.clone(), json!(v)),
         };
     }
-    let sent = p.machine(&plan, &read(&data.join("materials.json"))).unwrap().send();
+    let sent = p.machine(&plan, &materials).unwrap().send();
     sent
 }
 

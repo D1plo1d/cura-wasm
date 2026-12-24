@@ -12,7 +12,13 @@ export async function common(folder, name, height) {
     await mkdir(folder, { recursive: true });
     const file = join(folder, `${name}-${height}.stl`);
     try { await readFile(file); return file; } catch { /* Not there yet */ }
-    const r = await fetch(`https://raw.githubusercontent.com/alecjacobson/common-3d-test-models/master/data/${name}.obj`);
+    let r;
+    for (const wait of [0, 5, 15, 30, 60]) {
+        // "Too many requests" goes away after a while.
+        await new Promise((ok) => setTimeout(ok, wait * 1000));
+        r = await fetch(`https://raw.githubusercontent.com/alecjacobson/common-3d-test-models/master/data/${name}.obj`);
+        if (r.ok) break;
+    }
     if (!r.ok) throw new Error(`${name}: ${r.status}`);
     const v = [], f = [];
     for (const l of (await r.text()).split("\n")) {

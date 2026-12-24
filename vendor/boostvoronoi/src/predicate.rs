@@ -15,7 +15,7 @@
 
 mod circle_existence;
 mod exact_circle_formation;
-mod lazy_circle_formation;
+pub(crate) mod lazy_circle_formation;
 
 #[cfg(test)]
 mod tests;
