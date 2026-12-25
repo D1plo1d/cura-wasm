@@ -9,12 +9,17 @@ repository.workspace = true
 [features]
 # Without it there is only the reader, which needs no operating system.
 default = ["write"]
-write = []
+write = ["dep:lzma-rust2"]
 threads = ["write", "dep:rayon"]
 
 [dependencies]
 libm = "0.2"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "optimization"], optional = true }
 rayon = { version = "1", optional = true }
+
+[dev-dependencies]
+prost-reflect = "0.16"
+protox = "0.9"
 
 [lints]
 workspace = true

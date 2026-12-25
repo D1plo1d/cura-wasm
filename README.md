@@ -92,18 +92,18 @@ For a queue that does not know yet which printer will take a job, one slice make
 
 Creality Ender-3 and CR-10, Prusa i3 MK3, Anycubic Kobra and Sovol SV06 with the profiles that Cura has for them. Those have little in common: the Prusa's layers are half as high, and beds of other sizes put the model at other coordinates, which is enough for a corner to be rounded to another micron. Work is shared only where everything that goes into it is the same. That is so for printers of one model, or with beds of one size, that differ in speeds, temperatures, retraction or start code: five of those take 1.5 times as long as one of them.
 
-`crates/gcode-pack` puts the G-code of a print for all printers into one file (`.printpack`). It keeps each line that several of them draw once, and works out how far the extruder turns instead of storing it. Any of them comes out again to the byte.
+`crates/gcode-pack` puts the G-code of a print for all printers into one file (`.printpack`). It keeps each line that several of them draw once, and works out how far the extruder turns instead of storing it. Any of them comes out again to the byte. The format is Protocol Buffers and LZMA, with a checksum for every part: [docs/printpack.md](docs/printpack.md) describes it.
 
 | Five printers | as G-code | in one `.printpack` | one printer alone in it |
 |---|---|---|---|
-| Benchy | 18.1 MB | **1.9 MB** | 0.31 MB |
-| Benchy, supports | 26.1 MB | **2.5 MB** | 0.44 MB |
-| Stanford bunny | 68.8 MB | **7.0 MB** | 1.2 MB |
-| Benchy, supports, with other speeds and temperatures only | 22.5 MB | **0.69 MB** | 0.44 MB |
+| Benchy | 18.1 MB | **1.7 MB** | 0.29 MB |
+| Benchy, supports | 26.1 MB | **2.2 MB** | 0.40 MB |
+| Stanford bunny | 68.8 MB | **6.9 MB** | 1.2 MB |
+| Benchy, supports, with other speeds and temperatures only | 22.5 MB | **0.63 MB** | 0.40 MB |
 
 Binary G-code as some printers read it compresses each file by itself, much as a ZIP does.
 
-Sending the model and its settings, and slicing once the printer is known, would take about as much room (3.7 MB for Benchy, 0.8 MB for the bunny), but needs a browser or a computer at that moment. A printer can read its own part from such a file by itself: the reader needs no operating system and about 600 kB of memory, goes from start to end, and can begin at any of the parts, which are a few layers each. `cura-cli split` takes a file apart again.
+Sending the model and its settings, and slicing once the printer is known, would take about as much room (3.7 MB for Benchy, 0.8 MB for the bunny), but needs a browser or a computer at that moment. A printer can read its own part from such a file by itself: the reader needs no operating system and 120 to 230 kB of memory for the prints above, goes from start to end, and can begin at any of the parts, which are a few layers each. A damaged part is refused before a line of it is printed. `cura-cli split` takes a file apart again.
 
 ## Use the slicer in another app
 

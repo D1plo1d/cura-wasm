@@ -21,6 +21,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --release --locked
+      # What reads a .printpack on a printer: no operating system, and an ESP32's kind of processor
+      - run: rustup target add riscv32imac-unknown-none-elf && cargo clippy -p gcode-pack --no-default-features --target riscv32imac-unknown-none-elf --locked -- -D warnings
       - run: cargo test --release
         working-directory: vendor/boostvoronoi
 
