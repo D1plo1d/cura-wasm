@@ -1,0 +1,123 @@
+// A `.printpack`: the G-code of one print for several printers. docs/printpack.md says how to read one.
+syntax = "proto3";
+package printpack;
+
+// The whole file is this message. Its fields come in this order and once, but for the blocks at the end, so that a
+// printer can read the index first and then only the blocks it needs.
+message Printpack {
+  // Always "printpack", so a file begins with the bytes 0a 09 and that word.
+  string format = 1;
+  // CRC-32 of the index
+  fixed32 index_crc = 2;
+  Index index = 3;
+  // Each is a `Lines`, compressed with LZMA. Their order is that of the index: for each part the shared one, then one
+  // for each file, without those that are not there.
+  repeated bytes blocks = 4;
+}
+
+message Index {
+  // How old a reader may be: one that knows a lower version than this has to refuse the file. What is added without
+  // raising it can be passed over.
+  uint32 version = 1;
+  // The byte that LZMA begins with elsewhere: (pb * 5 + lp) * 9 + lc
+  uint32 lzma_properties = 2;
+  repeated File files = 3;
+  // Some layers each, one after the other
+  repeated Part parts = 4;
+}
+
+// The G-code of one printer
+message File {
+  string name = 1;
+  // JSON about the printer and its print, for programs
+  string about = 2;
+  uint64 size = 3;
+  // For each nozzle what the volume of plastic is divided by to get the extruder's number: square millimetres of
+  // filament, or 1 if the printer counts volumes
+  repeated double areas = 4;
+}
+
+message Part {
+  // Strokes that several files draw. Missing if there are none
+  Block shared = 1;
+  // One for each file
+  repeated Own own = 2;
+}
+
+message Own {
+  // Missing if the file has nothing in this part
+  Block block = 1;
+  // How many bytes of G-code come out, and their CRC-32
+  uint32 gcode = 2;
+  fixed32 gcode_crc = 3;
+}
+
+message Block {
+  // Compressed and not
+  uint32 size = 1;
+  uint32 unpacked = 2;
+  // CRC-32 of the compressed bytes
+  fixed32 crc = 3;
+}
+
+// What is in a block, by columns: everything of one kind stands together, as that compresses better. A reader keeps a
+// place in each column and takes the next number when a step needs one.
+//
+// Places are in microns, and always told as the way from the last one.
+message Lines {
+  // Where the printer is before the first step. Only in a file's own block
+  State state = 1;
+
+  // What to do. The lowest two bits say what, the others what comes with it.
+  //   0  a line of text: `text`
+  //   1  one G0 or G1: 4 it is G1, 8 `speed`, 16 `x` and `y`, 32 `z`, 64 `turn`
+  //   2  a stroke: `count`, `x`, `y`, `flow`
+  //   3  lines of a shared stroke: `stroke`, `from`, `lines`
+  // With 2 and 3 also: 4 the speed changes, `changes`; 8 the extruder's number is corrected, `corrections`
+  // A shared block has no steps, only strokes.
+  repeated uint32 steps = 2;
+  // Which of `texts`
+  repeated uint32 text = 3;
+  // Tenths of a millimetre per minute
+  repeated uint32 speed = 4;
+  repeated sint32 x = 5;
+  repeated sint32 y = 6;
+  repeated sint32 z = 7;
+  // How far the extruder turns, in 0.01 microns
+  repeated sint64 turn = 8;
+
+  // Only in a shared block: the way from the end of the last stroke to the beginning of this one, x and y
+  repeated sint32 begin = 9;
+  // How many lines the stroke has, times 2, and 1 more if it draws
+  repeated uint32 count = 10;
+  // Which of `flows` the lines that draw have, and for how many of them, through all strokes
+  repeated uint32 flow = 11;
+  repeated uint32 flow_lines = 12;
+
+  // Which stroke, less the one that would come next; its first line; how many, or 0 for all that are left
+  repeated sint32 stroke = 13;
+  repeated uint32 from = 14;
+  repeated uint32 lines = 15;
+
+  // How often the speed changes in a stroke, then for each time at which line, less the last one. The speeds are in
+  // `speed`.
+  repeated uint32 changes = 16;
+  // How many, then for each at which line, less the last one, and by how much in 0.01 microns
+  repeated sint64 corrections = 17;
+
+  // Cubic millimetres of plastic for each millimetre
+  repeated double flows = 18;
+  // Lines of G-code without their ends
+  repeated bytes texts = 19;
+}
+
+message State {
+  sint32 x = 1;
+  sint32 y = 2;
+  sint32 z = 3;
+  // What the extruder's number is
+  double e = 4;
+  uint32 nozzle = 5;
+  // Whether the extruder's numbers count from the last one, as after M83
+  bool relative = 6;
+}

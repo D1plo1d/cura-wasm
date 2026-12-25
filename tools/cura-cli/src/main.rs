@@ -210,9 +210,17 @@ fn pack_sizes(made: &[cura_engine::gcode::Output]) {
         let p = gcode_pack::pack(files);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         let read = gcode_pack::Pack::new(&p).unwrap();
-        let good = files.iter().enumerate().filter(|f| read.unpack(&p, f.0).as_deref() == Some(f.1.gcode)).count();
+        let good = files.iter().enumerate().filter(|f| read.unpack(&p, f.0).is_ok_and(|g| g == f.1.gcode)).count();
         let raw: usize = files.iter().map(|f| f.gcode.len()).sum();
-        println!("{n}: {} kB to {} kB in {ms:.0} ms, {good} right", raw / 1000, p.len() / 1000);
+        // What a printer holds in memory of the largest part, all but the index
+        let part = |p: &gcode_pack::Part| p.shared.unpacked + p.own.iter().map(|o| o.block.unpacked).max().unwrap_or(0);
+        let needs = read.parts.iter().map(part).max().unwrap_or(0);
+        println!(
+            "{n}: {} kB to {} kB in {ms:.0} ms, {good} right, needs {} kB",
+            raw / 1000,
+            p.len() / 1000,
+            needs / 1000
+        );
     }
 }
 
@@ -361,9 +369,9 @@ fn main() {
         }
         (Some("split"), [file, folder]) => {
             let data = fs::read(file).unwrap();
-            let read = gcode_pack::Pack::new(&data).expect("no such file");
+            let read = gcode_pack::Pack::new(&data).unwrap_or_else(|e| panic!("{file}: {e:?}"));
             for (k, f) in read.files.iter().enumerate() {
-                let g = read.unpack(&data, k).expect("the file is broken");
+                let g = read.unpack(&data, k).unwrap_or_else(|e| panic!("{file}: {e:?}"));
                 fs::write(Path::new(folder).join(f.name.replace(['/', '\\'], "-") + ".gcode"), g).unwrap();
             }
         }
