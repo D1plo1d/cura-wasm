@@ -24,14 +24,14 @@ impl Shape {
     pub fn get(&self, i: usize) -> &[Pt] {
         &self.points[self.range(i)]
     }
-    fn end(&mut self) {
+    pub fn end(&mut self) {
         self.ends.push(self.points.len() as u32);
     }
-    fn push(&mut self, p: &[Pt]) {
+    pub fn push(&mut self, p: &[Pt]) {
         self.points.extend_from_slice(p);
         self.end();
     }
-    fn of(o: &Outlines) -> Shape {
+    pub fn of(o: &Outlines) -> Shape {
         let mut s = Shape::default();
         o.iter().for_each(|(_, p)| s.push(p));
         s
@@ -78,8 +78,9 @@ const DEVIATION: C = 25_000;
 const AREA_DEVIATION: C = 2_000_000;
 
 impl Tools {
-    /// `raw_offset`, which goes through the outlines one by one
-    fn each_offset(&mut self, s: &Shape, delta: f32) -> Shape {
+    /// `raw_offset`, which goes through the outlines one by one. `turn`: whether those that go backwards shrink where others
+    /// grow
+    pub fn each_offset(&mut self, s: &Shape, delta: f32, turn: bool) -> Shape {
         let mut all = Shape::default();
         let shortest = (delta as f64 * 0.005).abs();
         let shortest = shortest * shortest;
@@ -105,7 +106,7 @@ impl Tools {
             if path.len() < 3 {
                 continue;
             }
-            let forward = clipper::area(p) >= 0.0;
+            let forward = !turn || clipper::area(p) >= 0.0;
             let line = [offset::Line { corner: Corner::Miter, end: End::Polygon, points: path.len() as u32 }];
             let delta = if forward { delta } else { -delta } as f64;
             let of = Offset { points: &path, lines: &line, lowest: Some(0), delta, miter: 3.0, arc: 0.0 };
@@ -121,7 +122,7 @@ impl Tools {
         }
         all
     }
-    fn fill(&mut self, s: &Shape, fill: Fill) -> Shape {
+    pub fn fill(&mut self, s: &Shape, fill: Fill) -> Shape {
         self.clipper.clear();
         s.iter().for_each(|p| {
             self.clipper.add_path(p, Kind::Subject, true);
@@ -129,15 +130,8 @@ impl Tools {
         self.clipper.execute(Op::Union, fill, fill, &mut self.out);
         Shape::of(&self.out)
     }
-    /// `offset`
-    fn offset(&mut self, s: &Shape, delta: f32) -> Shape {
-        let raw = self.each_offset(s, delta);
-        if delta > 0.0 {
-            return self.fill(&raw, Fill::NonZero);
-        }
-        if raw.ends.is_empty() {
-            return raw;
-        }
+    /// Gives Clipper these, and a frame around them to have what is outside filled.
+    pub fn frame(&mut self, raw: &Shape) {
         let c = &mut self.clipper;
         c.clear();
         raw.iter().for_each(|p| {
@@ -148,7 +142,18 @@ impl Tools {
         let outer = [at(l - 10, b + 10), at(r + 10, b + 10), at(r + 10, t - 10), at(l - 10, t - 10)];
         c.add_path(&outer, Kind::Subject, true);
         c.reverse = true;
-        c.execute(Op::Union, Fill::Negative, Fill::Negative, &mut self.out);
+    }
+    /// `offset`
+    pub fn offset(&mut self, s: &Shape, delta: f32) -> Shape {
+        let raw = self.each_offset(s, delta, true);
+        if delta > 0.0 {
+            return self.fill(&raw, Fill::NonZero);
+        }
+        if raw.ends.is_empty() {
+            return raw;
+        }
+        self.frame(&raw);
+        self.clipper.execute(Op::Union, Fill::Negative, Fill::Negative, &mut self.out);
         let mut s = Shape::default();
         self.out.iter().skip(1).for_each(|(_, p)| s.push(p));
         s

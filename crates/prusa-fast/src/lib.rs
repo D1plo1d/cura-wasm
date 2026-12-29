@@ -10,4 +10,7 @@ mod ffi;
 mod geo;
 mod math;
 pub mod offset;
+pub mod ops;
+pub mod par;
+pub mod slices;
 pub mod walls;

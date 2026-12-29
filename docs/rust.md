@@ -1,0 +1,40 @@
+# PrusaSlicer in Rust: where it stands
+
+All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its own C++ and 70,000 of libraries, so it goes piece by piece. The slicer works all the time, and each piece gives the same files to the byte before the next one starts.
+
+| | Piece | C++ lines | State |
+|---|---|---|---|
+| 1 | Clipper: cutting and offsetting outlines | 3,600 | Done, but for the version that carries heights along |
+| 2 | Arachne walls, and the Voronoi diagrams under them | 5,000 | Done, but for outlines that need turning (left to the C++) |
+| 3 | From the mesh to layers (`TriangleMeshSlicer`) | 2,100 | Done: `slices.rs` |
+| 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | |
+| 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `Feature`) | 5,000 | |
+| 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | |
+| 7 | Infill | 8,700 | |
+| 8 | Supports: grid, snug, organic | 8,300 | |
+| 9 | Skirt, brim, wipe tower | 5,000 | |
+| 10 | Seams, and the way from one line to the next | 7,500 | |
+| 11 | G-code: writing it, cooling, pressure, and reading it again for times | 12,000 | |
+| 12 | Settings, profiles, and the language in start codes | 14,000 | |
+| 13 | Files: STL, OBJ, 3MF, binary G-code; meshes | 9,000 | |
+| 14 | What stands around it (`prusa/src`), threads, and the last of the C++ libraries | | |
+
+## How a piece is moved
+
+1. Its functions get a counterpart in `crates/prusa-fast`, called with plain lists: `ffi.rs` there, `prusa/src/fast_more.h` on the side of C++.
+2. `prusa/src/in_rust.cpp` stands for the C++ file, which is no longer compiled. With `cmake -DCOMPARE=ON` both are, every call goes to both, and the program stops where they differ.
+3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`.
+4. Then the ordinary build is held against PrusaSlicer itself, natively and in WebAssembly, as on every change.
+
+As more is in Rust, whole stages call each other there, and the lists in between go away.
+
+## What it takes to be the same to the bit
+
+- **`std::sort`** of GNU's library leaves equals in an order of its own, and results depend on it. `boostvoronoi::utils::sort` does the same. Where no two are equal any sort will do, which is faster.
+- **`std::unordered_multimap`** gives equals last in, first out.
+- **Eigen** adds up a turn and shift as `t + ((a + b) + c)`. A `dot` of three floats is `a + (b + c)`, one of three doubles `(a + b) + c`.
+- **Numbers too large** for an `int` become the lowest one, as on x86 (`geo::whole32`).
+- **Coordinates** are 32-bit nanometres and wrap around.
+- **`sin`, `atan2`** and the like come from the C library of the build, which for WebAssembly is glibc's (`prusa/libm`).
+- **Order in threads:** where the original leaves the order to chance, `same-each-time.patch` settles it in the original too.
+- **Stack:** Safari has little, so nothing may call itself once for each point of an outline.

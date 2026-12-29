@@ -1,0 +1,232 @@
+//! PrusaSlicer's `ClipperUtils`: joining, cutting and growing outlines, with what comes out in the same order.
+
+use crate::clipper::{Fill, Kind, Op, Outlines, Pt};
+use crate::walls::{Shape, Tools};
+
+/// `ExPolygons`: outlines, each with its holes after it
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Islands {
+    pub shape: Shape,
+    /// Which outlines are holes
+    pub hole: Vec<u8>,
+}
+impl Islands {
+    /// `PolyTreeToExPolygons` for what is in `root`, or for all with -1
+    fn of(tree: &Outlines, root: i32) -> Islands {
+        let mut inside: Vec<Vec<usize>> = vec![vec![]; tree.heads.len() + 1];
+        for (i, h) in tree.heads.iter().enumerate() {
+            inside[(h.parent + 1) as usize].push(i);
+        }
+        let paths: Vec<&[Pt]> = tree.iter().map(|(_, p)| p).collect();
+        let mut out = Islands::default();
+        fn put(i: usize, inside: &[Vec<usize>], paths: &[&[Pt]], out: &mut Islands) {
+            out.push(paths[i], 0);
+            for &h in &inside[i + 1] {
+                out.push(paths[h], 1);
+            }
+            for &h in &inside[i + 1] {
+                for &k in &inside[h + 1] {
+                    put(k, inside, paths, out);
+                }
+            }
+        }
+        for &i in &inside[(root + 1) as usize] {
+            put(i, &inside, &paths, &mut out);
+        }
+        out
+    }
+    pub fn push(&mut self, p: &[Pt], hole: u8) {
+        self.shape.push(p);
+        self.hole.push(hole);
+    }
+    pub fn append(&mut self, o: &Islands) {
+        o.shape.iter().zip(&o.hole).for_each(|(p, h)| self.push(p, *h));
+    }
+    pub fn is_empty(&self) -> bool {
+        self.hole.is_empty()
+    }
+    /// The numbers of the outlines of each island
+    pub fn each(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            let from = at;
+            if from == self.hole.len() {
+                return None;
+            }
+            at += 1;
+            while self.hole.get(at) == Some(&1) {
+                at += 1;
+            }
+            Some(from..at)
+        })
+    }
+}
+
+impl Tools {
+    /// `clipper_do` with outlines for a result
+    pub fn cut(&mut self, op: Op, subject: &Shape, clip: &Shape, fill: Fill) -> Shape {
+        self.start(subject, clip);
+        self.clipper.execute(op, fill, fill, &mut self.out);
+        Shape::of(&self.out)
+    }
+    fn start(&mut self, subject: &Shape, clip: &Shape) {
+        self.clipper.clear();
+        for (s, kind) in [(subject, Kind::Subject), (clip, Kind::Clip)] {
+            for p in s.iter() {
+                self.clipper.add_path(p, kind, true);
+            }
+        }
+    }
+    /// `clipper_union` with islands for a result
+    fn union_tree(&mut self, s: &Shape, fill: Fill) -> Islands {
+        self.start(s, &Shape::default());
+        self.clipper.execute_tree(Op::Union, fill, fill, &mut self.out);
+        Islands::of(&self.out, -1)
+    }
+    /// `_clipper_ex`
+    pub fn cut_ex(&mut self, op: Op, subject: &Shape, clip: &Shape, fill: Fill) -> Islands {
+        let s = self.cut(op, subject, clip, fill);
+        if s.ends.is_empty() {
+            return Islands::default();
+        }
+        self.union_tree(&s, fill)
+    }
+    pub fn union_ex(&mut self, s: &Shape, fill: Fill) -> Islands {
+        self.cut_ex(Op::Union, s, &Shape::default(), fill)
+    }
+
+    /// `offset_expolygon_inner`. Says whether anything is left.
+    fn grow_island(&mut self, s: &Islands, r: std::ops::Range<usize>, delta: f32, out: &mut Shape) -> bool {
+        let mut one = Shape::default();
+        one.push(s.shape.get(r.start));
+        let outer = self.each_offset(&one, delta, false);
+        if outer.ends.is_empty() {
+            return false;
+        }
+        let mut holes = Shape::default();
+        r.skip(1).for_each(|k| holes.push(s.shape.get(k)));
+        let holes = if holes.ends.is_empty() { holes } else { self.each_offset(&holes, -delta, false) };
+        if holes.ends.is_empty() {
+            outer.iter().for_each(|p| out.push(p));
+        } else if delta < 0.0 {
+            let left = self.cut(Op::Difference, &outer, &holes, Fill::NonZero);
+            left.iter().for_each(|p| out.push(p));
+            return !left.ends.is_empty();
+        } else {
+            outer.iter().for_each(|p| out.push(p));
+            for p in holes.iter() {
+                let at = out.points.len();
+                out.push(p);
+                out.points[at..].reverse();
+            }
+        }
+        true
+    }
+    /// `expolygons_offset_raw`
+    fn grow_raw(&mut self, s: &Islands, delta: f32) -> (Shape, usize) {
+        let mut out = Shape::default();
+        let count = s.each().filter(|r| self.grow_island(s, r.clone(), delta, &mut out)).count();
+        (out, count)
+    }
+    /// `offset_ex`
+    pub fn offset_ex(&mut self, s: &Islands, delta: f32) -> Islands {
+        let raw = self.grow_raw(s, delta).0;
+        self.union_tree(&raw, Fill::NonZero)
+    }
+    /// `offset2_ex`
+    pub fn offset2_ex(&mut self, s: &Islands, first: f32, then: f32) -> Islands {
+        let (raw, count) = self.grow_raw(s, first);
+        let s = if count > 1 && first > 0.0 { self.fill(&raw, Fill::NonZero) } else { raw };
+        let raw = self.each_offset(&s, then, true);
+        if then > 0.0 {
+            return self.union_tree(&raw, Fill::NonZero);
+        }
+        if raw.ends.is_empty() {
+            return Islands::default();
+        }
+        self.frame(&raw);
+        self.clipper.execute_tree(Op::Union, Fill::Negative, Fill::Negative, &mut self.out);
+        // `RemoveOutermostPolygon`
+        let mut outside = (0..self.out.heads.len()).filter(|&i| self.out.heads[i].parent == -1);
+        match (outside.next(), outside.next()) {
+            (Some(frame), None) => Islands::of(&self.out, frame as i32),
+            _ => Islands::default(),
+        }
+    }
+    /// `ExPolygon::simplify` for each
+    pub fn simplify_ex(&mut self, s: &Islands, tolerance: f64) -> Islands {
+        let mut out = Islands::default();
+        for r in s.each() {
+            let mut few = Shape::default();
+            for k in r {
+                let p = s.shape.get(k);
+                let mut p = p.to_vec();
+                p.push(p[0]);
+                let mut p = douglas_peucker(&p, tolerance);
+                p.pop();
+                few.push(&p);
+            }
+            self.start(&few, &Shape::default());
+            self.clipper.strict = true;
+            self.clipper.execute(Op::Union, Fill::NonZero, Fill::NonZero, &mut self.out);
+            let simple = Shape::of(&self.out);
+            out.append(&self.union_ex(&simple, Fill::NonZero));
+        }
+        out
+    }
+}
+
+/// Leaves out points that are near the line between those that stay.
+pub fn douglas_peucker(src: &[Pt], tolerance: f64) -> Vec<Pt> {
+    let most = (tolerance * tolerance) as i64;
+    if src.len() < 3 {
+        return src.to_vec();
+    }
+    let sub = |a: Pt, b: Pt| (a.x.wrapping_sub(b.x) as i64, a.y.wrapping_sub(b.y) as i64);
+    let sq = |v: (i64, i64)| v.0 * v.0 + v.1 * v.1;
+    let mut out = vec![src[0]];
+    let (mut anchor, mut floater) = (0, src.len() - 1);
+    let mut stack = vec![floater];
+    loop {
+        let mut furthest = anchor;
+        let mut far = None;
+        let (a, f) = (src[anchor], src[floater]);
+        let v = sub(f, a);
+        let l2 = sq(v);
+        for (i, &p) in src.iter().enumerate().take(floater).skip(anchor + 1) {
+            let va = sub(p, a);
+            let t = va.0 * v.0 + va.1 * v.1;
+            let d = if l2 == 0 || t <= 0 {
+                sq(va)
+            } else if t >= l2 {
+                sq(sub(p, f))
+            } else {
+                let dt = t as f64 / l2 as f64;
+                if dt <= 0.0 {
+                    sq(va)
+                } else if dt >= 1.0 {
+                    sq(sub(p, f))
+                } else {
+                    let w = ((dt * v.0 as f64) as i64, (dt * v.1 as f64) as i64);
+                    sq((w.0 - va.0, w.1 - va.1))
+                }
+            };
+            if far.is_none_or(|m| d > m) {
+                far = Some(d);
+                furthest = i;
+            }
+        }
+        if far.is_none_or(|d| d <= most) {
+            out.push(f);
+            anchor = floater;
+            stack.pop();
+            match stack.last() {
+                Some(&f) => floater = f,
+                None => return out,
+            }
+        } else {
+            floater = furthest;
+            stack.push(floater);
+        }
+    }
+}

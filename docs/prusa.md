@@ -8,7 +8,7 @@ This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/
 | `prusa/patches/nothing-kept.patch` | A print keeps nothing for the next one: PrusaSlicer has values that stay as the first print of the program had them |
 | `prusa/patches/same-each-time.patch` | Where the original gives something else each time, one of its answers, always the same (below) |
 | `prusa/patches/faster.patch`, `patches/boost` | Calls to the parts in Rust, and the same results sooner: what nothing asks for is left out, and results that come up again are looked up |
-| `crates/prusa-fast` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them |
+| `crates/prusa-fast` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them, and `prusa/src/in_rust.cpp` stands for files that are Rust as a whole |
 | `prusa/shim/tbb*` | One pool of threads for all prints in place of oneTBB |
 | `prusa/shim/memo.h` | Where results are kept, under all that goes into them |
 | `prusa/shim/wasm` | GCC's sorting, hash tables and random numbers, whose order ends up in the G-code |
@@ -17,13 +17,16 @@ This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/
 
 ## The parts in Rust
 
-All of it is to become Rust, one piece after the other. Each has to give the same files to the byte before the next one starts, so that the slicer works all the time and a mistake shows in the piece that made it.
+All of it is to become Rust, one piece after the other: [rust.md](rust.md) has the plan. Each has to give the same files to the byte before the next one starts, so that the slicer works all the time and a mistake shows in the piece that made it.
 
 | | |
 |---|---|
 | `clipper.rs`, `offset.rs` | Clipper: cutting, joining and offsetting outlines. The version that also carries heights along (`ClipperLib_Z`) is still C++ |
 | `diagram.rs`, `vendor/boostvoronoi` | The Voronoi diagram of an outline, and whether it is sound. PrusaSlicer turns an outline a little and tries again where it is not; that is left to the C++ |
 | `arachne.rs`, `beading.rs`, `walls.rs` | From an outline to its walls: PrusaSlicer's `WallToolPaths` |
+| `slices.rs` | From a mesh to the outlines of its layers: `TriangleMeshSlicer` |
+| `ops.rs` | `ClipperUtils`: joining, cutting and growing islands with holes in them |
+| `par.rs` | Work for all cores, on the threads that C++ has |
 | `deep.rs` | Whether anything is left of an area if it gets smaller, without making it smaller |
 
 ## What was compared, and with what

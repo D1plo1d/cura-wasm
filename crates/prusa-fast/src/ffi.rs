@@ -4,6 +4,7 @@ use crate::arachne::Junction;
 use crate::beading::Strategy;
 use crate::clipper::{Clipper, Fill, Head, Kind, Op, Pt};
 use crate::offset::{Line, Offset};
+use crate::slices::{self, Layer, Mesh};
 use crate::walls::{Settings, Shape, Tools, Walls};
 use std::cell::RefCell;
 
@@ -237,4 +238,97 @@ pub unsafe extern "C" fn fast_walls(points: *const Pt, ends: *const u32, count: 
 pub unsafe extern "C" fn fast_deeper(points: *const Pt, ends: *const u32, count: usize, d: f64) -> i32 {
     let ends = list(ends, count);
     crate::deep::deeper(list(points, ends.last().map_or(0, |e| *e as usize)), ends, d) as i32
+}
+
+#[repr(C)]
+pub struct FastMesh {
+    corners: *const slices::V3,
+    faces: *const slices::Face,
+    /// For each face, or nothing
+    colors: *const u8,
+    corner_count: usize,
+    face_count: usize,
+}
+impl FastMesh {
+    /// # Safety
+    /// The lists have to be as long as they say.
+    unsafe fn mesh(&self) -> Mesh<'_> {
+        Mesh {
+            corners: list(self.corners, self.corner_count),
+            faces: list(self.faces, self.face_count),
+            colors: list(self.colors, if self.colors.is_null() { 0 } else { self.face_count }),
+        }
+    }
+}
+
+/// A layer: `count` outlines, whose points stand one after the other
+#[repr(C)]
+pub struct FastLayer {
+    points: *const Pt,
+    ends: *const u32,
+    holes: *const u8,
+    colors: *const u8,
+    count: usize,
+}
+
+/// `slice_mesh`, or with `islands` `slice_mesh_ex`. `one`: as for a single layer. `fast_layers_free` has to follow.
+///
+/// # Safety
+/// The mesh has to be as large as it says, and `zs` has to have `count` heights.
+#[no_mangle]
+pub unsafe extern "C" fn fast_slice(
+    mesh: *const FastMesh,
+    zs: *const f32,
+    count: usize,
+    s: *const slices::Settings,
+    islands: i32,
+    one: i32,
+) -> *mut Vec<Layer> {
+    let (mesh, zs, s) = ((*mesh).mesh(), list(zs, count), &*s);
+    Box::into_raw(Box::new(if one != 0 {
+        zs.iter().map(|z| slices::outlines_at(&mesh, *z, s)).collect()
+    } else if islands != 0 {
+        slices::islands_of(&mesh, zs, s)
+    } else {
+        slices::outlines_of(&mesh, zs, s)
+    }))
+}
+/// `slice_mesh_slabs`: `count` layers of what looks up if `top`, and then as many of what looks down if `bottom`
+///
+/// # Safety
+/// As `fast_slice`
+#[no_mangle]
+pub unsafe extern "C" fn fast_slabs(
+    mesh: *const FastMesh,
+    zs: *const f32,
+    count: usize,
+    place: *const slices::Place,
+    top: i32,
+    bottom: i32,
+) -> *mut Vec<Layer> {
+    let all = slices::slabs(&(*mesh).mesh(), list(zs, count), &*place, top != 0, bottom != 0);
+    let layer = |shape: Shape| {
+        let hole = vec![0; shape.ends.len()];
+        Layer { islands: crate::ops::Islands { shape, hole }, colors: vec![] }
+    };
+    Box::into_raw(Box::new(all.into_iter().flatten().map(layer).collect()))
+}
+/// # Safety
+/// `all` has to be from `fast_slice` or `fast_slabs`, and have that layer.
+#[no_mangle]
+pub unsafe extern "C" fn fast_layer(all: *const Vec<Layer>, k: usize) -> FastLayer {
+    let l = &(&*all)[k];
+    FastLayer {
+        points: l.islands.shape.points.as_ptr(),
+        ends: l.islands.shape.ends.as_ptr(),
+        holes: l.islands.hole.as_ptr(),
+        colors: l.colors.as_ptr(),
+        count: l.islands.hole.len(),
+    }
+}
+/// # Safety
+/// `all` has to be from `fast_slice` or `fast_slabs`, and nobody may use it afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn fast_layers_free(all: *mut Vec<Layer>) {
+    drop(Box::from_raw(all));
 }
