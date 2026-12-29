@@ -6,6 +6,7 @@
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
+#include <thread>
 
 #include "tbb/all.h"
 
@@ -226,7 +227,8 @@ json Slicer::slice(const json &job)
         for (size_t k = 0; k < all.size(); ++k) tasks.push_back({n, k, {}, {}});
     std::vector<std::atomic<float>> far(tasks.size());
     // One print after the other has all cores for its shapes, and finds those that the ones before it had too. The next one
-    // starts while the file of the last is written.
+    // starts while the file of the last is written, on another thread: one print within the other would take more stack than
+    // Safari has.
     // Those with the same layers have much in common, others nothing, so they go after each other.
     std::vector<std::string> alike;
     for (const Task &t : tasks) {
@@ -249,34 +251,37 @@ json Slicer::slice(const json &job)
     };
     if (tasks.size() > 1) memo::lasting.open(MOST_KEPT / 4);
     std::function<void(size_t)> from = [&](size_t at) {
-        if (at == tasks.size()) return;
-        // 2: the first of some, 1: one more of them, 0: one of its own kind
-        tell();
-        if (group[at] == 2) memo::store.open(MOST_KEPT); else if (group[at] == 0) memo::store.close();
-        const size_t i = line[at];
-        Task &t = tasks[i];
-        bool  next = false;
-        try {
-            const Ready &r = all[t.setup];
-            Model        model;
-            fill(model, m_setups[t.setup], r, turns[t.turn]);
-            if (watch) watch(i, model, r.config);
-            t.made = prusa::slice(model, r.config, [&](float p) {
-                far[i] = p;
-                further(std::accumulate(far.begin(), far.end(), 0.f, [](float a, const std::atomic<float> &b) { return a + b.load(); }) / float(far.size()));
-                return stop == 0;
-            }, true, [&](const std::function<void()> &write) {
-                next = true;
-                std::exception_ptr wrong;
-                tbb::own_each(2, [&](size_t k) {
-                    if (k == 1) return from(at + 1);
-                    try { write(); } catch (...) { wrong = std::current_exception(); }
-                }, true);
-                if (wrong) std::rethrow_exception(wrong);
-            });
-            far[i] = 1;
-        } catch (const std::exception &e) { t.wrong = e.what()[0] ? e.what() : "This could not be sliced."; }
-        if (!next) from(at + 1);
+        for (bool next = false; at < tasks.size() && !next; ++at) {
+            // 2: the first of some, 1: one more of them, 0: one of its own kind
+            tell();
+            if (group[at] == 2) memo::store.open(MOST_KEPT); else if (group[at] == 0) memo::store.close();
+            const size_t i = line[at];
+            Task &t = tasks[i];
+            try {
+                const Ready &r = all[t.setup];
+                Model        model;
+                fill(model, m_setups[t.setup], r, turns[t.turn]);
+                if (watch) watch(i, model, r.config);
+                t.made = prusa::slice(model, r.config, [&](float p) {
+                    far[i] = p;
+                    further(std::accumulate(far.begin(), far.end(), 0.f, [](float a, const std::atomic<float> &b) { return a + b.load(); }) / float(far.size()));
+                    return stop == 0;
+                }, true, [&](const std::function<void()> &write) {
+                    std::exception_ptr wrong;
+                    const auto me = std::this_thread::get_id();
+                    tbb::own_each(2, [&](size_t k) {
+                        if (k == 0) {
+                            try { write(); } catch (...) { wrong = std::current_exception(); }
+                        } else if (std::this_thread::get_id() != me) {
+                            next = true;
+                            from(at + 1);
+                        }
+                    }, true);
+                    if (wrong) std::rethrow_exception(wrong);
+                });
+                far[i] = 1;
+            } catch (const std::exception &e) { t.wrong = e.what()[0] ? e.what() : "This could not be sliced."; }
+        }
     };
     from(0);
     tell();
