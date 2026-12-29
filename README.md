@@ -10,7 +10,7 @@
 - **The same G-code as CuraEngine 5.14.0**, down to the byte: walls, seams, skins, infill, supports (trees too), brims, rafts, bridging, travel, speeds, cooling and temperatures. See [below](#the-same-g-code).
 - **Several extruders, settings for single models, blocks that change a part of a model, and painting** seams, supports and filaments onto it. The same G-code as Cura's here too.
 - **A file for each model**, to be printed one after the other or on several printers at once.
-- **Files for several kinds of printers at once**, for a queue that only later knows which one prints it. All of them fit into [one small file](#g-code-for-several-printers).
+- **Files for several kinds of printers at once**, for a queue that only later knows which one prints it. Some can be sliced with Cura and others with PrusaSlicer. All of them fit into [one small file](#g-code-for-several-printers).
 - **Conveyor belt printers**, which Cura does not have: Creality CR-30, IdeaFormer IR3 V2, and a general one to adjust.
 - **Phones and desktops**, light and dark, and without a network once it has been opened.
 
@@ -137,6 +137,8 @@ Binary G-code as some printers read it compresses each file by itself, much as a
 
 Sending the model and its settings, and slicing once the printer is known, would take about as much room (3.7 MB for Benchy, 0.8 MB for the bunny), but needs a browser or a computer at that moment. A printer can read its own part from such a file by itself: the reader needs no operating system and 120 to 230 kB of memory for the prints above, goes from start to end, and can begin at any of the parts, which are a few layers each. A damaged part is refused before a line of it is printed. `cura-cli split` takes a file apart again.
 
+**A set can have printers of both slicers in it.** Each printer keeps its slicer, with that slicer's profile and settings. The app slices with one engine after the other and puts all files into one `.printpack`. They are the same as from either slicer alone: `web/test/app.mjs` compares them, painted models included. Files from the two have hardly a line in common, and PrusaSlicer writes its numbers in another way than the format is made for, so these are not as small: 1.1 MB for 5.3 MB of G-code from two printers of each. A setting that a single model has in one slicer does not exist for the other, and the list of printers says so.
+
 ## Use the slicer in another app
 
 `engine.js` is the whole interface. It starts its own workers and needs the five `cura*` files and `data/` beside it. `new Engine("prusa")` is PrusaSlicer, with the same calls: it needs the five `prusa*` files, `pack_web.wasm` and `prusa/`, `open` takes `{}`, and settings and profiles have PrusaSlicer's names.
@@ -175,7 +177,7 @@ for (const f of files) if (!f.error) await e.call("gcode", f.file);     // f.tit
 
 `role` says what a model is there for if it is not to be printed: `change` for other settings inside it, `fill` for other infill, `support` to be printed as a support, `block` to keep supports out. `clear` says whether the bed has to be cleared after each file, or whether the head stays away from the models that are done, in the order of the list. Every file still homes the printer first.
 
-`await e.call("others", [{ printer, quality, nozzles: [{ material }], changes }])` adds printers, each with its definition from `data/printers`. An object can have `places` instead of `place`, one for each printer. The files then come for each of them, and `await e.call("bundle", group)` gives those of one print (`f.group`) as one `.printpack`. `paintable` and `picture` are for painted models: see `worker.js` and `paint.js`.
+`await e.call("others", [{ printer, quality, nozzles: [{ material }], changes }])` adds printers, each with its definition from `data/printers`. An object can have `places` instead of `place`, one for each printer. The files then come for each of them, and `await e.call("bundle", group)` gives those of one print (`f.group`) as one `.printpack`. For one with files of both slicers, `await e.call("parts", group)` gives what goes in from each, and `await prusa.call("pack", [...a, ...b])` puts it together. `side.js` is how the app keeps two engines. `paintable` and `picture` are for painted models: see `worker.js` and `paint.js`.
 
 `about` has the print's `time` in seconds, `grams`, `filament` in mm, `layers`, `warnings`, and the path for a preview. `await e.call("note", true)` before slicing adds comments with the nozzle and the material for a print queue, which Cura's own G-code does not have. `e.progress` goes from 0 to 1 while it slices, and `e.stop()` stops it. `describe` gives the printer's nozzles, qualities and every setting with its value, limits and whether it applies. `data/printers.json` lists the printers.
 

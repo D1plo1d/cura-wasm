@@ -14,10 +14,11 @@ export class Scene {
 
     /** `like`: an object to copy the turn and size of */
     add(model, name, like) {
+        // `own`: its settings, `kept`: those that it has for the other slicer, by its name,
         // `role`: what it is there for if it is no model, `lift`: how far above the bed, `on`: the model it belongs to
         const o = {
             id: ++count, model, name, spin: like?.spin ?? still, scale: like?.scale ?? [1, 1, 1], x: 0, y: 0,
-            nozzle: like?.nozzle ?? 0, own: { ...like?.own }, role: like?.role ?? "", lift: like?.lift ?? 0, on: like?.on ?? null,
+            nozzle: like?.nozzle ?? 0, own: { ...like?.own }, kept: { ...like?.kept }, role: like?.role ?? "", lift: like?.lift ?? 0, on: like?.on ?? null,
         };
         this.fit(o);
         const [x, y] = this.room(o);

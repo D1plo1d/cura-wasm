@@ -56,6 +56,10 @@ const wasm_bindgen = (() => {
         note_material() {}
         describe(about) { return JSON.stringify(call("describe", JSON.parse(about))); }
         add_model(name, bytes) { return texts([name], (n) => given(bytes, (at) => answer(m._prusa_add(n, at, bytes.length)))); }
+        add_painted(name, corners, places, width, height) {
+            const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+            return texts([name], (n) => given(bytes(corners), (c) => given(bytes(places), (p) => answer(m._prusa_add_painted(n, c, corners.length / 3, p, width, height)))));
+        }
         triangles(id) { return data(Float32Array, 0, id); }
         remove_model(id) { call("remove", id); }
         #size;
@@ -71,11 +75,18 @@ const wasm_bindgen = (() => {
         path(file) { return data(Float32Array, 3, file); }
         path_layers(file) { return data(Uint32Array, 4, file); }
         gcode(file) { return data(Uint8Array, 2, file); }
-        bundle(group) {
-            const p = new WebAssembly.Instance(packer, {}).exports, give = (bytes) => { const at = p.give(bytes.length); new Uint8Array(p.memory.buffer).set(bytes, at); };
-            for (const f of call("bundle", group)) {
-                for (const t of [f.name, JSON.stringify(f.about)]) give(new TextEncoder().encode(t));
-                give(data(Uint8Array, 5, f.file));
+        /** What a `.printpack` needs of each file of a print, for `pack` */
+        parts(group) {
+            return call("bundle", group).map(({ file, name, about }) => ({ file, name, about: JSON.stringify(about), gcode: data(Uint8Array, 5, file), flow: new Float64Array(), areas: new Float64Array() }));
+        }
+        bundle(group) { return Slicer.pack(this.parts(group)); }
+        /** Files of any slicer in one */
+        static pack(files) {
+            const p = new WebAssembly.Instance(packer, {}).exports;
+            const give = (a) => { const at = p.give(a.byteLength); new Uint8Array(p.memory.buffer).set(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), at); };
+            for (const f of files) {
+                for (const t of [f.name, f.about]) give(new TextEncoder().encode(t));
+                for (const a of [f.gcode, f.flow, f.areas]) give(a);
             }
             const size = p.pack(), at = p.made();
             return new Uint8Array(p.memory.buffer).slice(at, at + size);

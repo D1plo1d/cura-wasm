@@ -46,6 +46,8 @@ const calls = {
         const id = slicer.add_model(name, new Uint8Array(data));
         return { id, triangles: slicer.triangles(id) };
     },
+    /** A model that can be painted, as the other slicer made it */
+    addPainted: ({ name, triangles, places, width, height }) => slicer.add_painted(name, triangles, places, width, height),
     remove(id) { slicer.remove_model(id); },
     /** Makes another model that can be painted. `places`: where each corner is on its picture, from 0 to 1 */
     paintable(from) {
@@ -66,13 +68,19 @@ const calls = {
     gcode(file = 0) { return slicer.gcode(file); },
     /** A print's G-code for all printers in one small file */
     bundle(group) { return slicer.bundle(group); },
+    /** What `pack` needs of each file of a print */
+    parts(group) {
+        const list = slicer.parts(group);
+        return typeof list !== "string" ? list
+            : JSON.parse(list).map((p) => ({ ...p, gcode: slicer.gcode(p.file), flow: slicer.flow(p.file), areas: slicer.areas(p.file) }));
+    },
+    /** One small file with those of both slicers. Only PrusaSlicer's worker has this. */
+    pack: (parts) => wasm.Slicer.pack(parts),
 };
 
 const buffers = (v) => {
     const list = [];
-    for (const x of ArrayBuffer.isView(v) ? [v] : v && typeof v === "object" ? Object.values(v) : []) {
-        if (ArrayBuffer.isView(x) && x.buffer instanceof ArrayBuffer) list.push(x.buffer);
-    }
+    if (ArrayBuffer.isView(v)) { if (v.buffer instanceof ArrayBuffer) list.push(v.buffer); } else if (v && typeof v === "object") for (const x of Object.values(v)) list.push(...buffers(x));
     return list;
 };
 

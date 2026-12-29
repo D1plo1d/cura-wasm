@@ -18,9 +18,14 @@ using Slic3r::Transform3d;
 // A model as it was loaded: an object with one volume and no place
 struct Shape {
     std::shared_ptr<Slic3r::Model> model;
+    // Its corners just as they were in the file. The engine moves the model to the middle, and moving it back is not always
+    // the same to the last bit.
+    std::vector<Slic3r::Vec3f>     corners;
     // What is painted on it, a text for each triangle as in a project file: supports, seam, filament
     std::vector<std::string> paint[3];
 
+    // Takes the triangles over.
+    void put(const std::string &name, const std::string &path, Slic3r::TriangleMesh &&mesh);
     const Slic3r::ModelObject &object() const { return *model->objects.front(); }
     const Slic3r::ModelVolume &volume() const { return *object().volumes.front(); }
 };

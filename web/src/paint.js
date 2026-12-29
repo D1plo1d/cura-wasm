@@ -40,7 +40,7 @@ export class Painter {
     clear() {
         const { data } = this.picture, keep = 255 & ~KINDS[this.kind].mask;
         for (let i = 0; i < data.length; i++) data[i] &= keep;
-        this.picture.changed = true;
+        this.picture.state++;
         this.view.showPicture(this.object.model);
     }
 
@@ -87,7 +87,7 @@ export class Painter {
                 for (let u = Math.floor(ua / TILE); u <= Math.floor(ub / TILE); u++) this.#dirty.add(v * 1024 + u);
             }
         }
-        p.changed = true;
+        p.state++;
         this.#due ??= requestAnimationFrame(() => {
             this.#due = null;
             const boxes = [...this.#dirty].map((k) => {

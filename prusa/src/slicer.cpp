@@ -36,16 +36,27 @@ unsigned Slicer::add(const std::string &name, const char *data, size_t size)
 
 std::vector<float> Slicer::triangles(unsigned id) const
 {
-    const auto &v = m_things.at(id).shape->volume();
-    const Vec3f by = v.get_offset().cast<float>();
+    const Shape       &s = *m_things.at(id).shape;
     std::vector<float> out;
-    out.reserve(v.mesh().its.indices.size() * 9);
-    for (const auto &t : v.mesh().its.indices)
-        for (int k = 0; k < 3; ++k) {
-            const Vec3f p = v.mesh().its.vertices[t[k]] + by;
-            out.insert(out.end(), {p.x(), p.y(), p.z()});
-        }
+    out.reserve(s.volume().mesh().its.indices.size() * 9);
+    for (const auto &t : s.volume().mesh().its.indices)
+        for (int k = 0; k < 3; ++k) out.insert(out.end(), {s.corners[t[k]].x(), s.corners[t[k]].y(), s.corners[t[k]].z()});
     return out;
+}
+unsigned Slicer::add_painted(const std::string &name, const float *corners, size_t count, const float *places, size_t width, size_t height)
+{
+    auto p = std::make_shared<Picture>();
+    p->width  = width;
+    p->height = height;
+    p->at.resize(count);
+    std::vector<Vec3f> all(count);
+    for (size_t i = 0; i < count; ++i) {
+        all[i]   = {corners[i * 3], corners[i * 3 + 1], corners[i * 3 + 2]};
+        p->at[i] = {places[i * 2], places[i * 2 + 1]};
+    }
+    p->dots.assign(width * height, 0);
+    m_things[m_next] = {joined(all, name, name), name, p};
+    return m_next++;
 }
 std::vector<float> Slicer::places(unsigned id) const
 {

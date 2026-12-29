@@ -107,29 +107,37 @@ pub fn pack(files: &[File]) -> Vec<u8> {
     file
 }
 
-const LAYER: &[u8] = b";LAYER:";
+/// Which layer begins with a line. Cura numbers them. PrusaSlicer does not, so they are counted.
+struct Layers(i64);
+impl Layers {
+    fn begins(&mut self, line: &[u8]) -> Option<i64> {
+        if line == b";LAYER_CHANGE" {
+            self.0 += 1;
+            return Some(self.0 - 1);
+        }
+        core::str::from_utf8(line.strip_prefix(b";LAYER:")?).ok()?.parse().ok()
+    }
+}
 
 /// The layers that begin a new part: before one of the files has too much in it. Those with thinner layers have more.
-fn cuts<'a>(files: &[File<'a>]) -> Vec<&'a [u8]> {
-    let layers = |f: &File<'a>| -> Vec<(&'a [u8], usize)> {
-        let (mut out, mut at) = (Vec::new(), 0);
+fn cuts(files: &[File]) -> Vec<i64> {
+    let layers = |f: &File| -> Vec<(i64, usize)> {
+        let (mut out, mut at, mut layers) = (Vec::new(), 0, Layers(0));
         for line in f.gcode.split(|b| *b == b'\n') {
-            if line.starts_with(LAYER) {
-                out.push((line, at));
-            }
+            out.extend(layers.begins(line).map(|n| (n, at)));
             at += line.len() + 1;
         }
         out
     };
     let all: Vec<_> = files.iter().map(layers).collect();
-    let where_: Vec<HashMap<&[u8], usize>> = all.iter().map(|l| l.iter().rev().copied().collect()).collect();
+    let where_: Vec<HashMap<i64, usize>> = all.iter().map(|l| l.iter().rev().copied().collect()).collect();
     let mut last = std::vec![0; files.len()];
     let mut out = Vec::new();
-    for (line, _) in all.iter().max_by_key(|l| l.len()).into_iter().flatten() {
-        let here: Vec<Option<usize>> = where_.iter().map(|w| w.get(line).copied()).collect();
+    for (layer, _) in all.iter().max_by_key(|l| l.len()).into_iter().flatten() {
+        let here: Vec<Option<usize>> = where_.iter().map(|w| w.get(layer).copied()).collect();
         if here.iter().zip(&last).any(|(h, l)| h.is_some_and(|h| h > l + PART)) {
             here.iter().zip(&mut last).for_each(|(h, l)| *l = h.unwrap_or(*l));
-            out.push(*line);
+            out.push(*layer);
         }
     }
     out
@@ -194,7 +202,7 @@ fn read(line: &[u8]) -> Option<(bool, Option<u32>, Option<P>, Option<i32>, Optio
     Some((draws, f, to, z, e))
 }
 
-fn pieces(f: &File, cuts: &[&[u8]]) -> Vec<Read> {
+fn pieces(f: &File, cuts: &[i64]) -> Vec<Read> {
     let mut out = Vec::new();
     let mut s = State::default();
     let mut piece = Read { from: 0, to: 0, state: s, ops: Vec::new() };
@@ -202,6 +210,7 @@ fn pieces(f: &File, cuts: &[&[u8]]) -> Vec<Read> {
     let mut flow = 0.0f64;
     let mut at = 0;
     let mut text = Vec::new();
+    let mut layers = Layers(0);
     // What the lines have no numbers for goes out as it is. A last line without an end cannot be told from one with it.
     let whole = f.gcode.strip_suffix(b"\n").unwrap_or(f.gcode);
     for line in whole.split(|b| *b == b'\n') {
@@ -209,8 +218,8 @@ fn pieces(f: &File, cuts: &[&[u8]]) -> Vec<Read> {
             flow = next.1;
         }
         // Parts that do not exist for this printer stay empty.
-        if line.starts_with(LAYER) {
-            if let Some(k) = cuts.iter().skip(out.len()).position(|c| *c == line) {
+        if let Some(n) = layers.begins(line) {
+            if let Some(k) = cuts.iter().skip(out.len()).position(|c| *c == n) {
                 for _ in 0..=k {
                     piece.to = at;
                     let next = Read { from: at, to: at, state: s, ops: Vec::new() };
@@ -607,6 +616,25 @@ mod tests {
         let p = pack(&files(&g));
         for part in &Pack::new(&p).unwrap().parts {
             assert!(part.own.iter().all(|o| o.gcode < PART + 20_000));
+        }
+    }
+
+    /// PrusaSlicer's files say otherwise where a layer begins. They go together with Cura's.
+    #[test]
+    fn of_several_slicers() {
+        let line = |k: usize| format!("G1 X{k} Y{}.5 E.0{}\n", k * k % 91, 100 + k % 37);
+        let layer =
+            |l: usize| format!(";LAYER_CHANGE\n;Z:{}\nG1 Z{} F720\n", l, l) + &(0..900).map(line).collect::<String>();
+        let g = [file(0), (0..60).map(layer).collect(), file(1)];
+        let p = pack(&files(&g));
+        let read = Pack::new(&p).unwrap();
+        for (k, g) in g.iter().enumerate() {
+            assert!(read.unpack(&p, k).unwrap() == g.as_bytes(), "{k}");
+            let parts: Vec<usize> = read.parts.iter().map(|p| p.own[k].gcode).collect();
+            assert!(
+                parts.iter().filter(|n| **n > 0).count() > 2 && parts.iter().all(|n| *n < PART + 60_000),
+                "{parts:?}"
+            );
         }
     }
 
