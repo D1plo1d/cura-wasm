@@ -482,6 +482,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "prusa-fast"
+version = "0.1.0"
+dependencies = [
+ "boostvoronoi",
+ "smallvec",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"

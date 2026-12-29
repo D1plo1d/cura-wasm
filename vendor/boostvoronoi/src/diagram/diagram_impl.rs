@@ -10,6 +10,7 @@
 // Ported from C++ boost 1.76.0 to Rust in 2020/2021, 2025 by Eadf (github.com/eadf)
 
 use super::{Cell, CellIndex, Diagram, Edge, EdgeIndex, SourceIndex, Vertex, VertexIndex};
+use crate::circle_event::CircleEventQueue;
 use crate::{InputType, tln};
 
 impl SourceIndex {
@@ -60,9 +61,23 @@ impl Diagram {
         );
     }
 
+    /// Works the ends of an edge out as Boost does, if they are so close that it may matter whether they are the same.
+    fn settle<I: InputType>(&mut self, edge: EdgeIndex, events: &mut CircleEventQueue<I>) {
+        let (Some(a), Some(b)) = (self.edge_get_vertex0_(edge), self.edge_get_vertex1_(edge)) else { return };
+        let (p, q) = (&self.vertices_[a.usize()], &self.vertices_[b.usize()]);
+        let near = |a: f64, b: f64| (a - b).abs() <= p.error_ + q.error_ + (a.abs() + b.abs()) * 3e-14;
+        if p.error_ + q.error_ > 0.0 && near(p.x_, q.x_) && near(p.y_, q.y_) {
+            for v in [a, b] {
+                let v = &mut self.vertices_[v.usize()];
+                (v.x_, v.y_) = events.exact(v.event_ as usize);
+                v.error_ = 0.0;
+            }
+        }
+    }
+
     /// Make sure the diagram is consistent. Removes degenerate edges, connects incident
     /// edges etc. etc
-    pub(crate) fn finish(&mut self) {
+    pub(crate) fn finish<I: InputType>(&mut self, whole: bool, events: &mut CircleEventQueue<I>) {
         // Remove degenerate edges.
         #[cfg(feature = "console_debug")]
         self.debug_print_edges("b4 degenerate");
@@ -74,13 +89,16 @@ impl Diagram {
 
             //let mut edges_to_erase: Vec<usize> = Vec::new();
             while it.u32() < edges_end {
+                if !whole {
+                    self.settle(it, events);
+                }
                 let is_equal = {
                     let v1 = self.edge_get_vertex0_(it).and_then(|v| self.vertex_(v));
                     let v2 = self.edge_get_vertex1_(it).and_then(|v| self.vertex_(v));
                     //tln!("looking at edge:{}, v1={:?}, v2={:?}", it, v1, v2);
                     v1.is_some()
                         && v2.is_some()
-                        && v1.unwrap().vertex_equality_predicate_eq(v2.unwrap())
+                        && v1.unwrap().vertex_equality_predicate_eq(v2.unwrap(), whole)
                 };
 
                 if is_equal {
@@ -135,7 +153,7 @@ impl Diagram {
         // Set up incident edge pointers for cells and vertices.
         for edge_it in self.decoupled_edges_iter() {
             if let Some(cell) = self.edge_get_cell_(edge_it) {
-                if self.cell_get_incident_edge_(cell).is_none() {
+                if !whole || self.cell_get_incident_edge_(cell).is_none() {
                     self.cell_set_incident_edge_(cell, Some(edge_it));
                 }
             }

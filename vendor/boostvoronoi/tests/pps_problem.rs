@@ -1,820 +1,146 @@
-use boostvoronoi::prelude as BV;
+//! Diagrams where this port used to throw away events that Boost keeps. What is expected here is what Boost 1.84 gives, to the
+//! last bit, wrong vertices included: results of programs that use Boost depend on them.
+
 use boostvoronoi::prelude::*;
 
-use std::io::{BufReader, Cursor};
-
-mod common;
-use common::almost_equal;
-
-type I = i64;
-
-#[test]
-fn pps_problem_1() -> Result<(), BvError> {
-    let output: Diagram = {
-        let input = r#"0
-3
--5138 -5149 -5038 -5142
--5042 -5069 -5165 -5162
--5011 -5195 -5404 -5134
-"#;
-        let br = BufReader::new(Cursor::new(input));
-        let (points, segments) = read_boost_input_buffer::<I, _>(br)?;
-        Builder::<I>::default()
-            .with_vertices(points.iter())?
-            .with_segments(segments.iter())?
-            .build()?
-    };
-
-    assert_eq!(output.cells().len(), 9);
-    let cell = output.cells()[0];
-    assert_eq!(cell.id(), 0);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[1];
-    assert_eq!(cell.id(), 1);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[2];
-    assert_eq!(cell.id(), 2);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[3];
-    assert_eq!(cell.id(), 3);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[4];
-    assert_eq!(cell.id(), 4);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[5];
-    assert_eq!(cell.id(), 5);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[6];
-    assert_eq!(cell.id(), 6);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[7];
-    assert_eq!(cell.id(), 7);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[8];
-    assert_eq!(cell.id(), 8);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    assert_eq!(output.vertices().len(), 12);
-    assert_eq!(output.edges().len(), 40);
-    let v = output.vertices()[0];
-    assert!(almost_equal(v.x(), -5161.8029011, v.y(), -5166.2284211));
-    assert_eq!(v.get_incident_edge().unwrap(), 7);
-    let v = output.vertices()[1];
-    assert!(almost_equal(v.x(), -5182.8168392, v.y(), -5138.4357933));
-    assert_eq!(v.get_incident_edge().unwrap(), 9);
-    let v = output.vertices()[2];
-    assert!(almost_equal(v.x(), -5138.2247187, v.y(), -5145.7897328));
-    assert_eq!(v.get_incident_edge().unwrap(), 15);
-    let v = output.vertices()[3];
-    assert!(almost_equal(v.x(), -5142.4025686, v.y(), -5161.3427932));
-    assert_eq!(v.get_incident_edge().unwrap(), 17);
-    let v = output.vertices()[4];
-    assert!(almost_equal(v.x(), -5137.0815829, v.y(), -5162.1202444));
-    assert_eq!(v.get_incident_edge().unwrap(), 19);
-    let v = output.vertices()[5];
-    assert!(almost_equal(v.x(), -5036.2947365, v.y(), -5166.3609069));
-    assert_eq!(v.get_incident_edge().unwrap(), 25);
-    let v = output.vertices()[6];
-    assert!(almost_equal(v.x(), -5040.3041060, v.y(), -5109.0842007));
-    assert_eq!(v.get_incident_edge().unwrap(), 29);
-    let v = output.vertices()[7];
-    assert!(almost_equal(v.x(), -5015.4207571, v.y(), -5104.1531922));
-    assert_eq!(v.get_incident_edge().unwrap(), 31);
-    let v = output.vertices()[8];
-    assert!(almost_equal(v.x(), -5005.3744656, v.y(), -5158.7568033));
-    assert_eq!(v.get_incident_edge().unwrap(), 33);
-    let v = output.vertices()[9];
-    assert!(almost_equal(v.x(), -5279.3601678, v.y(), -4755.0720361));
-    assert_eq!(v.get_incident_edge().unwrap(), 35);
-    let v = output.vertices()[10];
-    assert!(almost_equal(v.x(), -5317.3746719, v.y(), -4575.9056733));
-    assert_eq!(v.get_incident_edge().unwrap(), 37);
-    let v = output.vertices()[11];
-    assert!(almost_equal(v.x(), -4884.0605458, v.y(), -5096.9553724));
-    assert_eq!(v.get_incident_edge().unwrap(), 39);
-    Ok(())
+/// `segments`: three lines, `edges`: how many half-edges there are, `vertices`: place and incident edge of each
+fn check(segments: &[[i32; 4]; 3], edges: usize, vertices: &[(f64, f64, u32)]) {
+    let segments = segments.map(|[a, b, c, d]| Line::new(Point { x: a, y: b }, Point { x: c, y: d }));
+    let d = Builder::<i32>::default().with_segments(segments.iter()).unwrap().build().unwrap();
+    assert_eq!((d.cells().len(), d.edges().len()), (9, edges));
+    assert_eq!(d.vertices().len(), vertices.len());
+    for (v, (x, y, edge)) in d.vertices().iter().zip(vertices) {
+        assert_eq!((v.x(), v.y()), (*x, *y));
+        assert_eq!(v.get_incident_edge().unwrap(), *edge);
+    }
 }
 
 #[test]
-fn pps_problem_2() -> Result<(), BvError> {
-    let output: BV::Diagram = {
-        let input = r#"0
-3
--5205 -5210 -5095 -5152
--5166 -5197 -5099 -5209
--5029 -5002 -5500 -5319
-"#;
-        let br = BufReader::new(Cursor::new(input));
-        let (points, segments) = read_boost_input_buffer::<I, _>(br)?;
-        Builder::<I>::default()
-            .with_vertices(points.iter())?
-            .with_segments(segments.iter())?
-            .build()?
-    };
-
-    assert_eq!(output.cells().len(), 9);
-    let cell = output.cells()[0];
-    assert_eq!(cell.id(), 0);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[1];
-    assert_eq!(cell.id(), 1);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[2];
-    assert_eq!(cell.id(), 2);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[3];
-    assert_eq!(cell.id(), 3);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[4];
-    assert_eq!(cell.id(), 4);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[5];
-    assert_eq!(cell.id(), 5);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[6];
-    assert_eq!(cell.id(), 6);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[7];
-    assert_eq!(cell.id(), 7);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[8];
-    assert_eq!(cell.id(), 8);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    assert_eq!(output.vertices().len(), 12);
-    assert_eq!(output.edges().len(), 40);
-    let v = output.vertices()[0];
-    assert!(almost_equal(v.x(), -5222.3739979, v.y(), -5177.0493144));
-    assert_eq!(v.get_incident_edge().unwrap(), 7);
-    let v = output.vertices()[1];
-    assert!(almost_equal(v.x(), -5165.3404816, v.y(), -5193.3176891));
-    assert_eq!(v.get_incident_edge().unwrap(), 13);
-    let v = output.vertices()[2];
-    assert!(almost_equal(v.x(), -5171.5766569, v.y(), -5228.1363343));
-    assert_eq!(v.get_incident_edge().unwrap(), 15);
-    let v = output.vertices()[3];
-    assert!(almost_equal(v.x(), -5115.4849717, v.y(), -5113.1491916));
-    assert_eq!(v.get_incident_edge().unwrap(), 21);
-    let v = output.vertices()[4];
-    assert!(almost_equal(v.x(), -5161.6211612, v.y(), -5292.2702116));
-    assert_eq!(v.get_incident_edge().unwrap(), 23);
-    let v = output.vertices()[5];
-    assert!(almost_equal(v.x(), -5094.2137357, v.y(), -5182.2766911));
-    assert_eq!(v.get_incident_edge().unwrap(), 25);
-    let v = output.vertices()[6];
-    assert!(almost_equal(v.x(), -5079.3184829, v.y(), -5181.7408082));
-    assert_eq!(v.get_incident_edge().unwrap(), 27);
-    let v = output.vertices()[7];
-    assert!(almost_equal(v.x(), -5149.3525019, v.y(), -5490.1348021));
-    assert_eq!(v.get_incident_edge().unwrap(), 31);
-    let v = output.vertices()[8];
-    assert!(almost_equal(v.x(), -4943.4008205, v.y(), -5129.1836390));
-    assert_eq!(v.get_incident_edge().unwrap(), 33);
-    let v = output.vertices()[9];
-    assert!(almost_equal(v.x(), -5146.2212550, v.y(), -5822.0469693));
-    assert_eq!(v.get_incident_edge().unwrap(), 35);
-    let v = output.vertices()[10];
-    assert!(almost_equal(v.x(), -5136.0921495, v.y(), -5859.6958915));
-    assert_eq!(v.get_incident_edge().unwrap(), 37);
-    let v = output.vertices()[11];
-    assert!(almost_equal(v.x(), -4775.4962049, v.y(), -5203.0616698));
-    assert_eq!(v.get_incident_edge().unwrap(), 39);
-    Ok(())
-}
-
-#[test]
-fn pps_problem_3() -> Result<(), BvError> {
-    let output: BV::Diagram = {
-        let input = r#"0
-3
-759 -242 631 128
-189 -303 843 693
--911 -920 921 853
-"#;
-        let br = BufReader::new(Cursor::new(input));
-        let (points, segments) = read_boost_input_buffer::<I, _>(br)?;
-        Builder::<I>::default()
-            .with_vertices(points.iter())?
-            .with_segments(segments.iter())?
-            .build()?
-    };
-
-    assert_eq!(output.cells().len(), 9);
-    let cell = output.cells()[0];
-    assert_eq!(cell.id(), 0);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[1];
-    assert_eq!(cell.id(), 1);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[2];
-    assert_eq!(cell.id(), 2);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[3];
-    assert_eq!(cell.id(), 3);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[4];
-    assert_eq!(cell.id(), 4);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[5];
-    assert_eq!(cell.id(), 5);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[6];
-    assert_eq!(cell.id(), 6);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[7];
-    assert_eq!(cell.id(), 7);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[8];
-    assert_eq!(cell.id(), 8);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    assert_eq!(output.vertices().len(), 12);
-    assert_eq!(output.edges().len(), 40);
-    let v = output.vertices()[0];
-    assert!(almost_equal(v.x(), 52.9277420, v.y(), -213.6513486));
-    assert_eq!(v.get_incident_edge().unwrap(), 7);
-    let v = output.vertices()[1];
-    assert!(almost_equal(v.x(), 553.0127242, v.y(), 101.0206181));
-    assert_eq!(v.get_incident_edge().unwrap(), 13);
-    let v = output.vertices()[2];
-    assert!(almost_equal(v.x(), 499.0591582, v.y(), -331.9254804));
-    assert_eq!(v.get_incident_edge().unwrap(), 17);
-    let v = output.vertices()[3];
-    assert!(almost_equal(v.x(), 817.3065196, v.y(), 709.8710203));
-    assert_eq!(v.get_incident_edge().unwrap(), 21);
-    let v = output.vertices()[4];
-    assert!(almost_equal(v.x(), 499.0515283, v.y(), -506.5880517));
-    assert_eq!(v.get_incident_edge().unwrap(), 23);
-    let v = output.vertices()[5];
-    assert!(almost_equal(v.x(), 953.4824281, v.y(), 239.5614886));
-    assert_eq!(v.get_incident_edge().unwrap(), 27);
-    let v = output.vertices()[6];
-    assert!(almost_equal(v.x(), 1102.4156925, v.y(), 665.5473499));
-    assert_eq!(v.get_incident_edge().unwrap(), 29);
-    let v = output.vertices()[7];
-    assert!(almost_equal(v.x(), 1669.4370715, v.y(), 150.3395133));
-    assert_eq!(v.get_incident_edge().unwrap(), 31);
-    let v = output.vertices()[8];
-    assert!(almost_equal(v.x(), 1840.4339679, v.y(), 132.1176970));
-    assert_eq!(v.get_incident_edge().unwrap(), 33);
-    let v = output.vertices()[9];
-    assert!(almost_equal(v.x(), 715.4384935, v.y(), -2528.5646114));
-    assert_eq!(v.get_incident_edge().unwrap(), 35);
-    let v = output.vertices()[10];
-    assert!(almost_equal(v.x(), 764.4981726, v.y(), -2651.2536109));
-    assert_eq!(v.get_incident_edge().unwrap(), 37);
-    let v = output.vertices()[11];
-    assert!(almost_equal(v.x(), 2277.1023701, v.y(), 92.8875946));
-    assert_eq!(v.get_incident_edge().unwrap(), 39);
-    Ok(())
-}
-
-#[test]
-fn pps_problem_4() -> Result<(), BvError> {
-    let output: BV::Diagram = {
-        let input = r#"0
-3
-580 -833 552 -566
--671 955 604 -936
-535 -110 412 -549
-"#;
-        let br = BufReader::new(Cursor::new(input));
-        let (points, segments) = read_boost_input_buffer::<I, _>(br)?;
-        Builder::<I>::default()
-            .with_vertices(points.iter())?
-            .with_segments(segments.iter())?
-            .build()?
-    };
-
-    assert_eq!(output.cells().len(), 9);
-    let cell = output.cells()[0];
-    assert_eq!(cell.id(), 0);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[1];
-    assert_eq!(cell.id(), 1);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[2];
-    assert_eq!(cell.id(), 2);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[3];
-    assert_eq!(cell.id(), 3);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[4];
-    assert_eq!(cell.id(), 4);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[5];
-    assert_eq!(cell.id(), 5);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[6];
-    assert_eq!(cell.id(), 6);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[7];
-    assert_eq!(cell.id(), 7);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[8];
-    assert_eq!(cell.id(), 8);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    assert_eq!(output.vertices().len(), 12);
-    assert_eq!(output.edges().len(), 40);
-    let v = output.vertices()[0];
-    assert!(almost_equal(v.x(), 378.5956542, v.y(), -539.6406958));
-    assert_eq!(v.get_incident_edge().unwrap(), 7);
-    let v = output.vertices()[1];
-    assert!(almost_equal(v.x(), 298.5557206, v.y(), -43.7525140));
-    assert_eq!(v.get_incident_edge().unwrap(), 11);
-    let v = output.vertices()[2];
-    assert!(almost_equal(v.x(), 480.6949930, v.y(), -568.2471165));
-    assert_eq!(v.get_incident_edge().unwrap(), 17);
-    let v = output.vertices()[3];
-    assert!(almost_equal(v.x(), 480.0516611, v.y(), -573.5451442));
-    assert_eq!(v.get_incident_edge().unwrap(), 19);
-    let v = output.vertices()[4];
-    assert!(almost_equal(v.x(), 474.5253602, v.y(), -599.8312189));
-    assert_eq!(v.get_incident_edge().unwrap(), 21);
-    let v = output.vertices()[5];
-    assert!(almost_equal(v.x(), 560.0965540, v.y(), -835.0872528));
-    assert_eq!(v.get_incident_edge().unwrap(), 25);
-    let v = output.vertices()[6];
-    assert!(almost_equal(v.x(), 727.0543920, v.y(), -853.0310155));
-    assert_eq!(v.get_incident_edge().unwrap(), 29);
-    let v = output.vertices()[7];
-    assert!(almost_equal(v.x(), 1003.7223326, v.y(), -788.5646992));
-    assert_eq!(v.get_incident_edge().unwrap(), 31);
-    let v = output.vertices()[8];
-    assert!(almost_equal(v.x(), 1254.1922629, v.y(), -311.5048937));
-    assert_eq!(v.get_incident_edge().unwrap(), 33);
-    let v = output.vertices()[9];
-    assert!(almost_equal(v.x(), 1981.7104195, v.y(), 2743.5805314));
-    assert_eq!(v.get_incident_edge().unwrap(), 35);
-    let v = output.vertices()[10];
-    assert!(almost_equal(v.x(), 3930.0577834, v.y(), -211.7467493));
-    assert_eq!(v.get_incident_edge().unwrap(), 37);
-    let v = output.vertices()[11];
-    assert!(almost_equal(v.x(), 4638.9421043, v.y(), -183.0587104));
-    assert_eq!(v.get_incident_edge().unwrap(), 39);
-    Ok(())
-}
-
-#[test]
-fn pps_problem_5() -> Result<(), BvError> {
-    let output: BV::Diagram = {
-        let input = r#"0
-3
-963 -74 -944 707
-694 281 853 211
-326 220 803 441
-"#;
-        let br = BufReader::new(Cursor::new(input));
-        let (points, segments) = read_boost_input_buffer::<I, _>(br)?;
-        Builder::<I>::default()
-            .with_vertices(points.iter())?
-            .with_segments(segments.iter())?
-            .build()?
-    };
-
-    assert_eq!(output.cells().len(), 9);
-    let cell = output.cells()[0];
-    assert_eq!(cell.id(), 0);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[1];
-    assert_eq!(cell.id(), 1);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[2];
-    assert_eq!(cell.id(), 2);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[3];
-    assert_eq!(cell.id(), 3);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[4];
-    assert_eq!(cell.id(), 4);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[5];
-    assert_eq!(cell.id(), 5);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[6];
-    assert_eq!(cell.id(), 6);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[7];
-    assert_eq!(cell.id(), 7);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[8];
-    assert_eq!(cell.id(), 8);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    assert_eq!(output.vertices().len(), 12);
-    assert_eq!(output.edges().len(), 40);
-    let v = output.vertices()[0];
-    assert!(almost_equal(v.x(), 333.6679379, v.y(), 203.4497449));
-    assert_eq!(v.get_incident_edge().unwrap(), 7);
-    let v = output.vertices()[1];
-    assert!(almost_equal(v.x(), 285.6930020, v.y(), 306.9974573));
-    assert_eq!(v.get_incident_edge().unwrap(), 9);
-    let v = output.vertices()[2];
-    assert!(almost_equal(v.x(), 594.5600917, v.y(), 209.3420269));
-    assert_eq!(v.get_incident_edge().unwrap(), 15);
-    let v = output.vertices()[3];
-    assert!(almost_equal(v.x(), 648.3465444, v.y(), 177.3014365));
-    assert_eq!(v.get_incident_edge().unwrap(), 17);
-    let v = output.vertices()[4];
-    assert!(almost_equal(v.x(), 718.1008817, v.y(), 335.7434313));
-    assert_eq!(v.get_incident_edge().unwrap(), 19);
-    let v = output.vertices()[5];
-    assert!(almost_equal(v.x(), 808.2569812, v.y(), 109.3694288));
-    assert_eq!(v.get_incident_edge().unwrap(), 25);
-    let v = output.vertices()[6];
-    assert!(almost_equal(v.x(), 851.1762530, v.y(), 337.0177706));
-    assert_eq!(v.get_incident_edge().unwrap(), 29);
-    let v = output.vertices()[7];
-    assert!(almost_equal(v.x(), 911.6332023, v.y(), 344.1811309));
-    assert_eq!(v.get_incident_edge().unwrap(), 31);
-    let v = output.vertices()[8];
-    assert!(almost_equal(v.x(), 1042.6429352, v.y(), 120.4674487));
-    assert_eq!(v.get_incident_edge().unwrap(), 33);
-    let v = output.vertices()[9];
-    assert!(almost_equal(v.x(), 256.0019816, v.y(), 1621.6246822));
-    assert_eq!(v.get_incident_edge().unwrap(), 35);
-    let v = output.vertices()[10];
-    assert!(almost_equal(v.x(), 478.6761312, v.y(), 4180.8071476));
-    assert_eq!(v.get_incident_edge().unwrap(), 37);
-    let v = output.vertices()[11];
-    assert!(almost_equal(v.x(), 2538.6900452, v.y(), 697.8891403));
-    assert_eq!(v.get_incident_edge().unwrap(), 39);
-    Ok(())
-}
-
-#[test]
-fn pps_problem_6() -> Result<(), BvError> {
-    let output: BV::Diagram = {
-        let input = r#"0
-3
-415 -54 955 703
-976 38 -916 -467
-909 424 962 401
-"#;
-        let br = BufReader::new(Cursor::new(input));
-        let (points, segments) = read_boost_input_buffer::<I, _>(br)?;
-        Builder::<I>::default()
-            .with_vertices(points.iter())?
-            .with_segments(segments.iter())?
-            .build()?
-    };
-
-    assert_eq!(output.cells().len(), 9);
-    let cell = output.cells()[0];
-    assert_eq!(cell.id(), 0);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[1];
-    assert_eq!(cell.id(), 1);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[2];
-    assert_eq!(cell.id(), 2);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[3];
-    assert_eq!(cell.id(), 3);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[4];
-    assert_eq!(cell.id(), 4);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[5];
-    assert_eq!(cell.id(), 5);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[6];
-    assert_eq!(cell.id(), 6);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[7];
-    assert_eq!(cell.id(), 7);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[8];
-    assert_eq!(cell.id(), 8);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    assert_eq!(output.vertices().len(), 12);
-    assert_eq!(output.edges().len(), 40);
-    let v = output.vertices()[0];
-    assert!(almost_equal(v.x(), 216.6564884, v.y(), 87.4867851));
-    assert_eq!(v.get_incident_edge().unwrap(), 7);
-    let v = output.vertices()[1];
-    assert!(almost_equal(v.x(), 440.6431061, v.y(), -72.2923082));
-    assert_eq!(v.get_incident_edge().unwrap(), 9);
-    let v = output.vertices()[2];
-    assert!(almost_equal(v.x(), 846.3323599, v.y(), 279.5919598));
-    assert_eq!(v.get_incident_edge().unwrap(), 21);
-    let v = output.vertices()[3];
-    assert!(almost_equal(v.x(), 950.0315350, v.y(), 518.5509284));
-    assert_eq!(v.get_incident_edge().unwrap(), 23);
-    let v = output.vertices()[4];
-    assert!(almost_equal(v.x(), 862.8079517, v.y(), 220.2615401));
-    assert_eq!(v.get_incident_edge().unwrap(), 25);
-    let v = output.vertices()[5];
-    assert!(almost_equal(v.x(), 882.9167375, v.y(), 218.7646559));
-    assert_eq!(v.get_incident_edge().unwrap(), 27);
-    let v = output.vertices()[6];
-    assert!(almost_equal(v.x(), 927.9775252, v.y(), 217.9178660));
-    assert_eq!(v.get_incident_edge().unwrap(), 29);
-    let v = output.vertices()[7];
-    assert!(almost_equal(v.x(), 1021.6423352, v.y(), 538.4366855));
-    assert_eq!(v.get_incident_edge().unwrap(), 31);
-    let v = output.vertices()[8];
-    assert!(almost_equal(v.x(), 1160.1280771, v.y(), 556.6734985));
-    assert_eq!(v.get_incident_edge().unwrap(), 33);
-    let v = output.vertices()[9];
-    assert!(almost_equal(v.x(), -1348.6705305, v.y(), 2346.3052661));
-    assert_eq!(v.get_incident_edge().unwrap(), 35);
-    let v = output.vertices()[10];
-    assert!(almost_equal(v.x(), -1885.0838893, v.y(), 3163.7063734));
-    assert_eq!(v.get_incident_edge().unwrap(), 37);
-    let v = output.vertices()[11];
-    assert!(almost_equal(v.x(), 22591.5995851, v.y(), 1053.4294606));
-    assert_eq!(v.get_incident_edge().unwrap(), 39);
-    Ok(())
-}
-
-#[test]
-fn pps_problem_7() -> Result<(), BvError> {
-    let output: BV::Diagram = {
-        let input = r#"0
-3
-365 113 741 366
-768 -67 601 187
--814 662 817 -285
-"#;
-        let br = BufReader::new(Cursor::new(input));
-        let (points, segments) = read_boost_input_buffer::<I, _>(br)?;
-        Builder::<I>::default()
-            .with_vertices(points.iter())?
-            .with_segments(segments.iter())?
-            .build()?
-    };
-    assert_eq!(output.cells().len(), 9);
-    let cell = output.cells()[0];
-    assert_eq!(cell.id(), 0);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[1];
-    assert_eq!(cell.id(), 1);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[2];
-    assert_eq!(cell.id(), 2);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[3];
-    assert_eq!(cell.id(), 3);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[4];
-    assert_eq!(cell.id(), 4);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[5];
-    assert_eq!(cell.id(), 5);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert_eq!(_cat, SourceCategory::Segment);
-    assert!(!cell.is_degenerate());
-    assert!(!cell.contains_point());
-    assert!(cell.contains_segment());
-    let cell = output.cells()[6];
-    assert_eq!(cell.id(), 6);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[7];
-    assert_eq!(cell.id(), 7);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    let cell = output.cells()[8];
-    assert_eq!(cell.id(), 8);
-    let (_source_index, _cat) = cell.source_index_2();
-    assert!(!cell.is_degenerate());
-    assert!(cell.contains_point());
-    assert!(!cell.contains_segment());
-    assert_eq!(output.vertices().len(), 12);
-    assert_eq!(output.edges().len(), 40);
-    let v = output.vertices()[0];
-    assert!(almost_equal(v.x(), 248.7208934, v.y(), 285.8100556));
-    assert_eq!(v.get_incident_edge().unwrap(), 7);
-    let v = output.vertices()[1];
-    assert!(almost_equal(v.x(), 410.5368053, v.y(), 45.3247478));
-    assert_eq!(v.get_incident_edge().unwrap(), 9);
-    let v = output.vertices()[2];
-    assert!(almost_equal(v.x(), 542.8345857, v.y(), 148.7573851));
-    assert_eq!(v.get_incident_edge().unwrap(), 15);
-    let v = output.vertices()[3];
-    assert!(almost_equal(v.x(), 522.7827325, v.y(), 49.0434072));
-    assert_eq!(v.get_incident_edge().unwrap(), 17);
-    let v = output.vertices()[4];
-    assert!(almost_equal(v.x(), 660.4201120, v.y(), 226.0675540));
-    assert_eq!(v.get_incident_edge().unwrap(), 19);
-    let v = output.vertices()[5];
-    assert!(almost_equal(v.x(), 695.7078595, v.y(), -114.5306593));
-    assert_eq!(v.get_incident_edge().unwrap(), 25);
-    let v = output.vertices()[6];
-    assert!(almost_equal(v.x(), 893.4648396, v.y(), -153.3060682));
-    assert_eq!(v.get_incident_edge().unwrap(), 29);
-    let v = output.vertices()[7];
-    assert!(almost_equal(v.x(), 862.5002096, v.y(), 185.4305185));
-    assert_eq!(v.get_incident_edge().unwrap(), 31);
-    let v = output.vertices()[8];
-    assert!(almost_equal(v.x(), 220.4336065, v.y(), 1139.6480788));
-    assert_eq!(v.get_incident_edge().unwrap(), 33);
-    let v = output.vertices()[9];
-    assert!(almost_equal(v.x(), 1133.2038256, v.y(), 173.1143263));
-    assert_eq!(v.get_incident_edge().unwrap(), 35);
-    let v = output.vertices()[10];
-    assert!(almost_equal(v.x(), 384.6363162, v.y(), 2726.3884179));
-    assert_eq!(v.get_incident_edge().unwrap(), 37);
-    let v = output.vertices()[11];
-    assert!(almost_equal(v.x(), 2811.2146957, v.y(), 277.7477986));
-    assert_eq!(v.get_incident_edge().unwrap(), 39);
-    Ok(())
+fn as_boost() {
+    check(
+        &[[-5138, -5149, -5038, -5142], [-5042, -5069, -5165, -5162], [-5011, -5195, -5404, -5134]],
+        40,
+        &[
+            (-5161.802901121381, -5166.228421097528, 7),
+            (-5182.816839186765, -5138.435793333633, 9),
+            (-5138.224718706797, -5145.789732760038, 15),
+            (-5142.402568561176, -5161.342793161587, 17),
+            (-5137.081582889342, -5162.120244437981, 19),
+            (-5036.294736519538, -5166.360906863744, 25),
+            (-5040.304105950944, -5109.084200700782, 29),
+            (-5015.420757138274, -5104.153192171961, 31),
+            (-5005.374465644875, -5158.75680325305, 33),
+            (-5279.360167817639, -4755.072036112155, 35),
+            (-4942.551419514833, -5100.160351754237, 37),
+            (-5190.90386820978, -3761.101970597435, 39),
+        ],
+    );
+    check(
+        &[[-5205, -5210, -5095, -5152], [-5166, -5197, -5099, -5209], [-5029, -5002, -5500, -5319]],
+        40,
+        &[
+            (-5222.37399788015, -5177.049314365232, 7),
+            (-5165.340481635915, -5193.317689133862, 13),
+            (-5171.576656882556, -5228.136334260936, 15),
+            (-5115.48497170391, -5113.149191596034, 21),
+            (-5161.621161176577, -5292.270211561663, 23),
+            (-5094.213735718338, -5182.276691094053, 25),
+            (-5079.318482941371, -5181.74080821464, 27),
+            (-5149.352501867065, -5490.134802091113, 31),
+            (-4943.40082046332, -5129.183638996139, 33),
+            (-5146.22125500635, -5822.046969326902, 35),
+            (-4815.3791090109735, -5200.262869543089, 37),
+            (-4888.304999195624, -6227.859133687259, 39),
+        ],
+    );
+    check(
+        &[[759, -242, 631, 128], [189, -303, 843, 693], [-911, -920, 921, 853]],
+        40,
+        &[
+            (52.92774196912338, -213.6513486423762, 7),
+            (553.0127242239607, 101.02061810991076, 13),
+            (499.05915821263415, -331.9254804021157, 17),
+            (817.3065195914313, 709.8710202682773, 21),
+            (499.0515283445681, -506.58805174432484, 23),
+            (953.4824280690908, 239.56148862930706, 27),
+            (1102.4156924547556, 665.5473499283066, 29),
+            (1669.4370714640302, 150.3395133157875, 31),
+            (1840.4339678959936, 132.11769700185727, 33),
+            (715.4384934986401, -2528.5646113807356, 35),
+            (1921.6843037547767, 124.81820158780616, 37),
+            (31601.62483368427, -34514.545231421085, 39),
+        ],
+    );
+    check(
+        &[[580, -833, 552, -566], [-671, 955, 604, -936], [535, -110, 412, -549]],
+        40,
+        &[
+            (378.59565419456135, -539.6406958221663, 7),
+            (298.55572063051994, -43.75251398076072, 11),
+            (480.69499299774986, -568.247116489119, 17),
+            (480.05166106655105, -573.5451441578149, 19),
+            (474.5253601958799, -599.8312189245532, 21),
+            (560.0965539578301, -835.0872527684674, 25),
+            (727.0543919665818, -853.0310154640974, 29),
+            (1003.7223325766174, -788.5646992054484, 31),
+            (1254.1922629069568, -311.5048937074161, 33),
+            (2332.7522142595208, -271.2954218368161, 35),
+            (5840.630533484677, -11.387060158910328, 37),
+            (8973.87580941465, 7458.023086728546, 39),
+        ],
+    );
+    check(
+        &[[963, -74, -944, 707], [694, 281, 853, 211], [326, 220, 803, 441]],
+        40,
+        &[
+            (333.66793788570635, 203.44974492542138, 7),
+            (285.693001954276, 306.9974573204087, 9),
+            (594.5600917306821, 209.34202686069477, 15),
+            (648.3465443790991, 177.30143651823968, 17),
+            (718.1008817241183, 335.74343134478306, 19),
+            (808.256981232887, 109.36942880041529, 25),
+            (851.1762530337121, 337.017770601445, 29),
+            (911.6332022981554, 344.1811309343816, 31),
+            (1042.6429351923687, 120.46744867073878, 33),
+            (256.0019816041214, 1621.624682239068, 35),
+            (1526.044126269569, 477.74872310208025, 37),
+            (2021.733934678803, 7948.555202858485, 39),
+        ],
+    );
+    check(
+        &[[415, -54, 955, 703], [976, 38, -916, -467], [909, 424, 962, 401]],
+        40,
+        &[
+            (216.65648835913606, 87.48678505424905, 7),
+            (440.64310608362143, -72.29230817061499, 9),
+            (846.3323599118372, 279.5919597968422, 21),
+            (950.0315349710006, 518.5509284114365, 23),
+            (862.8079517126394, 220.26154013472407, 25),
+            (882.9167374510913, 218.7646558655585, 27),
+            (927.9775251993901, 217.91786598565142, 29),
+            (1021.642335217132, 538.4366855003476, 31),
+            (1160.1280771355098, 556.6734984766509, 33),
+            (-1348.670530453342, 2346.3052661093852, 35),
+            (1340.7557270650216, 560.8602320842886, 37),
+            (-2473.617421807669, 5368.6676476437815, 39),
+        ],
+    );
+    check(
+        &[[365, 113, 741, 366], [768, -67, 601, 187], [-814, 662, 817, -285]],
+        40,
+        &[
+            (248.7208934257488, 285.8100556202311, 7),
+            (410.5368053083062, 45.32474784220101, 9),
+            (542.83458570089, 148.75738508680558, 15),
+            (522.7827324884925, 49.04340718897554, 17),
+            (660.420112008935, 226.06755395863058, 19),
+            (695.7078594699707, -114.53065932486176, 25),
+            (893.4648396435446, -153.30606815351524, 29),
+            (862.5002096186485, 185.43051851141593, 31),
+            (220.43360652413452, 1139.6480788416022, 33),
+            (1133.2038256458834, 173.11432631048234, 35),
+            (1453.1684805685832, 193.06593296847979, 37),
+            (3833.109467742718, 8665.627816144006, 39),
+        ],
+    );
 }

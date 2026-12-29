@@ -45,7 +45,7 @@ if(EMSCRIPTEN)
 endif()
 
 # In front of everything: what stands in for TBB and Boost.Log
-include_directories(BEFORE shim)
+include_directories(BEFORE shim src)
 include_directories(${CMAKE_CURRENT_BINARY_DIR}/gen ${P}/src ${L})
 include_directories(SYSTEM ${D}/boost/inc ${D}/eigen ${D}/cereal/include ${D}/json/include ${D}/qhull/src ${D}/heatshrink/inc ${D}/zlib ${CMAKE_CURRENT_BINARY_DIR}/zlib
     ${D}/bgcode/src ${D}/bgcode/src/LibBGCode ${D}/nanosvg/inc
@@ -89,6 +89,28 @@ if(EMSCRIPTEN)
     set_source_files_properties(src/alloc.cpp PROPERTIES COMPILE_OPTIONS "-fno-builtin")
     set_source_files_properties(libm/glibc.cpp PROPERTIES COMPILE_OPTIONS "-fno-builtin;-ffp-contract=off;-Wno-c++11-narrowing")
 endif()
+# The parts in Rust
+set(CARGO ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/rust)
+set(CRATE --release --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml -p prusa-fast --lib)
+if(EMSCRIPTEN)
+    # The standard library has to be made for threads too.
+    set(FEATURES +simd128,+bulk-memory,+mutable-globals,+sign-ext)
+    if(THREADS)
+        string(APPEND FEATURES ,+atomics)
+    endif()
+    set(FAST ${CMAKE_CURRENT_BINARY_DIR}/rust/wasm32-unknown-emscripten/release/libprusa_fast.a)
+    set(CARGO ${CARGO} RUSTC_BOOTSTRAP=1 CARGO_PROFILE_RELEASE_PANIC=abort "RUSTFLAGS=-C target-feature=${FEATURES}" cargo rustc ${CRATE} --crate-type staticlib --target wasm32-unknown-emscripten
+        -Zbuild-std=std,panic_abort)
+else()
+    set(FAST ${CMAKE_CURRENT_BINARY_DIR}/rust/release/libprusa_fast.a)
+    set(CARGO ${CARGO} cargo rustc ${CRATE} --crate-type staticlib)
+endif()
+file(GLOB_RECURSE RUST CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../crates/prusa-fast/src/*.rs ${CMAKE_CURRENT_SOURCE_DIR}/../vendor/boostvoronoi/src/*.rs)
+add_custom_command(OUTPUT ${FAST} DEPENDS ${RUST} ../crates/prusa-fast/Cargo.toml COMMAND ${CARGO} USES_TERMINAL)
+add_custom_target(fast DEPENDS ${FAST})
+add_dependencies(own fast)
+target_link_libraries(own ${FAST})
+
 find_package(Threads REQUIRED)
 add_executable(prusa-cli src/cli.cpp src/pack.cpp)
 target_link_libraries(prusa-cli own core own libs)

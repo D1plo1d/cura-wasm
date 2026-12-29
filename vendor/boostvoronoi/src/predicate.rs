@@ -584,6 +584,7 @@ pub(crate) mod circle_formation_predicate {
         site3: &SiteEvent<I>,
         bisector_node: vb::BeachLineIndex,
         how: How,
+        whole: bool,
     ) -> Option<CircleEvent> {
         let circle = if !site1.is_segment() {
             if !site2.is_segment() {
@@ -596,7 +597,7 @@ pub(crate) mod circle_formation_predicate {
                         site1.point0(),
                         site2.point0(),
                         site3.point0(),
-                        CircleEvent::new(bisector_node),
+                        CircleEvent::new(bisector_node, whole),
                         how,
                     )
                 } else {
@@ -614,7 +615,7 @@ pub(crate) mod circle_formation_predicate {
                         site2.point0(),
                         site3,
                         SiteIndex::Three,
-                        CircleEvent::new(bisector_node),
+                        CircleEvent::new(bisector_node, whole),
                         how,
                     )
                 }
@@ -633,7 +634,7 @@ pub(crate) mod circle_formation_predicate {
                     site3.point0(),
                     site2,
                     SiteIndex::Two,
-                    CircleEvent::new(bisector_node),
+                    CircleEvent::new(bisector_node, whole),
                         how,
                 )
             } else {
@@ -646,7 +647,7 @@ pub(crate) mod circle_formation_predicate {
                     site2,
                     site3,
                     SiteIndex::One,
-                    CircleEvent::new(bisector_node),
+                    CircleEvent::new(bisector_node, whole),
                         how,
                 )
             }
@@ -666,7 +667,7 @@ pub(crate) mod circle_formation_predicate {
                     site3.point0(),
                     site1,
                     SiteIndex::One,
-                    CircleEvent::new(bisector_node),
+                    CircleEvent::new(bisector_node, whole),
                         how,
                 )
             } else {
@@ -679,7 +680,7 @@ pub(crate) mod circle_formation_predicate {
                     site1,
                     site3,
                     SiteIndex::Two,
-                    CircleEvent::new(bisector_node),
+                    CircleEvent::new(bisector_node, whole),
                         how,
                 )
             }
@@ -693,7 +694,7 @@ pub(crate) mod circle_formation_predicate {
                 site1,
                 site2,
                 SiteIndex::Three,
-                CircleEvent::new(bisector_node),
+                CircleEvent::new(bisector_node, whole),
                         how,
             )
         } else {
@@ -701,7 +702,7 @@ pub(crate) mod circle_formation_predicate {
             if !circle_existence::sss::<I>(site1, site2, site3) {
                 return None;
             }
-            lazy_circle_formation::sss::<I>(site1, site2, site3, CircleEvent::new(bisector_node), how)
+            lazy_circle_formation::sss::<I>(site1, site2, site3, CircleEvent::new(bisector_node, whole), how)
         };
 
         if let Some(circle) = circle.as_ref() {
@@ -711,7 +712,7 @@ pub(crate) mod circle_formation_predicate {
                     s.is_segment() && s.is_vertical() && (near(s.y0()) || near(s.y1()))
                 };
                 if at(site1) || at(site2) || at(site3) {
-                    return circle_formation(site1, site2, site3, bisector_node, How::Exact);
+                    return circle_formation(site1, site2, site3, bisector_node, How::Exact, whole);
                 }
             }
             if lies_outside_vertical_segment(circle, site1)

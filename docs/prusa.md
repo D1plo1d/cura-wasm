@@ -1,18 +1,30 @@
 # PrusaSlicer's engine in the browser
 
-This is PrusaSlicer 2.9.8's own C++, compiled to WebAssembly, and not a port to Rust as Cura's is. `prusa/get.sh` fetches the source from Prusa's repository and applies `prusa/patches`; nothing of it is kept in this repository. Around it stand small replacements for what a browser has no use for or does otherwise.
+This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/prusa-fast`; the rest is its own C++, compiled to WebAssembly. `prusa/get.sh` fetches the source from Prusa's repository and applies `prusa/patches`; nothing of it is kept in this repository. Around it stand small replacements for what a browser has no use for or does otherwise.
 
 | | |
 |---|---|
 | `prusa/patches/hashes-of-64-bits.patch` | Hash tables have the same order as on a 64-bit computer |
 | `prusa/patches/nothing-kept.patch` | A print keeps nothing for the next one: PrusaSlicer has values that stay as the first print of the program had them |
 | `prusa/patches/same-each-time.patch` | Where the original gives something else each time, one of its answers, always the same (below) |
-| `prusa/patches/faster.patch`, `patches/boost` | The same results sooner: exact numbers with less copying, and results that come up again are looked up |
+| `prusa/patches/faster.patch`, `patches/boost` | Calls to the parts in Rust, and the same results sooner: what nothing asks for is left out, and results that come up again are looked up |
+| `crates/prusa-fast` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them |
 | `prusa/shim/tbb*` | One pool of threads for all prints in place of oneTBB |
 | `prusa/shim/memo.h` | Where results are kept, under all that goes into them |
 | `prusa/shim/wasm` | GCC's sorting, hash tables and random numbers, whose order ends up in the G-code |
 | `prusa/libm` | glibc's sine, power and so on, taken from its source: other libraries differ in the last digit, and a corner then goes to another micron |
 | `prusa/src` | What the page calls: printers and profiles, models, painting, several printers at once, the list of settings |
+
+## The parts in Rust
+
+All of it is to become Rust, one piece after the other. Each has to give the same files to the byte before the next one starts, so that the slicer works all the time and a mistake shows in the piece that made it.
+
+| | |
+|---|---|
+| `clipper.rs`, `offset.rs` | Clipper: cutting, joining and offsetting outlines. The version that also carries heights along (`ClipperLib_Z`) is still C++ |
+| `diagram.rs`, `vendor/boostvoronoi` | The Voronoi diagram of an outline, and whether it is sound. PrusaSlicer turns an outline a little and tries again where it is not; that is left to the C++ |
+| `arachne.rs`, `beading.rs`, `walls.rs` | From an outline to its walls: PrusaSlicer's `WallToolPaths` |
+| `deep.rs` | Whether anything is left of an area if it gets smaller, without making it smaller |
 
 ## What was compared, and with what
 

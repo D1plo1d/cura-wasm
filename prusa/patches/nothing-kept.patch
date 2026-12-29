@@ -299,7 +299,7 @@ index a96a6ef..5a71d0c 100644
  
  } // namespace Slic3r
 diff --git a/src/libslic3r/PrintObjectSlice.cpp b/src/libslic3r/PrintObjectSlice.cpp
-index 2059589..d300223 100644
+index 2059589..968819e 100644
 --- a/src/libslic3r/PrintObjectSlice.cpp
 +++ b/src/libslic3r/PrintObjectSlice.cpp
 @@ -85,7 +85,25 @@ static std::vector<ExPolygons> slice_volume(
@@ -328,7 +328,24 @@ index 2059589..d300223 100644
              throw_on_cancel_callback();
          }
      }
-@@ -1004,7 +1022,7 @@ void PrintObject::slice_volumes()
+@@ -564,15 +582,7 @@ void PrintObject::slice()
+                 layer.backup_untyped_slices();
+             }
+         });
+-    // Interlink the lslices into a Z graph.
+-    tbb::parallel_for(
+-        tbb::blocked_range<size_t>(1, m_layers.size()),
+-        [this](const tbb::blocked_range<size_t> &range) {
+-            for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
+-                m_print->throw_if_canceled();
+-                Layer::build_up_down_graph(*m_layers[layer_idx - 1], *m_layers[layer_idx]);
+-            }
+-        });
++    // Without build_up_down_graph(), whose graph only generate_support_spots() looks at
+     if (m_layers.empty())
+         throw Slic3r::SlicingError("No layers were detected. You might want to repair your STL file(s) or check their size or thickness and retry.\n");    
+     this->set_done(posSlice);
+@@ -1004,7 +1014,7 @@ void PrintObject::slice_volumes()
  	                    if (xy_compensation_scaled < 0.f || elfoot > 0.f) {
  	                        // Apply the negative XY compensation.
  	                        Polygons trimming;

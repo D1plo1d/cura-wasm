@@ -10,6 +10,8 @@
 // Ported from C++ boost 1.76.0 to Rust in 2020/2021, 2025 by Eadf (github.com/eadf)
 
 use crate::diagram::{ColorType, Diagram, EdgeIndex, Vertex, VertexIndex};
+use crate::circle_event::CircleEvent;
+use crate::predicate::lazy_circle_formation::How;
 use crate::{BvError, InputType};
 
 impl Diagram {
@@ -130,9 +132,14 @@ impl Diagram {
         })
     }
 
-    pub(super) fn vertex_new_2_(&mut self, x: f64, y: f64, is_site_vertex: bool) -> VertexIndex {
+    pub(super) fn vertex_new_2_(&mut self, c: &CircleEvent) -> VertexIndex {
+        let at = |v: f64| if c.whole() { v.trunc() } else { v };
         let new_vertex_id = VertexIndex(self.vertices_.len() as u32);
-        let new_edge = Vertex::new_3(new_vertex_id, x, y, is_site_vertex);
+        let mut new_edge = Vertex::new_3(new_vertex_id, at(c.x()), at(c.y()), c.is_site_point());
+        if !c.whole() {
+            new_edge.event_ = c.get_index().map_or(u32::MAX, |i| i.u32());
+            new_edge.error_ = if c.how() == How::Exact { 0.0 } else { c.error() + (c.x().abs() + c.y().abs()) * 3e-14 };
+        }
         self.vertices_.push(new_edge);
         #[cfg(feature = "console_debug")]
         assert_eq!(self.vertices_.len() - 1, new_vertex_id.usize());

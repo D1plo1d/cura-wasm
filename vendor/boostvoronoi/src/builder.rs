@@ -83,11 +83,21 @@ pub struct Builder<I: InputType> {
     // The number of input sites if points and segments are counted as one.
     // (segments generates two site events so we can't use the length of the list)
     index_: u32,
+    whole_: bool,
     segments_added_: bool, // make sure eventual vertices are added before segments
     #[cfg(feature = "console_debug")]
     debug_circle_counter_: isize, // Just for debugging purposes
     #[cfg(feature = "console_debug")]
     debug_site_counter_: isize, // Just for debugging purposes
+}
+
+/// What a diagram's vertices were made from
+pub struct Events<I: InputType>(vc::CircleEventQueue<I>);
+impl<I: InputType> Events<I> {
+    /// Where Boost has a vertex, to the last bit
+    pub fn exact(&mut self, v: &vd::Vertex) -> (f64, f64) {
+        if v.error_ == 0.0 { (v.x_, v.y_) } else { self.0.exact(v.event_ as usize) }
+    }
 }
 
 impl<I: InputType> Default for Builder<I> {
@@ -103,11 +113,19 @@ impl<I: InputType> Default for Builder<I> {
             #[cfg(feature = "console_debug")]
             debug_site_counter_: 0,
             segments_added_: false,
+            whole_: false,
         }
     }
 }
 
 impl<I: InputType> Builder<I> {
+    /// Makes the diagram the way CuraEngine has Boost make it, with vertices cut to whole units. An edge between two on
+    /// the same unit is left out.
+    pub fn whole(mut self) -> Self {
+        self.whole_ = true;
+        self
+    }
+
     /// Inserts vertices.
     /// This should be done before inserting segments.
     /// This method accepts iterators of anything that implements `Into<boostvoronoi::prelude::Point>`
@@ -175,8 +193,19 @@ impl<I: InputType> Builder<I> {
         Ok(self)
     }
 
-    /// Run sweep-line algorithm and fill output data structure.
-    pub fn build(mut self) -> Result<vd::Diagram, BvError> {
+    /// As `build_quick`, with all vertices as Boost has them
+    pub fn build(self) -> Result<vd::Diagram, BvError> {
+        let (mut d, mut events) = self.build_quick()?;
+        for v in d.vertices_.iter_mut().filter(|v| v.error_ > 0.0) {
+            (v.x_, v.y_) = events.exact(v);
+            v.error_ = 0.0;
+        }
+        Ok(d)
+    }
+
+    /// Run sweep-line algorithm and fill output data structure. Vertices may be off by their `error`, but never so much that
+    /// they would be rounded to another whole unit than those of Boost.
+    pub fn build_quick(mut self) -> Result<(vd::Diagram, Events<I>), BvError> {
         let mut output: vd::Diagram = vd::Diagram::new(self.site_events_.len());
         self.beach_line_.reserve(self.site_events_.len());
         self.circle_events_.reserve(self.site_events_.len());
@@ -230,14 +259,22 @@ impl<I: InputType> Builder<I> {
         }
 
         // Finish the diagram construction.
-        output.finish();
-        Ok(output)
+        output.finish(self.whole_, &mut self.circle_events_);
+        Ok((output, Events(self.circle_events_)))
     }
 
     pub(crate) fn init_sites_queue(&mut self) -> vse::SiteEventIndexType {
         // Sort site events.
-        self.site_events_
-            .sort_by(vp::event_comparison_predicate::event_comparison_ii::<I>);
+        if self.whole_ {
+            self.site_events_
+                .sort_by(vp::event_comparison_predicate::event_comparison_ii::<I>);
+        } else {
+            // Which of two corners at the same spot stays depends on GNU's `std::sort`.
+            let less = |a: &vse::SiteEvent<I>, b: &vse::SiteEvent<I>| {
+                vp::event_comparison_predicate::event_comparison_bii::<I>(a, b)
+            };
+            crate::utils::sort::sort(&mut self.site_events_, less);
+        }
 
         // Remove duplicates.
         self.site_events_.dedup();
@@ -556,7 +593,7 @@ impl<I: InputType> Builder<I> {
         // Check if the three input sites create a circle event.
         let how = vp::lazy_circle_formation::How::Quick;
         if let Some(c) =
-            vp::circle_formation_predicate::circle_formation::<I>(&site1, &site2, &site3, bisector_node, how)
+            vp::circle_formation_predicate::circle_formation::<I>(&site1, &site2, &site3, bisector_node, how, self.whole_)
         {
             // Add the new circle event to the circle events queue.
             // Update bisector's circle event iterator to point to the
