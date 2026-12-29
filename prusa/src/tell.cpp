@@ -41,6 +41,38 @@ struct Place { const char *kind, *page, *group, *key; };
 static const Place PLACES[] = {
 #include "pages.inc"
 };
+// What the window adds in ways of its own, a button for the bed and loops over names
+static const Place BED = {"printer", "General", "Size and coordinates", "bed_shape"}, FILAMENT[] = {
+#define P(key) {"filament", "Filament Overrides", "", "filament_" key}
+    P("retract_length"), P("retract_lift"), P("travel_ramping_lift"), P("travel_max_lift"), P("travel_slope"), P("travel_lift_before_obstacle"),
+    P("retract_lift_above"), P("retract_lift_below"), P("retract_speed"), P("deretract_speed"), P("retract_restart_extra"), P("retract_before_travel"),
+    P("retract_layer_change"), P("wipe"), P("retract_before_wipe"), P("retract_length_toolchange"), P("retract_restart_extra_toolchange"), P("seam_gap_distance"),
+#undef P
+    {"filament", "Temperature", "", "idle_temperature"},
+}, PRINTER[] = {
+#define P(key) {"printer", "Machine limits", "", "machine_" key}
+    P("max_feedrate_x"), P("max_feedrate_y"), P("max_feedrate_z"), P("max_feedrate_e"),
+    P("max_acceleration_x"), P("max_acceleration_y"), P("max_acceleration_z"), P("max_acceleration_e"),
+    P("max_acceleration_extruding"), P("max_acceleration_retracting"), P("max_acceleration_travel"),
+    P("max_jerk_x"), P("max_jerk_y"), P("max_jerk_z"), P("max_jerk_e"), P("max_junction_deviation"),
+    P("min_extruding_rate"), P("min_travel_rate"),
+#undef P
+#define P(key) {"printer", "Single extruder MM setup", "", key}
+    P("cooling_tube_retraction"), P("cooling_tube_length"), P("parking_pos_retraction"), P("extra_loading_move"), P("high_current_on_filament_swap"), P("multimaterial_purging"),
+#undef P
+};
+static std::vector<Place> places()
+{
+    std::vector<Place> out, last;
+    std::set<std::string> there;
+    const auto add = [&](std::vector<Place> &to, const Place &p) { if (there.insert(p.key).second) to.push_back(p); };
+    add(last, BED);
+    for (const Place &p : PLACES) add(std::string(p.kind) == "printer" ? last : out, p);
+    for (const Place &p : FILAMENT) add(out, p);
+    for (const Place &p : PRINTER) add(last, p);
+    out.insert(out.end(), last.begin(), last.end());
+    return out;
+}
 
 // `ConfigManipulation::toggle_print_fff_options`: which settings have a say with the others as they are
 static std::set<std::string> idle(DynamicPrintConfig all)
@@ -75,7 +107,8 @@ json tell(const Setup &setup, int nozzle, const json *own)
 
     json categories = json::array(), settings = json::array();
     std::set<std::string> there;
-    for (const Place &p : PLACES) {
+    static const std::vector<Place> all = places();
+    for (const Place &p : all) {
         const ConfigOptionDef *d = def.get(p.key);
         const ConfigOption    *o = now.option(p.key);
         if (!d || !o || d->printer_technology == ptSLA || std::string(p.page) == "Dependencies") continue;
@@ -109,6 +142,12 @@ json tell(const Setup &setup, int nozzle, const json *own)
         }
         if (changed.contains(p.key))
             if (const ConfigOption *was = plain.option(p.key)) s["original"] = as_json(*was, n);
+        // One for normal and one for quiet printing
+        if (std::string(p.key).rfind("machine_m", 0) == 0 && many) {
+            s["kind"] = "str";
+            s["value"] = o->serialize();
+            if (s.contains("original")) s["original"] = plain.option(p.key)->serialize();
+        }
         settings.push_back(std::move(s));
     }
 
@@ -128,7 +167,7 @@ json tell(const Setup &setup, int nozzle, const json *own)
         materials.push_back({{"id", name}, {"name", f["label"]}, {"brand", f["brand"]}, {"type", f["type"]}, {"color", f["color"]}, {"density", f["density"]}});
     }
     return {{"slicer", "prusa"},
-            {"printer", {{"id", setup.printer["id"]}, {"name", setup.printer["name"]}, {"maker", setup.printer["manufacturer"]}, {"nozzles", setup.most()}}},
+            {"printer", {{"id", setup.printer["id"]}, {"name", setup.printer["name"]}, {"maker", setup.printer["maker"]}, {"nozzles", setup.most()}}},
             {"variants", variants}, {"variants_name", "Nozzle size"}, {"qualities", names(setup.printer["prints"], setup.qualities())}, {"exclude_materials", json::array()},
             {"materials", materials}, {"choice", choice(setup.nozzles[n])}, {"nozzles", nozzles}, {"categories", categories}, {"settings", settings}};
 }

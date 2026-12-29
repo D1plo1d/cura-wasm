@@ -38,6 +38,9 @@ if(EMSCRIPTEN)
     if(THREADS)
         add_compile_options(-pthread)
         add_link_options(-pthread)
+    else()
+        # Emscripten has the names of threads all the same, and one core never makes any.
+        add_compile_options(-DBOOST_HAS_THREADS -DBOOST_HAS_PTHREADS)
     endif()
 endif()
 

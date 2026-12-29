@@ -8,6 +8,7 @@
 #include <set>
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/replace.hpp>
 
 #include "libslic3r/PresetBundle.hpp"
 #include "setup.hpp"
@@ -32,6 +33,8 @@ static json less(const DynamicPrintConfig &config, const DynamicPrintConfig &usu
     return out;
 }
 
+/// A name as the window shows it, where "&&" is a "&"
+static std::string shown(const std::string &name) { return boost::replace_all_copy(name, "&&", "&"); }
 static std::string slug(const std::string &name)
 {
     std::string out;
@@ -69,7 +72,7 @@ void pack(const std::string &from, const std::string &to)
         // Filaments for printers whose maker has none in it
         for (const VendorProfile::PrinterModel &model : vendor.models) {
             if (model.technology != ptFFF) continue;
-            json printer = {{"id", slug(vendor.name + " " + model.id)}, {"name", model.name}, {"manufacturer", vendor.name},
+            json printer = {{"id", slug(vendor.name + " " + model.id)}, {"name", shown(model.name)}, {"maker", vendor.name},
                             {"variants", json::array()}, {"prints", json::array()}, {"filaments", json::array()}};
             std::map<std::string, size_t> prints, filaments;
             const auto put = [](json &to, std::map<std::string, size_t> &known, const Preset &p, const DynamicPrintConfig &usual, const std::string &printer) {
@@ -129,7 +132,7 @@ void pack(const std::string &from, const std::string &to)
             const std::string id = printer["id"];
             if (!ids.insert(id).second) throw std::runtime_error("Two printers are called " + id);
             std::ofstream(to + "/printers/" + id + ".json") << printer.dump();
-            list.push_back({{"id", id}, {"name", model.name}, {"maker", vendor.name}});
+            list.push_back({{"id", id}, {"name", shown(model.name)}, {"maker", vendor.name}});
         }
     }
     std::sort(list.begin(), list.end(), [](const json &a, const json &b) {
