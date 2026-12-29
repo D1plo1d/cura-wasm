@@ -3,11 +3,11 @@
 import { $, el, plain } from "./dom.js";
 import { samplePart, toStl } from "./sample.js";
 
-/** Seconds that the original takes for the same part and settings, on four cores of an AMD EPYC 9V45: see the README.
- *  Measured by `test/versus.mjs` for CuraEngine 5.14.0, and by `prusa/test/versus.mjs` for PrusaSlicer 2.9.8 */
+/** Seconds that the original takes for the same part and settings on four cores of a server: see the README. Measured by
+ *  `test/versus.mjs` for CuraEngine 5.14.0 on an AMD EPYC 9V45, and by `prusa/test/versus.mjs` for PrusaSlicer 2.9.8 on a 7763 */
 export const NATIVE = {
     cura: { seconds: 2.06, name: "Cura engine", choice: { material: "generic_pla", quality: "standard" } },
-    prusa: { seconds: 0, name: "PrusaSlicer", choice: {} },
+    prusa: { seconds: 3.87, name: "PrusaSlicer", choice: {} },
 };
 const TIMES = 5;
 
