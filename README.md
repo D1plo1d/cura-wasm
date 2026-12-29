@@ -187,6 +187,8 @@ The layers are tilted, by 45° unless "Gantry Angle" says otherwise, and grow al
 
 Lifting the nozzle, rafts, skirts and spiral vases make no sense on a belt and are left out.
 
+**With several extruders** the prime tower lies along the belt, beside the models, half as round as "Prime Tower Size" says and starting ahead of them: Cura's round one would have to grow out of a slope. It is placed by its X alone. Where one nozzle prints everything it takes a lot of room, as each filament has to push the last one out: two at 0.2 mm need 60 mm of the belt's width for 140 mm³ each.
+
 **No belt printer has printed this G-code yet.** The start codes and the direction of X follow what is documented for these printers. Watch the first print, and turn on "Reverse Belt Printer's X" if it comes out mirrored.
 
 ## What is not ported

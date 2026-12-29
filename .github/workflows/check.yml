@@ -206,6 +206,7 @@ jobs:
       - if: success() || failure()
         run: SHOTS=shots-webkit BROWSER=webkit node web/test/app.mjs
       - run: chmod +x cli/cura-cli && node web/test/same.mjs cli/cura-cli
+      - run: node web/test/belt.mjs cli/cura-cli
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: "shots*" }
