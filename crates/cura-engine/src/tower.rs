@@ -105,7 +105,8 @@ impl Tower {
             let radius = radius.min((i as C + 1) * c.layer_height);
             Heap { middle, radius, outline: arch(middle, radius).p }
         };
-        let heaps = belt.map_or(vec![], |b| (0..=top.max(0) as usize).map(|i| heap(b, i)).collect());
+        // The layer after the last but one nozzle is done begins with a change if that was the last to print.
+        let heaps = belt.map_or(vec![], |b| (0..=top.max(0) as usize + 1).map(|i| heap(b, i)).collect());
         if belt.is_none() && c.prime_tower_brim_enable && c.prime_tower_base_size > 0 {
             for z in (0..c.prime_tower_base_height).step_by(c.layer_height as usize) {
                 let power = c.prime_tower_base_curve_magnitude;

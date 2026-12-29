@@ -15,8 +15,8 @@ for (const f of ["base.json", "materials.json"]) await writeFile(join(own, f), a
 const printer = JSON.parse(await readFile(join(data, "printers/belt_base.json")));
 while (printer.trains.length < 4) printer.trains.push({ ...printer.trains[0], extruder_nr: { default_value: printer.trains.length } });
 await writeFile(join(own, "printers/belt_base.json"), JSON.stringify(printer));
-const corner = (x) => (i) => [i & 1 ? x + 20 : x, i & 2 ? 30 : 0, i & 4 ? 10 : 0];
-const box = (x) => Buffer.from(toStl(new Float32Array([[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]].flatMap(([a, b, c, d]) => [a, b, c, a, c, d]).flatMap(corner(x)))));
+const corner = (x, deep) => (i) => [i & 1 ? x + 20 : x, i & 2 ? deep : 0, i & 4 ? 10 : 0];
+const box = (x, deep) => Buffer.from(toStl(new Float32Array([[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]].flatMap(([a, b, c, d]) => [a, b, c, a, c, d]).flatMap(corner(x, deep)))));
 
 const LAYER = 0.2, VOLUME = 140, STEP = 0.15;
 /** All that is laid down, by layer, in the layer's own place: across, and up from the belt */
@@ -71,14 +71,15 @@ function check(gcode) {
 }
 
 let bad = 0;
-for (const count of [2, 4]) {
+// The second box may end where its filament is the last of a layer, and then the next one begins with a change.
+for (const [count, deep] of [[2, 30], [2, 20], [2, 20.3], [4, 30]]) {
     const size = Math.ceil(Math.sqrt(8 * count * VOLUME / Math.PI / LAYER));
     const changes = { "m0:extruder_nr": 0, "m1:extruder_nr": count - 1, layer_height: LAYER, prime_tower_enable: true, prime_tower_size: size, prime_tower_min_volume: VOLUME, prime_tower_position_x: size + 10,
         machine_extruders_share_nozzle: true, machine_extruders_share_heater: true, switch_extruder_retraction_amount: 0 };
     const sent = JSON.parse(execFileSync(cli, ["resolve", own, `belt_base,nozzles=${count}`, ...Object.entries(changes).flatMap(([k, v]) => ["-s", `${k}=${v}`])], { encoding: "utf8", maxBuffer: 1 << 28 })), job = {};
     for (const [k, v] of Object.entries(sent)) if (!k.startsWith("object.")) job[k] = v;
     for (const k of [0, 1]) {
-        await writeFile(join(folder, `${k}.stl`), box(20 * k));
+        await writeFile(join(folder, `${k}.stl`), box(20 * k, k ? deep : 30));
         job[`${k}.stl`] = { ...sent[`object.${k}`], mesh_position_x: 0, mesh_position_y: 80, mesh_position_z: 0 };
     }
     await writeFile(join(folder, "job.json"), JSON.stringify(job));
@@ -86,6 +87,6 @@ for (const count of [2, 4]) {
     const { layers, changes: times, least, longest } = check(await readFile(join(folder, "out.gcode"), "utf8"));
     const good = times > 100 && least >= VOLUME && longest < 6;
     if (!good) bad++;
-    console.log(good ? "good" : "wrong", `${count} filaments, tower ${size} mm: ${layers} layers, ${times} changes, at least ${least.toFixed(1)} mm³ after each, no line further than ${longest.toFixed(1)} mm through the air`);
+    console.log(good ? "good" : "wrong", `${count} filaments, ${deep} mm of the last, tower ${size} mm: ${layers} layers, ${times} changes, at least ${least.toFixed(1)} mm³ after each, no line further than ${longest.toFixed(1)} mm through the air`);
 }
 process.exit(bad ? 1 : 0);
