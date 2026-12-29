@@ -437,6 +437,18 @@ index 846410c..997964d 100644
    void DoOffset(double delta);
    void OffsetPoint(int j, int& k, JoinType jointype);
    void DoSquare(int j, int k);
+diff --git a/src/libslic3r/AABBTreeLines.hpp b/src/libslic3r/AABBTreeLines.hpp
+index f05e522..7329032 100644
+--- a/src/libslic3r/AABBTreeLines.hpp
++++ b/src/libslic3r/AABBTreeLines.hpp
+@@ -395,6 +395,7 @@ public:
+     const LineType &get_line(size_t line_idx) const { return lines[line_idx]; }
+ 
+     const std::vector<LineType> &get_lines() const { return lines; }
++    const AABBTreeIndirect::Tree<2, Scalar> &get_tree() const { return tree; }
+ };
+ 
+ }} // namespace Slic3r::AABBTreeLines
 diff --git a/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp b/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp
 index 588afb1..59b852c 100644
 --- a/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp
@@ -619,15 +631,93 @@ index b56d1e0..d8f282a 100644
      /*!
       * Gets the toolpaths, if this called before \p generate() it will first generate the Toolpaths
 diff --git a/src/libslic3r/GCode/ModelVisibility.cpp b/src/libslic3r/GCode/ModelVisibility.cpp
-index 0bc327e..4540a3b 100644
+index 0bc327e..2dcfd4f 100644
 --- a/src/libslic3r/GCode/ModelVisibility.cpp
 +++ b/src/libslic3r/GCode/ModelVisibility.cpp
-@@ -222,12 +222,27 @@ Visibility::Visibility(
+@@ -94,6 +94,63 @@ Vec3f sample_power_cosine_hemisphere(const Vec2f &samples, float power) {
+     return Vec3f(cos(term1) * term3, sin(term1) * term3, term2);
+ }
+ 
++// AABBTreeIndirect::intersect_ray_first_hit() for a ray that is not parallel to an axis plane: which triangle comes first. Looks
++// at two boxes at a time, and into the nearer one first. Of two hits at the same distance the one that is first in the tree counts,
++// as it does there.
++int first_hit(const AABBTreeIndirect::Tree<3, float> &tree, const indexed_triangle_set &its, const Vec3d &origin, const Vec3d &dir)
++{
++    using Node = AABBTreeIndirect::Tree<3, float>::Node;
++    const Node  *nodes = tree.nodes().data();
++    const double o[3]{origin.x(), origin.y(), origin.z()}, inv[3]{1. / dir.x(), 1. / dir.y(), 1. / dir.z()};
++    // Where the near and the far side of a box are among its six numbers
++    const int    n[3]{inv[0] < 0 ? 3 : 0, inv[1] < 0 ? 4 : 1, inv[2] < 0 ? 5 : 2}, f[3]{3 - n[0], 5 - n[1], 7 - n[2]};
++    static_assert(sizeof(Node::bbox) == 6 * sizeof(float));
++    struct Open { size_t node; double near; } open[128];
++    int    count = 0, best = -1;
++    size_t best_place = 0;
++    float  best_t = std::numeric_limits<float>::infinity();
++    const auto enter = [&](const Node &node, double &t) {
++        const float *b = reinterpret_cast<const float *>(&node.bbox);
++        const double x0 = (b[n[0]] - o[0]) * inv[0], y0 = (b[n[1]] - o[1]) * inv[1], z0 = (b[n[2]] - o[2]) * inv[2];
++        const double x1 = (b[f[0]] - o[0]) * inv[0], y1 = (b[f[1]] - o[1]) * inv[1], z1 = (b[f[2]] - o[2]) * inv[2];
++        t = std::max(std::max(x0, y0), z0);
++        const double far = std::min(std::min(x1, y1), z1);
++        return bool(int(t <= far) & int(far > 0));
++    };
++    // Which of two leaves is further left: both are brought to the same level.
++    const auto before = [](size_t a, size_t b) {
++        const auto levels = [](size_t v) { int l = 0; while (v >>= 1) ++ l; return l; };
++        const int  la = levels(++ a), lb = levels(++ b);
++        return (a >> std::max(0, la - lb)) < (b >> std::max(0, lb - la));
++    };
++    double t;
++    if (enter(nodes[0], t)) open[count ++] = {0, t};
++    while (count > 0) {
++        const Open here = open[-- count];
++        if (here.near > best_t) continue;
++        const Node &node = nodes[here.node];
++        if (node.is_leaf()) {
++            const auto &face = its.indices[node.idx];
++            double t, u, v;
++            if (AABBTreeIndirect::detail::intersect_triangle(origin, dir, its.vertices[face(0)], its.vertices[face(1)], its.vertices[face(2)], t, u, v, 0.000001) && t > 0.)
++                if (const float tf = float(t); tf < best_t || (tf == best_t && best >= 0 && before(here.node, best_place))) {
++                    best = int(node.idx); best_place = here.node; best_t = tf;
++                }
++            continue;
++        }
++        const size_t left = here.node * 2 + 1;
++        double       l, r;
++        const bool   go_left = enter(nodes[left], l) && l <= best_t, go_right = enter(nodes[left + 1], r) && r <= best_t;
++        if (go_left && go_right) {
++            const bool first = l <= r;
++            open[count ++] = first ? Open{left + 1, r} : Open{left, l};
++            open[count ++] = first ? Open{left, l} : Open{left + 1, r};
++        } else if (go_left) open[count ++] = {left, l};
++        else if (go_right) open[count ++] = {left + 1, r};
++    }
++    return best;
++}
++
+ std::vector<float> raycast_visibility(
+     const AABBTreeIndirect::Tree<3, float> &raycasting_tree,
+     const indexed_triangle_set &triangles,
+@@ -145,7 +202,12 @@ std::vector<float> raycast_visibility(
+                             // direction.
+                             Vec3d final_ray_dir_d = final_ray_dir.cast<double>();
+                             Vec3d ray_origin_d = (center + normal * 0.01f).cast<double>(); // start above surface.
+-                            bool hit = AABBTreeIndirect::intersect_ray_first_hit(triangles.vertices,
++                            bool hit;
++                            if (final_ray_dir_d.x() != 0. && final_ray_dir_d.y() != 0. && final_ray_dir_d.z() != 0. && !raycasting_tree.empty()) {
++                                hitpoint.id = first_hit(raycasting_tree, triangles, ray_origin_d, final_ray_dir_d);
++                                hit = hitpoint.id >= 0;
++                            } else
++                                hit = AABBTreeIndirect::intersect_ray_first_hit(triangles.vertices,
+                                     triangles.indices, raycasting_tree, ray_origin_d, final_ray_dir_d, hitpoint);
+                             if (hit && its_face_normal(triangles, hitpoint.id).dot(final_ray_dir) <= 0) {
+                                 result[s_idx] -= decrease_step;
+@@ -222,12 +284,27 @@ Visibility::Visibility(
      BOOST_LOG_TRIVIAL(debug)
      << "SeamPlacer: gather occlusion meshes: end";
  
 +    // What of a model hides behind what has nothing to do with the printer.
-+    struct Known { TriangleSetSamples samples; std::vector<float> visibility; };
++    struct Known { TriangleSetSamples samples; std::vector<float> visibility; std::shared_ptr<const std::vector<Sample>> nodes; };
 +    std::shared_ptr<const Known> known;
 +    memo::Key key(8);
 +    if (memo::lasting.on()) {
@@ -651,15 +741,30 @@ index 0bc327e..4540a3b 100644
      its_merge(triangle_set, negative_volumes_set);
      its_transform(triangle_set, obj_transform);
      BOOST_LOG_TRIVIAL(debug)
-@@ -238,6 +253,7 @@ Visibility::Visibility(
+@@ -238,9 +315,19 @@ Visibility::Visibility(
  
      this->mesh_samples = sample_its_uniform_parallel(params.raycasting_visibility_samples_count,
              triangle_set);
+-    this->mesh_samples_coordinate_functor = Impl::CoordinateFunctor(&this->mesh_samples.positions);
+-    this->mesh_samples_tree = KDTreeIndirect<3, float, Impl::CoordinateFunctor>(this->mesh_samples_coordinate_functor,
+-            this->mesh_samples.positions.size());
 +    }
-     this->mesh_samples_coordinate_functor = Impl::CoordinateFunctor(&this->mesh_samples.positions);
-     this->mesh_samples_tree = KDTreeIndirect<3, float, Impl::CoordinateFunctor>(this->mesh_samples_coordinate_functor,
-             this->mesh_samples.positions.size());
-@@ -263,6 +279,11 @@ Visibility::Visibility(
++    if (known) this->mesh_samples_nodes = known->nodes; else {
++        const Impl::CoordinateFunctor coordinates(&this->mesh_samples.positions);
++        const KDTreeIndirect<3, float, Impl::CoordinateFunctor> tree(coordinates, this->mesh_samples.positions.size());
++        std::vector<Sample> nodes;
++        nodes.reserve(tree.get_nodes().size());
++        for (const size_t idx : tree.get_nodes()) {
++            if (idx == tree.npos) { nodes.push_back({{0.f, 0.f, 0.f}, -1}); continue; }
++            const Vec3f &p = this->mesh_samples.positions[idx];
++            nodes.push_back({{p.x(), p.y(), p.z()}, int32_t(idx)});
++        }
++        this->mesh_samples_nodes = std::make_shared<const std::vector<Sample>>(std::move(nodes));
++    }
+ 
+     // The following code determines search area for random visibility samples on the mesh when calculating visibility of each perimeter point
+     // number of random samples in the given radius (area) is approximately poisson distribution
+@@ -263,6 +350,11 @@ Visibility::Visibility(
      BOOST_LOG_TRIVIAL(debug)
      << "SeamPlacer: Mesh sample raidus: " << this->mesh_samples_radius;
  
@@ -671,16 +776,226 @@ index 0bc327e..4540a3b 100644
      BOOST_LOG_TRIVIAL(debug)
      << "SeamPlacer: build AABB tree: start";
      auto raycasting_tree = AABBTreeIndirect::build_aabb_tree_over_indexed_triangle_set(triangle_set.vertices,
-@@ -274,6 +295,9 @@ Visibility::Visibility(
+@@ -274,10 +366,37 @@ Visibility::Visibility(
      this->mesh_samples_visibility = Impl::raycast_visibility(raycasting_tree, triangle_set, this->mesh_samples,
              negative_volumes_start_index, params);
      throw_if_canceled();
 +    if (memo::lasting.on())
-+        memo::lasting.keep<Known>(key.done(), std::make_shared<const Known>(Known{mesh_samples, mesh_samples_visibility}),
-+            (mesh_samples.positions.size() + mesh_samples.normals.size()) * sizeof(Vec3f) + mesh_samples_visibility.size() * 8);
++        memo::lasting.keep<Known>(key.done(), std::make_shared<const Known>(Known{mesh_samples, mesh_samples_visibility, mesh_samples_nodes}),
++            (mesh_samples.positions.size() + mesh_samples.normals.size()) * sizeof(Vec3f) + mesh_samples_visibility.size() * 8 + mesh_samples_nodes->size() * sizeof(Sample));
  }
  
  float Visibility::calculate_point_visibility(const Vec3f &position) const {
+-    std::vector<size_t> points = find_nearby_points(mesh_samples_tree, position, mesh_samples_radius);
++    thread_local std::vector<size_t> nearby;
++    // As find_nearby_points(), and in the same order, which the sums below depend on
++    std::vector<size_t> &points = nearby;
++    points.clear();
++    if (! mesh_samples_nodes->empty()) {
++        const std::vector<Sample> &nodes = *mesh_samples_nodes;
++        const double               most  = double(mesh_samples_radius) * mesh_samples_radius;
++        struct Open { size_t node; int dimension; } open[128];
++        int count = 0;
++        open[count ++] = {0, 0};
++        while (count > 0) {
++            const Open here = open[-- count];
++            if (here.node >= nodes.size() || nodes[here.node].idx < 0) continue;
++            const Sample &s = nodes[here.node];
++            const float   d[3]{position.x() - s.at[0], position.y() - s.at[1], position.z() - s.at[2]};
++            double dist = 0.;
++            for (const float v : d) dist += double(v) * v;
++            if (dist < most) points.push_back(size_t(s.idx));
++            const float across = d[here.dimension];
++            const bool  both   = double(across) * across < most + EPSILON;
++            const int   next   = here.dimension == 2 ? 0 : here.dimension + 1;
++            if (both || across > 0.f) open[count ++] = {here.node * 2 + 2, next};
++            if (both || ! (across > 0.f)) open[count ++] = {here.node * 2 + 1, next};
++        }
++    }
+     if (points.empty()) {
+         return 1.0f;
+     }
+diff --git a/src/libslic3r/GCode/ModelVisibility.hpp b/src/libslic3r/GCode/ModelVisibility.hpp
+index da12b81..fe50c78 100644
+--- a/src/libslic3r/GCode/ModelVisibility.hpp
++++ b/src/libslic3r/GCode/ModelVisibility.hpp
+@@ -5,6 +5,7 @@
+ #include <functional>
+ #include <vector>
+ #include <cstddef>
++#include <memory>
+ 
+ #include "libslic3r/KDTreeIndirect.hpp"
+ #include "libslic3r/Point.hpp"
+@@ -45,8 +46,9 @@ struct Visibility
+ 
+     TriangleSetSamples mesh_samples;
+     std::vector<float> mesh_samples_visibility;
+-    Impl::CoordinateFunctor mesh_samples_coordinate_functor;
+-    KDTreeIndirect<3, float, Impl::CoordinateFunctor> mesh_samples_tree{Impl::CoordinateFunctor{}};
++    // The samples in the order of a KDTreeIndirect, so that a search finds what it needs next to each other. -1: no sample
++    struct Sample { float at[3]; int32_t idx; };
++    std::shared_ptr<const std::vector<Sample>> mesh_samples_nodes;
+     float mesh_samples_radius;
+ 
+     float calculate_point_visibility(const Vec3f &position) const;
+diff --git a/src/libslic3r/GCode/SeamPerimeters.cpp b/src/libslic3r/GCode/SeamPerimeters.cpp
+index c90ebab..1d0c324 100644
+--- a/src/libslic3r/GCode/SeamPerimeters.cpp
++++ b/src/libslic3r/GCode/SeamPerimeters.cpp
+@@ -167,6 +167,70 @@ Linesf to_lines(const PerimeterPoints &points) {
+     return lines;
+ }
+ 
++// 1 if one of the lines is nearer than d, -1 if all are farther, and 0 if it is too close to tell. Does not have to find the
++// nearest for that.
++int nearer(const AABBTreeLines::LinesDistancer<Linef> &lines, const Vec2d &point, const double d) {
++    constexpr double margin{1e-9};
++    const auto &nodes{lines.get_tree().nodes()};
++    if (nodes.empty() || !(d > margin)) {
++        return 0;
++    }
++    const double least{(d - margin) * (d - margin)};
++    const double most{(d + margin) * (d + margin)};
++    std::size_t open[128];
++    int count{0};
++    int result{-1};
++    const auto far{[&](const std::size_t node) { return nodes[node].bbox.squaredExteriorDistance(point); }};
++    if (far(0) <= most) {
++        open[count++] = 0;
++    }
++    while (count > 0) {
++        const std::size_t index{open[--count]};
++        if (nodes[index].is_leaf()) {
++            const Linef &line{lines.get_line(nodes[index].idx)};
++            const Vec2d v{line.b - line.a};
++            const Vec2d w{point - line.a};
++            const double length{v.squaredNorm()};
++            const double t{length > 0 ? std::clamp(w.dot(v) / length, 0.0, 1.0) : 0.0};
++            const double distance{(w - t * v).squaredNorm()};
++            if (distance < least) {
++                return 1;
++            }
++            if (distance <= most) {
++                result = 0;
++            }
++            continue;
++        }
++        const std::size_t left{index * 2 + 1};
++        const double l{far(left)};
++        const double r{far(left + 1)};
++        if (l < r) {
++            if (r <= most) open[count++] = left + 1;
++            if (l <= most) open[count++] = left;
++        } else {
++            if (l <= most) open[count++] = left;
++            if (r <= most) open[count++] = left + 1;
++        }
++    }
++    return result;
++}
++
++bool is_overhang(
++    const Vec2d &point,
++    const AABBTreeLines::LinesDistancer<Linef> &previous,
++    const double layer_height,
++    const double overhang_threshold
++) {
++    // The angle is above the threshold if the point is outside of the layer below and farther from it than this.
++    if (overhang_threshold > 0.01 && overhang_threshold < 1.5) {
++        const int near{nearer(previous, point, layer_height * std::tan(overhang_threshold))};
++        if (near != 0) {
++            return near < 0 && previous.outside(point) == 1;
++        }
++    }
++    return get_overhang_angle(point, previous, layer_height) > overhang_threshold;
++}
++
+ PerimeterPoints classify_overhangs(
+     PerimeterPoints &&points,
+     const Geometry::Overhangs &overhangs,
+@@ -208,9 +272,7 @@ PerimeterPoints classify_overhangs(
+     for (std::size_t i{0}; i < classified_points.size(); ++i) {
+         PerimeterPoint &point{classified_points[i]};
+         if (point.classification != PointClassification::overhang) {
+-            const double overhang_aangle{
+-                get_overhang_angle(point.position, *layer_info.previous_distancer, layer_info.height)};
+-            point.classification = overhang_aangle > overhang_threshold ?
++            point.classification = is_overhang(point.position, *layer_info.previous_distancer, layer_info.height, overhang_threshold) ?
+                 PointClassification::overhang :
+                 point.classification;
+         }
+@@ -239,11 +301,11 @@ PerimeterPoints classify_points(
+             continue;
+         }
+         // This is an optimization avoiding distance_from_lines<true> which is expensive.
+-        const double embedding_distance{layer_info.distancer.distance_from_lines<false>(point.position)};
+-        if (embedding_distance < embedding_threshold) {
++        const int near{nearer(*layer_info.distancer, point.position, embedding_threshold)};
++        if (near > 0 || (near == 0 && layer_info.distancer->distance_from_lines<false>(point.position) < embedding_threshold)) {
+             continue;
+         }
+-        if (layer_info.distancer.outside(point.position) == 1) {
++        if (layer_info.distancer->outside(point.position) == 1) {
+             continue;
+         }
+ 
+@@ -347,6 +409,16 @@ LayerInfos get_layer_infos(
+             );
+         }
+     });
++    // Each layer is the one below of the next.
++    for (std::size_t layer_index{0}; layer_index < result.size(); ++layer_index) {
++        const Slic3r::Layer *lower{object_layers[layer_index]->lower_layer};
++        if (lower == nullptr) {
++            continue;
++        }
++        result[layer_index].previous_distancer = layer_index > 0 && object_layers[layer_index - 1] == lower ?
++            result[layer_index - 1].distancer :
++            std::make_shared<const AABBTreeLines::LinesDistancer<Linef>>(to_unscaled_linesf(lower->lslices));
++    }
+     return result;
+ }
+ 
+@@ -355,19 +427,9 @@ LayerInfo LayerInfo::create(
+     const std::size_t index,
+     const double elephant_foot_compensation
+ ) {
+-    AABBTreeLines::LinesDistancer<Linef> perimeter_distancer{
+-        to_unscaled_linesf({object_layer.lslices})};
+-
+-    using PreviousLayerDistancer = std::optional<AABBTreeLines::LinesDistancer<Linef>>;
+-    PreviousLayerDistancer previous_layer_perimeter_distancer;
+-    if (object_layer.lower_layer != nullptr) {
+-        previous_layer_perimeter_distancer = PreviousLayerDistancer{
+-            to_unscaled_linesf(object_layer.lower_layer->lslices)};
+-    }
+-
+     return {
+-        std::move(perimeter_distancer),
+-        std::move(previous_layer_perimeter_distancer),
++        std::make_shared<const AABBTreeLines::LinesDistancer<Linef>>(to_unscaled_linesf(object_layer.lslices)),
++        nullptr,
+         index,
+         object_layer.height,
+         object_layer.slice_z,
+diff --git a/src/libslic3r/GCode/SeamPerimeters.hpp b/src/libslic3r/GCode/SeamPerimeters.hpp
+index 1dc3083..711cb65 100644
+--- a/src/libslic3r/GCode/SeamPerimeters.hpp
++++ b/src/libslic3r/GCode/SeamPerimeters.hpp
+@@ -50,8 +50,10 @@ struct LayerInfo
+         const Slic3r::Layer &object_layer, std::size_t index, const double elephant_foot_compensation
+     );
+ 
+-    AABBTreeLines::LinesDistancer<Linef> distancer;
+-    std::optional<AABBTreeLines::LinesDistancer<Linef>> previous_distancer;
++    using Distancer = std::shared_ptr<const AABBTreeLines::LinesDistancer<Linef>>;
++    Distancer distancer;
++    // That of the layer below, if there is one
++    Distancer previous_distancer;
+     std::size_t index;
+     double height{};
+     double slice_z{};
 diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
 index b3a16c8..0282c21 100644
 --- a/src/libslic3r/GCode/SeamPlacer.cpp
