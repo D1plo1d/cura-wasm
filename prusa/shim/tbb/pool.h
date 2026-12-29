@@ -22,6 +22,7 @@ struct Job {
     std::atomic<bool>   failed{false};
     std::exception_ptr  error;
     int                 inside = 0; // Guarded by the pool's lock
+    bool                large = false; // Its pieces take long, so the one that waits for them helps with other things meanwhile
     Job                *below = nullptr;
 };
 
@@ -39,7 +40,7 @@ int  index();
 
 } // namespace own
 
-template<class F> void own_each(size_t count, const F &f)
+template<class F> void own_each(size_t count, const F &f, bool large = false)
 {
     if (count == 0) return;
     if (count == 1 || own::threads() == 1) {
@@ -48,6 +49,7 @@ template<class F> void own_each(size_t count, const F &f)
     }
     own::Job job;
     job.count = count;
+    job.large = large;
     job.with  = const_cast<void *>(static_cast<const void *>(&f));
     job.run   = [](void *with, size_t i) { (*static_cast<const F *>(with))(i); };
     own::run(job);

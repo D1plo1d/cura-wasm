@@ -10,6 +10,7 @@ static std::atomic<int>        s_workers{0};
 static bool                    s_finish  = false;
 static thread_local int        s_index   = 0;
 static std::atomic<int>        s_named{0};
+static std::atomic<int>        s_large{0};
 
 int  threads() { return s_workers.load(std::memory_order_relaxed) + 1; }
 int  index() { return s_index; }
@@ -29,6 +30,23 @@ static void help(Job &job)
     }
 }
 
+// The newest that still has pieces to give away. Under the lock
+static Job *open_job()
+{
+    Job *job = s_top;
+    while (job && job->next.load(std::memory_order_relaxed) >= job->count) job = job->below;
+    return job;
+}
+// Helps with a job of somebody else. Under the lock, which is free meanwhile
+static void help(Job &job, std::unique_lock<std::mutex> &l)
+{
+    ++job.inside;
+    l.unlock();
+    help(job);
+    l.lock();
+    if (--job.inside == 0) s_done.notify_all();
+}
+
 void run(Job &job)
 {
     {
@@ -37,13 +55,20 @@ void run(Job &job)
         s_top     = &job;
     }
     if (job.count > 2) s_more.notify_all(); else s_more.notify_one();
+    if (s_large.load(std::memory_order_relaxed)) s_done.notify_all();
+    if (job.large) ++s_large;
     help(job);
     {
         std::unique_lock<std::mutex> l(s_lock);
         for (Job **at = &s_top; *at; at = &(*at)->below)
             if (*at == &job) { *at = job.below; break; }
-        s_done.wait(l, [&] { return job.inside == 0; });
+        while (job.inside) {
+            Job *other = job.large ? open_job() : nullptr;
+            if (!other) { s_done.wait(l); continue; }
+            help(*other, l);
+        }
     }
+    if (job.large) --s_large;
     if (job.failed) std::rethrow_exception(job.error);
 }
 
@@ -52,14 +77,7 @@ void work()
     s_index = ++s_named;
     std::unique_lock<std::mutex> l(s_lock);
     while (!s_finish) {
-        Job *job = s_top;
-        while (job && job->next.load(std::memory_order_relaxed) >= job->count) job = job->below;
-        if (!job) { s_more.wait(l); continue; }
-        ++job->inside;
-        l.unlock();
-        help(*job);
-        l.lock();
-        if (--job->inside == 0) s_done.notify_all();
+        if (Job *job = open_job()) help(*job, l); else s_more.wait(l);
     }
 }
 
@@ -161,7 +179,8 @@ void own_pipeline(size_t tokens, const std::vector<own_step> &steps)
     Pipeline p{steps, tokens};
     p.turn.assign(steps.size(), 0);
     p.busy.assign(steps.size(), 0);
-    own_each(std::min(tokens, size_t(own::threads())), [&](size_t) { p.lane(); });
+    // Most steps take one thread at a time. With several prints the other threads have better things to do than to wait here.
+    own_each(std::min({tokens, size_t(own::threads()), size_t(own::s_large.load() ? 3 : 99)}), [&](size_t) { p.lane(); });
     if (p.failed) std::rethrow_exception(p.error);
 }
 

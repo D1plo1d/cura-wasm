@@ -52,7 +52,10 @@ struct Made {
 void add_object(Slic3r::Model &to, const std::vector<const Part *> &parts);
 
 // `progress` is told how far it is, from 0 to 1, and says whether to go on. Throws what went wrong as text.
-Made slice(Slic3r::Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool preview = true);
+// `shapes_done(write)` is called once what is left is to write the file, which takes one core: it has to call `write`, and
+// may do something else meanwhile.
+Made slice(Slic3r::Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool preview = true,
+           const std::function<void(const std::function<void()> &)> &shapes_done = {});
 
 // Reads an STL, OBJ or 3MF file. Everything that is in it becomes one model.
 std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t size);

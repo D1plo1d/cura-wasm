@@ -163,7 +163,7 @@ index a725317..599da4f 100644
  	friend class cereal::access;
  	friend class Slic3r::UndoRedo::StackImpl;
 diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
-index 1b75bf9..bd42800 100644
+index 1b75bf9..0b0d5eb 100644
 --- a/src/libslic3r/Print.cpp
 +++ b/src/libslic3r/Print.cpp
 @@ -903,10 +903,22 @@ void Print::auto_assign_extruders(ModelObject* model_object) const
@@ -190,7 +190,14 @@ index 1b75bf9..bd42800 100644
  
      BOOST_LOG_TRIVIAL(info) << "Starting the slicing process." << log_memory_info();
  
-@@ -925,14 +937,15 @@ void Print::process()
+@@ -919,20 +931,20 @@ void Print::process()
+     }, tbb::simple_partitioner());
+ 
+     // The following step writes to m_shared_regions, it should not run in parallel.
+-    for (PrintObject *obj : m_objects)
+-        obj->generate_support_spots();
++    // Without generate_support_spots(), whose only use is a warning in the window that supports would be good to have.
+     // check data from previous step, format the error message(s) and send alert to ui
      // this also has to be done sequentially.
      alert_when_supports_needed();
  
@@ -292,10 +299,35 @@ index a96a6ef..5a71d0c 100644
  
  } // namespace Slic3r
 diff --git a/src/libslic3r/PrintObjectSlice.cpp b/src/libslic3r/PrintObjectSlice.cpp
-index 2059589..a528003 100644
+index 2059589..d79a413 100644
 --- a/src/libslic3r/PrintObjectSlice.cpp
 +++ b/src/libslic3r/PrintObjectSlice.cpp
-@@ -1004,7 +1004,7 @@ void PrintObject::slice_volumes()
+@@ -85,7 +85,24 @@ static std::vector<ExPolygons> slice_volume(
+             params2.trafo = params2.trafo * volume.get_matrix();
+             if (params2.trafo.rotation().determinant() < 0.)
+                 its_flip_triangles(its);
++            memo::Key key(7);
++            if (memo::store.on()) {
++                key.list(its.vertices);
++                key.list(its.indices);
++                key.list(zs);
++                key.bytes(params2.trafo.matrix().data(), 16 * sizeof(double));
++                key.numbers(params2.mode, params2.slicing_mode_normal_below_layer, params2.mode_below, params2.closing_radius, params2.extra_offset, params2.resolution);
++                if (const auto known = memo::store.find<std::vector<ExPolygons>>(key.done())) return *known;
++            }
+             layers = slice_mesh_ex(its, zs, params2, throw_on_cancel_callback);
++            if (memo::store.on()) {
++                size_t bytes = 0;
++                for (const ExPolygons &l : layers) {
++                    bytes += sizeof(l);
++                    for (const ExPolygon &e : l) bytes += sizeof(e) + e.holes.size() * sizeof(Polygon) + count_points(e) * sizeof(Point);
++                }
++                memo::store.keep(key.done(), std::make_shared<const std::vector<ExPolygons>>(layers), bytes);
++            }
+             throw_on_cancel_callback();
+         }
+     }
+@@ -1004,7 +1021,7 @@ void PrintObject::slice_volumes()
  	                    if (xy_compensation_scaled < 0.f || elfoot > 0.f) {
  	                        // Apply the negative XY compensation.
  	                        Polygons trimming;

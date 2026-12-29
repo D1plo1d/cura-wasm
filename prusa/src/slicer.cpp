@@ -1,3 +1,4 @@
+#include <memo.h>
 #include "slicer.hpp"
 
 #include <algorithm>
@@ -190,6 +191,9 @@ void Slicer::summary(json &to, const Setup &setup, const DynamicPrintConfig &con
                {"bed", {{"size", {bed.size().x(), bed.size().y(), config.opt_float("max_print_height")}}, {"belt", nullptr}, {"round", shape.size() > 8}}}});
 }
 
+// Bytes of results to keep for other printers
+static constexpr size_t MOST_KEPT = 200'000'000;
+
 json Slicer::slice(const json &job)
 {
     m_made.clear();
@@ -221,8 +225,37 @@ json Slicer::slice(const json &job)
     for (size_t n = 0; n < turns.size(); ++n)
         for (size_t k = 0; k < all.size(); ++k) tasks.push_back({n, k, {}, {}});
     std::vector<std::atomic<float>> far(tasks.size());
-    tbb::own_each(tasks.size(), [&](size_t i) {
+    // One print after the other has all cores for its shapes, and finds those that the ones before it had too. The next one
+    // starts while the file of the last is written.
+    // Those with the same layers have much in common, others nothing, so they go after each other.
+    std::vector<std::string> alike;
+    for (const Task &t : tasks) {
+        std::string s = std::to_string(t.turn);
+        for (const char *key : {"nozzle_diameter", "first_layer_height", "layer_height", "raft_layers", "perimeter_extrusion_width", "external_perimeter_extrusion_width"})
+            s += "/" + all[t.setup].config.option(key)->serialize();
+        alike.push_back(s);
+    }
+    std::vector<size_t> line(tasks.size());
+    std::iota(line.begin(), line.end(), 0);
+    std::stable_sort(line.begin(), line.end(), [&](size_t a, size_t b) { return alike[a] < alike[b]; });
+    std::vector<size_t> group; // How many of the same layers are still to come, with each in line
+    const auto layers = [&](size_t at) { const std::string &s = alike[line[at]]; size_t p = 0; for (int k = 0; k < 5 && p != s.npos; ++k) p = s.find('/', p + 1); return s.substr(0, p); };
+    for (size_t at = 0; at < line.size(); ++at) group.push_back(at > 0 && layers(at) == layers(at - 1) ? 1 : at + 1 < line.size() && layers(at) == layers(at + 1) ? 2 : 0);
+    const auto tell = [] {
+        if (!memo::store.on() || !std::getenv("TELL")) return;
+        for (unsigned k = 0; k < memo::store.KINDS; ++k)
+            if (memo::store.new_ones(k)) std::fprintf(stderr, "%u: %zu found, %zu new\n", k, memo::store.again(k), memo::store.new_ones(k));
+        std::fprintf(stderr, "%zu kB\n", memo::store.bytes() / 1000);
+    };
+    if (tasks.size() > 1) memo::lasting.open(MOST_KEPT / 4);
+    std::function<void(size_t)> from = [&](size_t at) {
+        if (at == tasks.size()) return;
+        // 2: the first of some, 1: one more of them, 0: one of its own kind
+        tell();
+        if (group[at] == 2) memo::store.open(MOST_KEPT); else if (group[at] == 0) memo::store.close();
+        const size_t i = line[at];
         Task &t = tasks[i];
+        bool  next = false;
         try {
             const Ready &r = all[t.setup];
             Model        model;
@@ -232,10 +265,23 @@ json Slicer::slice(const json &job)
                 far[i] = p;
                 further(std::accumulate(far.begin(), far.end(), 0.f, [](float a, const std::atomic<float> &b) { return a + b.load(); }) / float(far.size()));
                 return stop == 0;
+            }, true, [&](const std::function<void()> &write) {
+                next = true;
+                std::exception_ptr wrong;
+                tbb::own_each(2, [&](size_t k) {
+                    if (k == 1) return from(at + 1);
+                    try { write(); } catch (...) { wrong = std::current_exception(); }
+                }, true);
+                if (wrong) std::rethrow_exception(wrong);
             });
             far[i] = 1;
         } catch (const std::exception &e) { t.wrong = e.what()[0] ? e.what() : "This could not be sliced."; }
-    });
+        if (!next) from(at + 1);
+    };
+    from(0);
+    tell();
+    memo::store.close();
+    memo::lasting.close();
 
     json files = json::array();
     for (Task &t : tasks) {

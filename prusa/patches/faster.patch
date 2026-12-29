@@ -1,0 +1,496 @@
+diff --git a/src/clipper/clipper.cpp b/src/clipper/clipper.cpp
+index 4da58dc..2923144 100644
+--- a/src/clipper/clipper.cpp
++++ b/src/clipper/clipper.cpp
+@@ -147,6 +147,27 @@ bool PolyNode::IsHole() const
+   return result;
+ }
+ 
++// A copy whose nodes point at each other, and not at those of the original
++void PolyTree::CopyTo(PolyTree &to) const
++{
++    to.AllNodes = AllNodes;
++    const auto own = [this, &to](PolyNode *p) -> PolyNode* {
++        return p == nullptr ? nullptr : p == this ? static_cast<PolyNode*>(&to) : to.AllNodes.data() + (p - AllNodes.data());
++    };
++    for (PolyNode &p : to.AllNodes) {
++        p.Parent = own(p.Parent);
++        for (PolyNode *&c : p.Childs) c = own(c);
++    }
++    to.Contour    = Contour;
++    to.Childs     = Childs;
++    for (PolyNode *&c : to.Childs) c = own(c);
++    to.Parent     = nullptr;
++    to.Index      = Index;
++    to.m_IsOpen   = m_IsOpen;
++    to.m_jointype = m_jointype;
++    to.m_endtype  = m_endtype;
++}
++
+ void PolyTree::RemoveOutermostPolygon()
+ {
+     if (this->ChildCount() == 1 && this->Childs[0]->ChildCount() > 0) {
+@@ -766,6 +787,7 @@ bool ClipperBase::AddPath(const Path &pg, PolyType PolyTyp, bool Closed)
+   if ((Closed && highI < 2) || (!Closed && highI < 1))
+     return false;
+ 
++  Added(pg, PolyTyp, Closed);
+   // Allocate a new edge array.
+   Edges edges(highI + 1);
+   // Fill in the edge array.
+@@ -964,6 +986,10 @@ void ClipperBase::Clear()
+   m_UseFullRange = false;
+ #endif // CLIPPERLIB_INT32
+   m_HasOpenPaths = false;
++#ifndef CLIPPERLIB_USE_XYZ
++  m_added = memo::Key{1};
++  m_added_points = 0;
++#endif
+ }
+ //------------------------------------------------------------------------------
+ 
+@@ -1069,6 +1095,15 @@ void Clipper::Reset()
+ 
+ //------------------------------------------------------------------------------
+ 
++#ifndef CLIPPERLIB_USE_XYZ
++static size_t Bytes(const Paths &paths)
++{
++  size_t n = sizeof(paths) + paths.capacity() * sizeof(Path);
++  for (const Path &p : paths) n += p.capacity() * sizeof(IntPoint);
++  return n;
++}
++#endif
++
+ bool Clipper::Execute(ClipType clipType, Paths &solution,
+     PolyFillType subjFillType, PolyFillType clipFillType)
+ {
+@@ -1079,6 +1114,24 @@ bool Clipper::Execute(ClipType clipType, Paths &solution,
+   m_ClipFillType = clipFillType;
+   m_ClipType = clipType;
+   m_UsingPolyTree = false;
++#ifndef CLIPPERLIB_USE_XYZ
++  // Shapes of a few points are done faster than looked up.
++  if (memo::store.on() && !m_part && m_added_points > 12) {
++    memo::Key key = m_added;
++    key.numbers(2, clipType, subjFillType, clipFillType, m_ReverseOutput, m_StrictSimple);
++    if (const auto known = memo::store.find<Paths>(key.done())) {
++      solution = *known;
++      return true;
++    }
++    const bool succeeded = ExecuteInternal();
++    if (succeeded) {
++      BuildResult(solution);
++      memo::store.keep<Paths>(key.done(), std::make_shared<const Paths>(solution), Bytes(solution));
++    }
++    DisposeAllOutRecs();
++    return succeeded;
++  }
++#endif
+   bool succeeded = ExecuteInternal();
+   if (succeeded) BuildResult(solution);
+   DisposeAllOutRecs();
+@@ -1093,6 +1146,25 @@ bool Clipper::Execute(ClipType clipType, PolyTree& polytree,
+   m_ClipFillType = clipFillType;
+   m_ClipType = clipType;
+   m_UsingPolyTree = true;
++#ifndef CLIPPERLIB_USE_XYZ
++  if (memo::store.on() && !m_part && m_added_points > 12) {
++    memo::Key key = m_added;
++    key.numbers(3, clipType, subjFillType, clipFillType, m_ReverseOutput, m_StrictSimple);
++    if (const auto known = memo::store.find<PolyTree>(key.done())) {
++      known->CopyTo(polytree);
++      return true;
++    }
++    const bool succeeded = ExecuteInternal();
++    if (succeeded) {
++      BuildResult2(polytree);
++      auto kept = std::make_shared<PolyTree>();
++      polytree.CopyTo(*kept);
++      memo::store.keep<PolyTree>(key.done(), kept, kept->Bytes());
++    }
++    DisposeAllOutRecs();
++    return succeeded;
++  }
++#endif
+   bool succeeded = ExecuteInternal();
+   if (succeeded) BuildResult2(polytree);
+   DisposeAllOutRecs();
+@@ -2462,13 +2534,19 @@ void Clipper::BuildIntersectList(const cInt topY)
+   //prepare for sorting ...
+   TEdge* e = m_ActiveEdges;
+   m_SortedEdges = e;
++  bool sorted = true;
++  cInt last = std::numeric_limits<cInt>::min();
+   while( e )
+   {
+     e->PrevInSEL = e->PrevInAEL;
+     e->NextInSEL = e->NextInAEL;
+-    e->Curr.x() = TopX( *e, topY );
++    const cInt x = TopX( *e, topY );
++    e->Curr.x() = x;
++    sorted = sorted && last <= x;
++    last = x;
+     e = e->NextInAEL;
+   }
++  if (sorted) { m_SortedEdges = 0; return; }
+ 
+   //bubblesort ...
+   bool isModified;
+@@ -2619,7 +2697,7 @@ void Clipper::ProcessEdgesAtTopOfScanbeam(const cInt topY)
+       } 
+       else
+       {
+-        e->Curr.x() = TopX( *e, topY );
++        // Curr.x() is there already, from BuildIntersectList().
+         e->Curr.y() = topY;
+ #ifdef CLIPPERLIB_USE_XYZ
+         e->Curr.z() = topY == e->Top.y() ? e->Top.z() : (topY == e->Bot.y() ? e->Bot.z() : 0);
+@@ -3458,7 +3536,36 @@ void ClipperOffset::FixOrientations()
+ }
+ //------------------------------------------------------------------------------
+ 
++#ifndef CLIPPERLIB_USE_XYZ
++bool ClipperOffset::Known(int kind, double delta, memo::Key &key) const
++{
++  if (!memo::store.on()) return false;
++  size_t points = 0;
++  for (const PolyNode *n : m_polyNodes.Childs) {
++    key.numbers(n->m_jointype, n->m_endtype);
++    key.list(n->Contour);
++    points += n->Contour.size();
++  }
++  key.numbers(kind, delta, MiterLimit, ArcTolerance, ShortestEdgeLength, m_lowest.x(), m_lowest.y());
++  return points > 6;
++}
++#endif
++
+ void ClipperOffset::Execute(Paths& solution, double delta)
++{
++#ifndef CLIPPERLIB_USE_XYZ
++  memo::Key key{4};
++  if (Known(4, delta, key)) {
++    if (const auto known = memo::store.find<Paths>(key.done())) { solution = *known; return; }
++    ExecuteNew(solution, delta);
++    memo::store.keep<Paths>(key.done(), std::make_shared<const Paths>(solution), Bytes(solution));
++    return;
++  }
++#endif
++  ExecuteNew(solution, delta);
++}
++
++void ClipperOffset::ExecuteNew(Paths& solution, double delta)
+ {
+   solution.clear();
+   FixOrientations();
+@@ -3466,6 +3573,7 @@ void ClipperOffset::Execute(Paths& solution, double delta)
+   
+   //now clean up 'corners' ...
+   Clipper clpr;
++  clpr.Part();
+   clpr.AddPaths(m_destPolys, ptSubject, true);
+   if (delta > 0)
+   {
+@@ -3490,6 +3598,22 @@ void ClipperOffset::Execute(Paths& solution, double delta)
+ //------------------------------------------------------------------------------
+ 
+ void ClipperOffset::Execute(PolyTree& solution, double delta)
++{
++#ifndef CLIPPERLIB_USE_XYZ
++  memo::Key key{5};
++  if (Known(5, delta, key)) {
++    if (const auto known = memo::store.find<PolyTree>(key.done())) { known->CopyTo(solution); return; }
++    ExecuteNew(solution, delta);
++    auto kept = std::make_shared<PolyTree>();
++    solution.CopyTo(*kept);
++    memo::store.keep<PolyTree>(key.done(), kept, kept->Bytes());
++    return;
++  }
++#endif
++  ExecuteNew(solution, delta);
++}
++
++void ClipperOffset::ExecuteNew(PolyTree& solution, double delta)
+ {
+   solution.Clear();
+   FixOrientations();
+@@ -3497,6 +3621,7 @@ void ClipperOffset::Execute(PolyTree& solution, double delta)
+ 
+   //now clean up 'corners' ...
+   Clipper clpr;
++  clpr.Part();
+   clpr.AddPaths(m_destPolys, ptSubject, true);
+   if (delta > 0)
+   {
+diff --git a/src/clipper/clipper.hpp b/src/clipper/clipper.hpp
+index 846410c..ad655e3 100644
+--- a/src/clipper/clipper.hpp
++++ b/src/clipper/clipper.hpp
+@@ -40,6 +40,7 @@
+ #include <Eigen/Geometry> 
+ 
+ #include <oneapi/tbb/scalable_allocator.h>
++#include <memo.h>
+ 
+ #define CLIPPER_VERSION "6.2.6"
+ 
+@@ -189,6 +190,8 @@ public:
+     void Clear() {  AllNodes.clear(); Childs.clear(); }
+     int Total() const;
+     void RemoveOutermostPolygon();
++    void CopyTo(PolyTree &to) const;
++    size_t Bytes() const { size_t n = sizeof(*this); for (const PolyNode &p : AllNodes) n += sizeof(p) + p.Contour.capacity() * sizeof(IntPoint) + p.Childs.capacity() * sizeof(void*); return n; }
+ private:
+     PolyTree(const PolyTree &src) = delete;
+     PolyTree& operator=(const PolyTree &src) = delete;
+@@ -327,6 +330,20 @@ public:
+     m_HasOpenPaths(false) {}
+   ~ClipperBase() { Clear(); }
+   bool AddPath(const Path &pg, PolyType PolyTyp, bool Closed);
++#ifndef CLIPPERLIB_USE_XYZ
++  // All that was added, for results that are known already
++  memo::Key m_added{1};
++  size_t    m_added_points = 0;
++  void Added(const Path &pg, PolyType PolyTyp, bool Closed) {
++    if (memo::store.on()) {
++      m_added.word(uint64_t(PolyTyp) * 4 + Closed * 2 + m_PreserveCollinear);
++      m_added.list(pg);
++      m_added_points += pg.size();
++    }
++  }
++#else
++  void Added(const Path &, PolyType, bool) {}
++#endif
+ 
+   template<typename PathsProvider>
+   bool AddPaths(PathsProvider &&paths_provider, PolyType PolyTyp, bool Closed)
+@@ -357,6 +374,7 @@ public:
+     if (num_edges_total == 0)
+       return false;
+ 
++    for (const Path &pg : paths_provider) Added(pg, PolyTyp, Closed);
+     // Allocate a new edge array.
+     std::vector<TEdge, Allocator<TEdge>> edges(num_edges_total);
+     // Fill in the edge array.
+@@ -438,6 +456,8 @@ public:
+       PolyFillType clipFillType);
+   bool ReverseSolution() const { return m_ReverseOutput; };
+   void ReverseSolution(bool value) {m_ReverseOutput = value;};
++  // A step of something that is looked up as a whole
++  void Part() { m_part = true; }
+   bool StrictlySimple() const {return m_StrictSimple;};
+   void StrictlySimple(bool value) {m_StrictSimple = value;};
+   //set the callback function for z value filling on intersections (otherwise Z is 0)
+@@ -475,6 +495,7 @@ private:
+   // Does the result go to a PolyTree or Paths?
+   bool                  m_UsingPolyTree; 
+   bool                  m_StrictSimple;
++  bool                  m_part = false;
+ #ifdef CLIPPERLIB_USE_XYZ
+   ZFillCallback         m_ZFill; //custom callback 
+ #endif
+@@ -567,6 +588,11 @@ private:
+   PolyNode m_polyNodes;
+ 
+   void FixOrientations();
++#ifndef CLIPPERLIB_USE_XYZ
++  bool Known(int kind, double delta, memo::Key &key) const;
++#endif
++  void ExecuteNew(Paths& solution, double delta);
++  void ExecuteNew(PolyTree& solution, double delta);
+   void DoOffset(double delta);
+   void OffsetPoint(int j, int& k, JoinType jointype);
+   void DoSquare(int j, int k);
+diff --git a/src/libslic3r/Arachne/WallToolPaths.cpp b/src/libslic3r/Arachne/WallToolPaths.cpp
+index cf95b9e..e708184 100644
+--- a/src/libslic3r/Arachne/WallToolPaths.cpp
++++ b/src/libslic3r/Arachne/WallToolPaths.cpp
+@@ -459,6 +459,34 @@ const std::vector<VariableWidthLines> &WallToolPaths::generate()
+ {
+     if (this->inset_count < 1)
+         return toolpaths;
++    if (!memo::store.on())
++        return generate_new();
++
++    struct Made { std::vector<VariableWidthLines> toolpaths; Polygons inner_contour; bool generated; };
++    memo::Key key(6);
++    key.word(outline.size());
++    for (const Polygon &p : outline) key.list(p.points);
++    key.numbers(bead_width_0, bead_width_x, inset_count, wall_0_inset, layer_height, print_thin_walls, min_feature_size, min_bead_width, small_area_length,
++                wall_transition_filter_deviation, wall_transition_length, print_object_config.wall_transition_angle.value, print_object_config.wall_distribution_count.value);
++    if (const auto known = memo::store.find<Made>(key.done())) {
++        toolpaths           = known->toolpaths;
++        inner_contour       = known->inner_contour;
++        toolpaths_generated = known->generated;
++        return toolpaths;
++    }
++    generate_new();
++    size_t bytes = sizeof(Made);
++    for (const VariableWidthLines &lines : toolpaths) {
++        bytes += sizeof(lines);
++        for (const ExtrusionLine &l : lines) bytes += sizeof(l) + l.junctions.size() * sizeof(ExtrusionJunction);
++    }
++    for (const Polygon &p : inner_contour) bytes += sizeof(p) + p.points.size() * sizeof(Point);
++    memo::store.keep<Made>(key.done(), std::make_shared<const Made>(Made{toolpaths, inner_contour, toolpaths_generated}), bytes);
++    return toolpaths;
++}
++
++const std::vector<VariableWidthLines> &WallToolPaths::generate_new()
++{
+ 
+     const coord_t smallest_segment = Slic3r::Arachne::meshfix_maximum_resolution;
+     const coord_t allowed_distance = Slic3r::Arachne::meshfix_maximum_deviation;
+diff --git a/src/libslic3r/Arachne/WallToolPaths.hpp b/src/libslic3r/Arachne/WallToolPaths.hpp
+index b56d1e0..4bda493 100644
+--- a/src/libslic3r/Arachne/WallToolPaths.hpp
++++ b/src/libslic3r/Arachne/WallToolPaths.hpp
+@@ -48,6 +48,8 @@ public:
+      * \return A reference to the newly create  ToolPaths
+      */
+     const std::vector<VariableWidthLines> &generate();
++    // The same without looking whether it is known already
++    const std::vector<VariableWidthLines> &generate_new();
+ 
+     /*!
+      * Gets the toolpaths, if this called before \p generate() it will first generate the Toolpaths
+diff --git a/src/libslic3r/GCode/ModelVisibility.cpp b/src/libslic3r/GCode/ModelVisibility.cpp
+index 0bc327e..4540a3b 100644
+--- a/src/libslic3r/GCode/ModelVisibility.cpp
++++ b/src/libslic3r/GCode/ModelVisibility.cpp
+@@ -222,12 +222,27 @@ Visibility::Visibility(
+     BOOST_LOG_TRIVIAL(debug)
+     << "SeamPlacer: gather occlusion meshes: end";
+ 
++    // What of a model hides behind what has nothing to do with the printer.
++    struct Known { TriangleSetSamples samples; std::vector<float> visibility; };
++    std::shared_ptr<const Known> known;
++    memo::Key key(8);
++    if (memo::lasting.on()) {
++        for (const indexed_triangle_set *its : {&triangle_set, &negative_volumes_set}) {
++            key.list(its->vertices);
++            key.list(its->indices);
++        }
++        key.bytes(obj_transform.matrix().data(), 16 * sizeof(double));
++        key.numbers(params.raycasting_visibility_samples_count, params.fast_decimation_triangle_count_target, params.sqr_rays_per_sample_point);
++        known = memo::lasting.find<Known>(key.done());
++    }
++    size_t negative_volumes_start_index = 0;
++    if (known) this->mesh_samples = known->samples; else {
+     BOOST_LOG_TRIVIAL(debug)
+     << "SeamPlacer: decimate: start";
+     its_short_edge_collpase(triangle_set, params.fast_decimation_triangle_count_target);
+     its_short_edge_collpase(negative_volumes_set, params.fast_decimation_triangle_count_target);
+ 
+-    size_t negative_volumes_start_index = triangle_set.indices.size();
++    negative_volumes_start_index = triangle_set.indices.size();
+     its_merge(triangle_set, negative_volumes_set);
+     its_transform(triangle_set, obj_transform);
+     BOOST_LOG_TRIVIAL(debug)
+@@ -238,6 +253,7 @@ Visibility::Visibility(
+ 
+     this->mesh_samples = sample_its_uniform_parallel(params.raycasting_visibility_samples_count,
+             triangle_set);
++    }
+     this->mesh_samples_coordinate_functor = Impl::CoordinateFunctor(&this->mesh_samples.positions);
+     this->mesh_samples_tree = KDTreeIndirect<3, float, Impl::CoordinateFunctor>(this->mesh_samples_coordinate_functor,
+             this->mesh_samples.positions.size());
+@@ -263,6 +279,11 @@ Visibility::Visibility(
+     BOOST_LOG_TRIVIAL(debug)
+     << "SeamPlacer: Mesh sample raidus: " << this->mesh_samples_radius;
+ 
++    if (known) {
++        this->mesh_samples_visibility = known->visibility;
++        return;
++    }
++
+     BOOST_LOG_TRIVIAL(debug)
+     << "SeamPlacer: build AABB tree: start";
+     auto raycasting_tree = AABBTreeIndirect::build_aabb_tree_over_indexed_triangle_set(triangle_set.vertices,
+@@ -274,6 +295,9 @@ Visibility::Visibility(
+     this->mesh_samples_visibility = Impl::raycast_visibility(raycasting_tree, triangle_set, this->mesh_samples,
+             negative_volumes_start_index, params);
+     throw_if_canceled();
++    if (memo::lasting.on())
++        memo::lasting.keep<Known>(key.done(), std::make_shared<const Known>(Known{mesh_samples, mesh_samples_visibility}),
++            (mesh_samples.positions.size() + mesh_samples.normals.size()) * sizeof(Vec3f) + mesh_samples_visibility.size() * 8);
+ }
+ 
+ float Visibility::calculate_point_visibility(const Vec3f &position) const {
+diff --git a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
+index 057105f..91099f7 100644
+--- a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
++++ b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
+@@ -136,8 +136,71 @@ namespace impl {
+     using ParabolicTangentToParabolicTangentOrientationPredicateFiltered = CGAL::Filtered_predicate<ParabolicTangentToParabolicTangentOrientationPredicate<EK>, ParabolicTangentToParabolicTangentOrientationPredicate<FK>, C2E, C2F>;
+ } // namespace impl
+ 
+-using ParabolicTangentToSegmentOrientation = impl::ParabolicTangentToSegmentOrientationPredicateFiltered;
+-using ParabolicTangentToParabolicTangentOrientation = impl::ParabolicTangentToParabolicTangentOrientationPredicateFiltered;
++namespace impl {
++    // A sum of two doubles with 106 bits between them, and how large the numbers were that went into it. The lines and curves of
++    // a Voronoi diagram meet at angles so small that plain doubles cannot tell on which side they are, which left most of
++    // these questions to CGAL's exact numbers. This answers nearly all of them, and says so when it cannot.
++    struct Twice
++    {
++        double hi, lo, size;
++        Twice(double v) : hi(v), lo(0), size(std::abs(v)) {}
++        Twice(double h, double l, double s) : hi(h), lo(l), size(s) {}
++        static Twice sum(double a, double b, double lo, double size)
++        {
++            const double s = a + b, t = s - a, e = (a - (s - t)) + (b - t) + lo, h = s + e;
++            return {h, e - (h - s), size};
++        }
++        Twice operator-() const { return {-hi, -lo, size}; }
++        Twice operator+(const Twice &o) const { return sum(hi, o.hi, lo + o.lo, size + o.size); }
++        Twice operator-(const Twice &o) const { return *this + -o; }
++        Twice operator*(const Twice &o) const
++        {
++            const auto halves = [](double v, double &a, double &b) { const double c = 134217729. * v; a = c - (c - v); b = v - a; };
++            double a1, a2, b1, b2;
++            halves(hi, a1, a2);
++            halves(o.hi, b1, b2);
++            const double p = hi * o.hi, e = ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2 + (hi * o.lo + lo * o.hi), h = p + e;
++            return {h, e - (h - p), size * o.size};
++        }
++        // Each step is off by less than 2^-100 of the size, and there are some twenty in a row.
++        bool sure() const { return std::abs(hi) > size * 0x1p-90 && size > 1e-200 && size < 1e280; }
++        CGAL::Orientation sign() const { return hi > 0 ? CGAL::LEFT_TURN : CGAL::RIGHT_TURN; }
++    };
++    struct TwiceVec { Twice x, y; };
++    inline Twice cross(const TwiceVec &a, const TwiceVec &b) { return a.x * b.y - a.y * b.x; }
++    // Exact, as two doubles are enough for the difference of two
++    inline Twice    between(double from, double to) { Twice t = Twice::sum(to, -from, 0, 0); t.size = std::abs(t.hi); return t; }
++    inline TwiceVec between(const K::Point_2 &from, const K::Point_2 &to) { return {between(from.x(), to.x()), between(from.y(), to.y())}; }
++    // As calculate_parabolic_tangent_vector() above
++    inline TwiceVec tangent(const K::Point_2 &p, const K::Point_2 &f, const K::Point_2 &u, const K::Point_2 &v, const CGAL::Orientation side)
++    {
++        const TwiceVec d = between(u, v), fu = between(u, f), pu = between(u, p);
++        const Twice    l = d.x * d.x + d.y * d.y, s = d.x * pu.x + d.y * pu.y, x = fu.x * l - d.x * s, y = fu.y * l - d.y * s;
++        if (side == CGAL::COUNTERCLOCKWISE) return {-y, x};
++        return {y, -x};
++    }
++} // namespace impl
++
++struct ParabolicTangentToSegmentOrientation
++{
++    CGAL::Orientation operator()(const impl::K::Point_2 &p, const impl::K::Point_2 &q, const impl::K::Point_2 &f, const impl::K::Point_2 &u, const impl::K::Point_2 &v,
++                                 const CGAL::Orientation side) const
++    {
++        if (side != CGAL::COLLINEAR)
++            if (const impl::Twice t = impl::cross(impl::tangent(p, f, u, v, side), impl::between(p, q)); t.sure()) return t.sign();
++        return impl::ParabolicTangentToSegmentOrientationPredicateFiltered{}(p, q, f, u, v, side);
++    }
++};
++struct ParabolicTangentToParabolicTangentOrientation
++{
++    CGAL::Orientation operator()(const impl::K::Point_2 &p, const impl::K::Point_2 &f_0, const impl::K::Point_2 &u_0, const impl::K::Point_2 &v_0, const CGAL::Orientation side_0,
++                                 const impl::K::Point_2 &f_1, const impl::K::Point_2 &u_1, const impl::K::Point_2 &v_1, const CGAL::Orientation side_1) const
++    {
++        if (side_0 != CGAL::COLLINEAR && side_1 != CGAL::COLLINEAR)
++            if (const impl::Twice t = impl::cross(impl::tangent(p, f_0, u_0, v_0, side_0), impl::tangent(p, f_1, u_1, v_1, side_1)); t.sure()) return t.sign();
++        return impl::ParabolicTangentToParabolicTangentOrientationPredicateFiltered{}(p, f_0, u_0, v_0, side_0, f_1, u_1, v_1, side_1);
++    }
++};
+ using CGAL_Point   = impl::K::Point_2;
+ 
+ inline CGAL_Point to_cgal_point(const VD::vertex_type *pt) { return {pt->x(), pt->y()}; }

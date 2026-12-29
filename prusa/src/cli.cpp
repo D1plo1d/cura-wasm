@@ -134,7 +134,7 @@ try {
             // Then each file as G-code and as a project, and the first print as a `.printpack`'s parts.
             prusa::Slicer slicer;
             const std::string to = plain[1] + "/";
-            slicer.watch = [&](size_t i, Model &model, const DynamicPrintConfig &config) { prusa::save_project(to + std::to_string(i) + ".3mf", model, config); };
+            if (!std::getenv("NO_PROJECTS")) slicer.watch = [&](size_t i, Model &model, const DynamicPrintConfig &config) { prusa::save_project(to + std::to_string(i) + ".3mf", model, config); };
             nlohmann::json made;
             for (const auto &c : nlohmann::json::parse(read(plain[0]))) {
                 const std::string name = c[0];

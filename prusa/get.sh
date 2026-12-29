@@ -45,6 +45,7 @@ mkdir -p dep/nanosvg/inc && ln -sfn ../src dep/nanosvg/inc/nanosvg
 if [ ! -d dep/boost/inc ]; then
     mkdir dep/boost/inc
     for d in dep/boost/libs/*/include dep/boost/libs/*/*/include; do [ -d $d/boost ] && cp -r $d/boost dep/boost/inc/; done
+    for p in "$HERE"/patches/boost/*.patch; do patch -s -p1 --binary -d dep/boost/inc < "$p"; done
 fi
 if [ ! -d dep/cgal/inc ]; then
     mkdir dep/cgal/inc

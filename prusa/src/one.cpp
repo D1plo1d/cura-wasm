@@ -204,7 +204,8 @@ static void preview(Made &made, const GCodeProcessorResult &result, const Vec2d 
     made.path_layers.push_back(unsigned(made.path.size() / 4));
 }
 
-Made slice(Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool with_preview)
+Made slice(Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool with_preview,
+           const std::function<void(const std::function<void()> &)> &shapes_done)
 {
     Made made;
     const Pointfs     &bed = config.option<ConfigOptionPoints>("bed_shape")->values;
@@ -220,7 +221,9 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
             if (i->print_volume_state != ModelInstancePVS_Inside)
                 throw std::runtime_error(o->name + " is too large for this printer.");
 
-    Print print;
+    // Gone as soon as its file is written, whatever `shapes_done` does then
+    auto   owned = std::make_unique<Print>();
+    Print &print = *owned;
     print.set_status_callback([&](const PrintBase::SlicingStatus &s) {
         if (!progress(s.percent < 0 ? 0.f : s.percent / 100.f))
             print.cancel();
@@ -233,37 +236,43 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
     if (print.empty())
         throw std::runtime_error("Nothing to print.");
 
-    GCodeProcessorResult result;
-    const std::string    path = own_path(".gcode");
     try {
         print.process();
-        print.export_gcode(path, &result, [](const ThumbnailsParams &) { return ThumbnailsList(); });
-    } catch (const CanceledException &) {
-        std::remove(path.c_str());
-        throw std::runtime_error("Stopped.");
-    }
-    made.gcode = read_file(path);
-    std::remove(path.c_str());
-
-    if (made.gcode.compare(0, 4, "GCDE") == 0) made.text = as_text(made.gcode);
-
-    const PrintStatistics &all = print.print_statistics();
-    // What each nozzle takes, as volumes
-    const auto &wide = config.option<ConfigOptionFloats>("filament_diameter")->values, &heavy = config.option<ConfigOptionFloats>("filament_density")->values;
-    made.filaments.assign(wide.size(), 0.);
-    made.grams_each.assign(wide.size(), 0.);
-    for (const auto &[k, volume] : result.print_statistics.volumes_per_extruder)
-        if (k < wide.size() && wide[k] > 0) {
-            made.filaments[k]  = volume / (0.25 * PI * wide[k] * wide[k]);
-            made.grams_each[k] = volume * heavy[std::min(k, heavy.size() - 1)] * 0.001;
+    } catch (const CanceledException &) { throw std::runtime_error("Stopped."); }
+    const auto write = [&] {
+        GCodeProcessorResult result;
+        const std::string    path = own_path(".gcode");
+        try {
+            print.export_gcode(path, &result, [](const ThumbnailsParams &) { return ThumbnailsList(); });
+        } catch (const CanceledException &) {
+            std::remove(path.c_str());
+            throw std::runtime_error("Stopped.");
         }
-    made.time     = result.print_statistics.modes[0].time;
-    made.filament = all.total_used_filament;
-    made.grams    = all.total_weight;
-    for (const auto &object : print.objects())
-        made.layers = std::max(made.layers, object->layer_count());
-    if (with_preview)
-        preview(made, result, room.bed_center());
+        made.gcode = read_file(path);
+        std::remove(path.c_str());
+
+        if (made.gcode.compare(0, 4, "GCDE") == 0) made.text = as_text(made.gcode);
+
+        const PrintStatistics &all = print.print_statistics();
+        // What each nozzle takes, as volumes
+        const auto &wide = config.option<ConfigOptionFloats>("filament_diameter")->values, &heavy = config.option<ConfigOptionFloats>("filament_density")->values;
+        made.filaments.assign(wide.size(), 0.);
+        made.grams_each.assign(wide.size(), 0.);
+        for (const auto &[k, volume] : result.print_statistics.volumes_per_extruder)
+            if (k < wide.size() && wide[k] > 0) {
+                made.filaments[k]  = volume / (0.25 * PI * wide[k] * wide[k]);
+                made.grams_each[k] = volume * heavy[std::min(k, heavy.size() - 1)] * 0.001;
+            }
+        made.time     = result.print_statistics.modes[0].time;
+        made.filament = all.total_used_filament;
+        made.grams    = all.total_weight;
+        for (const auto &object : print.objects())
+            made.layers = std::max(made.layers, object->layer_count());
+        if (with_preview)
+            preview(made, result, room.bed_center());
+        owned.reset();
+    };
+    if (shapes_done) shapes_done(write); else write();
     return made;
 }
 
