@@ -267,11 +267,13 @@ async function show() {
     $("infill").value = infill;
     $("infill-value").textContent = `${plain(infill, 0)}%`;
     $("support").checked = kind.support.get(value);
-    $("hold").querySelector(".choices").replaceChildren(...kind.hold.ways(value).map((v) => {
-        const b = el("button", { role: "radio", onclick: () => changeAll(kind.hold.set(v, value)) }, HOLD[v]);
-        b.setAttribute("aria-checked", kind.hold.get(value) === v);
-        return b;
-    }));
+    // The buttons stay while there are the same ones, so that none is taken away from under a finger.
+    const hold = $("hold").querySelector(".choices"), ways = kind.hold.ways(value);
+    if (hold.dataset.ways !== ways.join()) {
+        hold.dataset.ways = ways.join();
+        hold.replaceChildren(...ways.map((v) => el("button", { role: "radio", value: v, onclick: () => changeAll(kind.hold.set(v, value)) }, HOLD[v])));
+    }
+    for (const b of hold.children) b.setAttribute("aria-checked", kind.hold.get(value) === b.value);
     const room = roomOn(value);
     if (!result) view.bed = room.bed;
     scene.gap = room.gap;
@@ -296,13 +298,14 @@ function roomOn(value) {
 async function printerSheet(chosen) {
     const all = await data.printers, list = $("printer-list"), field = $("find-printer");
     // Files for several printers all come from one slicer.
-    $("slicers").hidden = $("others").open;
-    $("slicers").replaceChildren(...Object.entries(KINDS).map(([id, k]) => {
+    const offered = document.documentElement.dataset.slicers?.split(" ") || Object.keys(KINDS);
+    $("slicers").hidden = $("others").open || offered.length < 2;
+    $("slicers").replaceChildren(...Object.entries(KINDS).filter(([id]) => offered.includes(id)).map(([id, k]) => {
         const b = el("button", { role: "radio", onclick: () => { if (id === store.slicer) return; $("printers").close(); inTurn(() => useSlicer(id)).then(() => printerSheet(chosen)); } }, k.name);
         b.setAttribute("aria-checked", id === store.slicer);
         return b;
     }));
-    $("slicer-about").textContent = $("others").open ? "" : kind.about;
+    $("slicer-about").textContent = $("slicers").hidden ? "" : kind.about;
     field.placeholder = `Search ${all.length} printers`;
     const pick = (p) => {
         const b = el("button", { class: "pick", onclick: () => { $("printers").close(); chosen(p.id); } }, p.name, p.belt ? el("small", {}, "Conveyor belt") : null);
