@@ -15,6 +15,8 @@ const run = (list, at) => new Promise((ok) => {
 let bad = 0, files = 0;
 for (let n = from; n <= to; n++) {
     const d = dice(n + 7000), some = Array.from({ length: d.of([2, 3, 5]) }, (_, i) => random(n * 100 + i, data)[1]), [first] = some, each = d.odds(0.3);
+    // Most sets have the same layers all through, as only then there is work that several of them can use.
+    if (d.odds(0.7)) for (const one of some) one.changes = { ...one.changes, ...(d.odds(0.4) && first.changes), layer_height: "0.2", first_layer_height: "0.2" };
     const setup = ({ printer, choose, changes }) => ({ printer, nozzles: [choose], changes });
     // Everybody prints what the first one does, where it does.
     const with_ = (one) => ({ ...one, objects: first.objects, each });

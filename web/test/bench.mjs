@@ -19,7 +19,7 @@ export async function bench(browser, url, model, printer, { threads = 0, changes
         const prusa = slicer === "prusa", one = (id) => text(`${prusa ? "prusa" : "data"}/printers/${id}.json`);
         await e.call("open", prusa ? {} : { base: await text("data/base.json"), materials: await text("data/materials.json") });
         await e.call("printer", await one(printer));
-        if (others.length) await e.call("others", await Promise.all(others.map(async (id) => ({ printer: JSON.parse(await one(id)) }))));
+        if (others.length) await e.call("others", await Promise.all(others.map(async (id) => ({ printer: JSON.parse(await one(id)), changes }))));
         await e.call("changes", changes);
         const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
         const { id, triangles: t } = await e.call("add", { name: "m.stl", data: bytes.buffer });

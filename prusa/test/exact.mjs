@@ -1,7 +1,8 @@
 // Holds our G-code against that of PrusaSlicer itself, byte by byte:
 //   node prusa/test/exact.mjs <original prusa-slicer> <printers> <folder> [--ours program ..] [--steady program] [--random from-to] [--only text]
 // The clock stands still for all of them (faketime), as the G-code says when it was made. A few things come out differently
-// each time in the original, most of them only with several threads, so it has one here. `--steady` is the original with only prusa/patches/same-each-time.patch, to compare those too.
+// each time in the original, most of them only with several threads, so it has one here. `--steady` is the original with only
+// prusa/patches/same-each-time.patch, to compare those too.
 // Each print goes to the original as a project file, and to each program of ours. ORIGINAL= is where the original's files are
 // kept, to take them from there the next time. OUT=file.md gets a table.
 import { execFile } from "node:child_process";
@@ -65,9 +66,11 @@ for (const [i, [name, one]] of list.entries()) {
         return [a, said];
     };
     const [a, said] = await ask(original, "original"), results = [];
-    let again, varies = false;
+    let again, varies = false, outside = 0;
     for (const [k, [program, ...more]] of ours.entries()) {
         const out = join(at, `ours${k}.gcode`), r = await run(program, [...more, "slice", "-", out, project]), b = await body(out);
+        // The original's command line prints beside the bed too. Its window does not, and nor do we.
+        if (!b && r.said.includes("too large for this printer")) { outside++; results.push(""); continue; }
         let what = a || b ? difference(a, b) + (b ? "" : `: ${r.said.slice(-160)}`) : "";
         if (what && a && b && steady) {
             again ??= (await ask(steady, "steady"))[0];
@@ -76,8 +79,8 @@ for (const [i, [name, one]] of list.entries()) {
         results.push(what);
     }
     const wrong = results.some(Boolean);
-    if (wrong) bad++; else if (varies) steadied++; else if (a) same++; else refused++;
-    const what = wrong ? results.map((r) => r || "same").join(" | ") : varies ? "same as the steady original" : a ? "same" : `both refuse: ${said.slice(0, 100)}`;
+    if (wrong) bad++; else if (outside === ours.length) refused++; else if (varies) steadied++; else if (a) same++; else refused++;
+    const what = wrong ? results.map((r) => r || "same").join(" | ") : outside ? "beside the bed" : varies ? "same as the steady original" : a ? "same" : `both refuse: ${said.slice(0, 100)}`;
     rows.push(`| ${name} | ${one.printer} | ${a ? `${(a.length / 1e6).toFixed(1)} MB` : ""} | ${what} |`);
     console.log(`${i + 1}/${list.length} ${name}, ${one.printer}: ${what}`);
 }

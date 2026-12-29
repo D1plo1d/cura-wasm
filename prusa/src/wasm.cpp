@@ -1,4 +1,4 @@
-// The way in from JavaScript: see web/src/prusa.glue.js.
+// The way in from JavaScript: see prusa/web/glue.js.
 #include <cstdlib>
 #include <cstring>
 

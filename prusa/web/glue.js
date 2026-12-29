@@ -1,7 +1,7 @@
 // PrusaSlicer's engine under the same names as the Cura port's, so that worker.js serves both. It goes in front of what
 // Emscripten made of prusa/src/wasm.cpp, see build.sh.
 // Emscripten would start its threads itself. Safari does not let the slicer's worker do that behind a service worker, so
-// the page starts them, and what the module takes for its workers are ports to those: see prusa.thread.js.
+// the page starts them, and what the module takes for its workers are ports to those: see prusa/web/thread.js.
 
 const prusaPorts = [], prusaKept = [];
 self.Worker = class {

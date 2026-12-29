@@ -411,7 +411,7 @@ await test("PrusaSlicer, several printers", prusa, false, async (page) => {
     await page.click("#back");
     await page.click("#grip");
     await page.click("#others-row");
-    for (const [k, name] of ["mk3s", "kobra"].entries()) {
+    for (const [k, name] of ["mk3s", "sv06"].entries()) {
         await page.click("#other-add");
         await page.fill("#find-printer", name);
         await page.locator("#printer-list .pick").first().click();

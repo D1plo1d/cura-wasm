@@ -96,7 +96,7 @@ if(EMSCRIPTEN)
     # For tests: `node prusa-cli.js`, with the files of the computer
     target_link_options(prusa-cli PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sINITIAL_MEMORY=256MB -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=2MB
         -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=9 -sMALLOC=dlmalloc -sENVIRONMENT=node,worker --profiling-funcs)
-    # For the page: web/src/prusa.glue.js goes in front of it, and that makes the memory and has the page make the threads.
+    # For the page: prusa/web/glue.js goes in front of it, and that makes the memory and has the page make the threads.
     if(THREADS)
         set(NAME prusa)
         set(MORE -sIMPORTED_MEMORY=1 -sPTHREAD_POOL_SIZE=0 -sPTHREAD_POOL_SIZE_STRICT=0)

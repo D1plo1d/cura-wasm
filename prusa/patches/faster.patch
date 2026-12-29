@@ -1,5 +1,5 @@
 diff --git a/src/clipper/clipper.cpp b/src/clipper/clipper.cpp
-index 4da58dc..2923144 100644
+index 4da58dc..8a72f83 100644
 --- a/src/clipper/clipper.cpp
 +++ b/src/clipper/clipper.cpp
 @@ -147,6 +147,27 @@ bool PolyNode::IsHole() const
@@ -30,26 +30,114 @@ index 4da58dc..2923144 100644
  void PolyTree::RemoveOutermostPolygon()
  {
      if (this->ChildCount() == 1 && this->Childs[0]->ChildCount() > 0) {
-@@ -766,6 +787,7 @@ bool ClipperBase::AddPath(const Path &pg, PolyType PolyTyp, bool Closed)
-   if ((Closed && highI < 2) || (!Closed && highI < 1))
-     return false;
+@@ -753,8 +774,43 @@ TEdge* ClipperBase::ProcessBound(TEdge* E, bool NextIsForward)
+ }
+ //------------------------------------------------------------------------------
  
-+  Added(pg, PolyTyp, Closed);
++#ifndef CLIPPERLIB_USE_XYZ
++void ClipperBase::AddWaiting()
++{
++  if (m_waiting.empty()) return;
++  std::vector<Waiting>  paths  = std::move(m_waiting);
++  std::vector<IntPoint> points = std::move(m_waiting_points);
++  m_waiting.clear();
++  m_waiting_points.clear();
++  // As in AddPaths()
++  Edges edges(points.size());
++  TEdge *p_edge = edges.data();
++  const IntPoint *pg = points.data();
++  const bool preserve = m_PreserveCollinear;
++  bool result = false;
++  for (const Waiting &w : paths) {
++    int highI = int(w.points) - 1;
++    if (w.closed)
++      while (highI > 0 && (pg[highI] == pg[0]))
++        --highI;
++    while (highI > 0 && (pg[highI] == pg[highI -1]))
++      --highI;
++    m_PreserveCollinear = w.preserve_collinear;
++    if (highI >= (w.closed ? 2 : 1) && AddPathInternal(pg, highI, w.type, w.closed, p_edge)) {
++      p_edge += highI + 1;
++      result = true;
++    }
++    pg += w.points;
++  }
++  m_PreserveCollinear = preserve;
++  if (result)
++    m_edges.emplace_back(std::move(edges));
++}
++#endif
++
+ bool ClipperBase::AddPath(const Path &pg, PolyType PolyTyp, bool Closed)
+ {
++  if (Wait(pg, PolyTyp, Closed)) return true;
+   // Remove duplicate end point from a closed input path.
+   // Remove duplicate points from the end of the input path.
+   int highI = (int)pg.size() -1;
+@@ -769,14 +825,14 @@ bool ClipperBase::AddPath(const Path &pg, PolyType PolyTyp, bool Closed)
    // Allocate a new edge array.
    Edges edges(highI + 1);
    // Fill in the edge array.
-@@ -964,6 +986,10 @@ void ClipperBase::Clear()
+-  bool result = AddPathInternal(pg, highI, PolyTyp, Closed, edges.data());
++  bool result = AddPathInternal(pg.data(), highI, PolyTyp, Closed, edges.data());
+   if (result)
+     // Success, remember the edge array.
+     m_edges.emplace_back(std::move(edges));
+   return result;
+ }
+ 
+-bool ClipperBase::AddPathInternal(const Path &pg, int highI, PolyType PolyTyp, bool Closed, TEdge* edges)
++bool ClipperBase::AddPathInternal(const IntPoint *pg, int highI, PolyType PolyTyp, bool Closed, TEdge* edges)
+ {
+ #ifdef use_lines
+   if (!Closed && PolyTyp == ptClip)
+@@ -786,7 +842,7 @@ bool ClipperBase::AddPathInternal(const Path &pg, int highI, PolyType PolyTyp, b
+     throw clipperException("AddPath: Open paths have been disabled.");
+ #endif
+ 
+-  assert(highI >= 0 && highI < pg.size());
++  assert(highI >= 0);
+ 
+   //1. Basic (first) edge initialization ...
+   try
+@@ -964,6 +1020,13 @@ void ClipperBase::Clear()
    m_UseFullRange = false;
  #endif // CLIPPERLIB_INT32
    m_HasOpenPaths = false;
 +#ifndef CLIPPERLIB_USE_XYZ
 +  m_added = memo::Key{1};
 +  m_added_points = 0;
++  m_waiting.clear();
++  m_waiting_points.clear();
++  m_look = lUnsettled;
 +#endif
  }
  //------------------------------------------------------------------------------
  
-@@ -1069,6 +1095,15 @@ void Clipper::Reset()
+@@ -998,6 +1061,22 @@ void ClipperBase::Reset()
+ // Get bounds of the edges referenced by the Local Minima List.
+ // Returns (0,0,0,0) for an empty rectangle.
+ IntRect ClipperBase::GetBounds()
++{
++#ifndef CLIPPERLIB_USE_XYZ
++  if (m_look == lYes) {
++    memo::Key key = m_added;
++    key.word(10);
++    if (const auto known = memo::store.find<IntRect>(key.done())) return *known;
++    AddWaiting();
++    const IntRect r = BoundsOfEdges();
++    memo::store.keep<IntRect>(key.done(), std::make_shared<const IntRect>(r), sizeof(r));
++    return r;
++  }
++#endif
++  return BoundsOfEdges();
++}
++
++IntRect ClipperBase::BoundsOfEdges()
+ {
+   IntRect result;
+   auto lm = m_MinimaList.begin();
+@@ -1069,18 +1148,44 @@ void Clipper::Reset()
  
  //------------------------------------------------------------------------------
  
@@ -65,58 +153,66 @@ index 4da58dc..2923144 100644
  bool Clipper::Execute(ClipType clipType, Paths &solution,
      PolyFillType subjFillType, PolyFillType clipFillType)
  {
-@@ -1079,6 +1114,24 @@ bool Clipper::Execute(ClipType clipType, Paths &solution,
+-  if (m_HasOpenPaths)
+-    throw clipperException("Error: PolyTree struct is needed for open path clipping.");
+   solution.clear();
+   m_SubjFillType = subjFillType;
    m_ClipFillType = clipFillType;
    m_ClipType = clipType;
    m_UsingPolyTree = false;
 +#ifndef CLIPPERLIB_USE_XYZ
 +  // Shapes of a few points are done faster than looked up.
-+  if (memo::store.on() && !m_part && m_added_points > 12) {
-+    memo::Key key = m_added;
++  const bool look = m_look == lYes && m_added_points > 12;
++  memo::Key key = m_added;
++  if (look) {
 +    key.numbers(2, clipType, subjFillType, clipFillType, m_ReverseOutput, m_StrictSimple);
 +    if (const auto known = memo::store.find<Paths>(key.done())) {
 +      solution = *known;
 +      return true;
 +    }
-+    const bool succeeded = ExecuteInternal();
-+    if (succeeded) {
-+      BuildResult(solution);
-+      memo::store.keep<Paths>(key.done(), std::make_shared<const Paths>(solution), Bytes(solution));
-+    }
-+    DisposeAllOutRecs();
-+    return succeeded;
 +  }
++  AddWaiting();
 +#endif
++  if (m_HasOpenPaths)
++    throw clipperException("Error: PolyTree struct is needed for open path clipping.");
    bool succeeded = ExecuteInternal();
    if (succeeded) BuildResult(solution);
++#ifndef CLIPPERLIB_USE_XYZ
++  if (succeeded && look)
++    memo::store.keep<Paths>(key.done(), std::make_shared<const Paths>(solution), Bytes(solution));
++#endif
    DisposeAllOutRecs();
-@@ -1093,6 +1146,25 @@ bool Clipper::Execute(ClipType clipType, PolyTree& polytree,
+   return succeeded;
+ }
+@@ -1093,8 +1198,27 @@ bool Clipper::Execute(ClipType clipType, PolyTree& polytree,
    m_ClipFillType = clipFillType;
    m_ClipType = clipType;
    m_UsingPolyTree = true;
 +#ifndef CLIPPERLIB_USE_XYZ
-+  if (memo::store.on() && !m_part && m_added_points > 12) {
-+    memo::Key key = m_added;
++  const bool look = m_look == lYes && m_added_points > 12;
++  memo::Key key = m_added;
++  if (look) {
 +    key.numbers(3, clipType, subjFillType, clipFillType, m_ReverseOutput, m_StrictSimple);
 +    if (const auto known = memo::store.find<PolyTree>(key.done())) {
 +      known->CopyTo(polytree);
 +      return true;
 +    }
-+    const bool succeeded = ExecuteInternal();
-+    if (succeeded) {
-+      BuildResult2(polytree);
-+      auto kept = std::make_shared<PolyTree>();
-+      polytree.CopyTo(*kept);
-+      memo::store.keep<PolyTree>(key.done(), kept, kept->Bytes());
-+    }
-+    DisposeAllOutRecs();
-+    return succeeded;
 +  }
++  AddWaiting();
 +#endif
    bool succeeded = ExecuteInternal();
    if (succeeded) BuildResult2(polytree);
++#ifndef CLIPPERLIB_USE_XYZ
++  if (succeeded && look) {
++    auto kept = std::make_shared<PolyTree>();
++    polytree.CopyTo(*kept);
++    memo::store.keep<PolyTree>(key.done(), kept, kept->Bytes());
++  }
++#endif
    DisposeAllOutRecs();
-@@ -2462,13 +2534,19 @@ void Clipper::BuildIntersectList(const cInt topY)
+   return succeeded;
+ }
+@@ -2462,13 +2586,19 @@ void Clipper::BuildIntersectList(const cInt topY)
    //prepare for sorting ...
    TEdge* e = m_ActiveEdges;
    m_SortedEdges = e;
@@ -137,7 +233,7 @@ index 4da58dc..2923144 100644
  
    //bubblesort ...
    bool isModified;
-@@ -2619,7 +2697,7 @@ void Clipper::ProcessEdgesAtTopOfScanbeam(const cInt topY)
+@@ -2619,7 +2749,7 @@ void Clipper::ProcessEdgesAtTopOfScanbeam(const cInt topY)
        } 
        else
        {
@@ -146,7 +242,7 @@ index 4da58dc..2923144 100644
          e->Curr.y() = topY;
  #ifdef CLIPPERLIB_USE_XYZ
          e->Curr.z() = topY == e->Top.y() ? e->Top.z() : (topY == e->Bot.y() ? e->Bot.z() : 0);
-@@ -3458,7 +3536,36 @@ void ClipperOffset::FixOrientations()
+@@ -3458,7 +3588,36 @@ void ClipperOffset::FixOrientations()
  }
  //------------------------------------------------------------------------------
  
@@ -183,7 +279,7 @@ index 4da58dc..2923144 100644
  {
    solution.clear();
    FixOrientations();
-@@ -3466,6 +3573,7 @@ void ClipperOffset::Execute(Paths& solution, double delta)
+@@ -3466,6 +3625,7 @@ void ClipperOffset::Execute(Paths& solution, double delta)
    
    //now clean up 'corners' ...
    Clipper clpr;
@@ -191,7 +287,7 @@ index 4da58dc..2923144 100644
    clpr.AddPaths(m_destPolys, ptSubject, true);
    if (delta > 0)
    {
-@@ -3490,6 +3598,22 @@ void ClipperOffset::Execute(Paths& solution, double delta)
+@@ -3490,6 +3650,22 @@ void ClipperOffset::Execute(Paths& solution, double delta)
  //------------------------------------------------------------------------------
  
  void ClipperOffset::Execute(PolyTree& solution, double delta)
@@ -214,7 +310,7 @@ index 4da58dc..2923144 100644
  {
    solution.Clear();
    FixOrientations();
-@@ -3497,6 +3621,7 @@ void ClipperOffset::Execute(PolyTree& solution, double delta)
+@@ -3497,6 +3673,7 @@ void ClipperOffset::Execute(PolyTree& solution, double delta)
  
    //now clean up 'corners' ...
    Clipper clpr;
@@ -223,7 +319,7 @@ index 4da58dc..2923144 100644
    if (delta > 0)
    {
 diff --git a/src/clipper/clipper.hpp b/src/clipper/clipper.hpp
-index 846410c..ad655e3 100644
+index 846410c..95c9660 100644
 --- a/src/clipper/clipper.hpp
 +++ b/src/clipper/clipper.hpp
 @@ -40,6 +40,7 @@
@@ -243,53 +339,78 @@ index 846410c..ad655e3 100644
  private:
      PolyTree(const PolyTree &src) = delete;
      PolyTree& operator=(const PolyTree &src) = delete;
-@@ -327,6 +330,20 @@ public:
+@@ -327,6 +330,33 @@ public:
      m_HasOpenPaths(false) {}
    ~ClipperBase() { Clear(); }
    bool AddPath(const Path &pg, PolyType PolyTyp, bool Closed);
 +#ifndef CLIPPERLIB_USE_XYZ
-+  // All that was added, for results that are known already
-+  memo::Key m_added{1};
-+  size_t    m_added_points = 0;
-+  void Added(const Path &pg, PolyType PolyTyp, bool Closed) {
-+    if (memo::store.on()) {
-+      m_added.word(uint64_t(PolyTyp) * 4 + Closed * 2 + m_PreserveCollinear);
-+      m_added.list(pg);
-+      m_added_points += pg.size();
-+    }
++  // For results that are known already: all that was added, which becomes edges only once it turns out that they are needed.
++  // Whether to look is settled with the first path, as other threads may open or close the store at any time.
++  struct Waiting { PolyType type; bool closed, preserve_collinear; size_t points; };
++  std::vector<Waiting>  m_waiting;
++  std::vector<IntPoint> m_waiting_points;
++  memo::Key             m_added{1};
++  size_t                m_added_points = 0;
++  enum { lUnsettled, lYes, lNo } m_look = lUnsettled;
++  // A step of something that is looked up as a whole
++  void Part() { m_look = lNo; }
++  bool Wait(const Path &pg, PolyType PolyTyp, bool Closed) {
++    if (m_look == lUnsettled) m_look = memo::store.on() ? lYes : lNo;
++    if (m_look == lNo) return false;
++    m_added.word(uint64_t(PolyTyp) * 4 + Closed * 2 + m_PreserveCollinear);
++    m_added.list(pg);
++    m_added_points += pg.size();
++    m_waiting.push_back({PolyTyp, Closed, m_PreserveCollinear, pg.size()});
++    m_waiting_points.insert(m_waiting_points.end(), pg.begin(), pg.end());
++    return true;
 +  }
++  void AddWaiting();
 +#else
-+  void Added(const Path &, PolyType, bool) {}
++  void Part() {}
++  bool Wait(const Path &, PolyType, bool) { return false; }
++  void AddWaiting() {}
 +#endif
  
    template<typename PathsProvider>
    bool AddPaths(PathsProvider &&paths_provider, PolyType PolyTyp, bool Closed)
-@@ -357,6 +374,7 @@ public:
-     if (num_edges_total == 0)
-       return false;
+@@ -334,6 +364,12 @@ public:
+     size_t num_paths = paths_provider.size();
+     if (num_paths == 0)
+         return false;
++#ifndef CLIPPERLIB_USE_XYZ
++    if (m_look != lNo && (m_look == lYes || memo::store.on())) {
++        for (const Path &pg : paths_provider) Wait(pg, PolyTyp, Closed);
++        return true;
++    }
++#endif
+     if (num_paths == 1)
+         return AddPath(*paths_provider.begin(), PolyTyp, Closed);
  
-+    for (const Path &pg : paths_provider) Added(pg, PolyTyp, Closed);
-     // Allocate a new edge array.
-     std::vector<TEdge, Allocator<TEdge>> edges(num_edges_total);
-     // Fill in the edge array.
-@@ -438,6 +456,8 @@ public:
-       PolyFillType clipFillType);
-   bool ReverseSolution() const { return m_ReverseOutput; };
-   void ReverseSolution(bool value) {m_ReverseOutput = value;};
-+  // A step of something that is looked up as a whole
-+  void Part() { m_part = true; }
-   bool StrictlySimple() const {return m_StrictSimple;};
-   void StrictlySimple(bool value) {m_StrictSimple = value;};
-   //set the callback function for z value filling on intersections (otherwise Z is 0)
-@@ -475,6 +495,7 @@ private:
-   // Does the result go to a PolyTree or Paths?
-   bool                  m_UsingPolyTree; 
-   bool                  m_StrictSimple;
-+  bool                  m_part = false;
- #ifdef CLIPPERLIB_USE_XYZ
-   ZFillCallback         m_ZFill; //custom callback 
- #endif
-@@ -567,6 +588,11 @@ private:
+@@ -365,7 +401,7 @@ public:
+     i = 0;
+     for (const Path &pg : paths_provider) {
+       if (num_edges[i]) {
+-        bool res = AddPathInternal(pg, num_edges[i] - 1, PolyTyp, Closed, p_edge);
++        bool res = AddPathInternal(pg.data(), num_edges[i] - 1, PolyTyp, Closed, p_edge);
+         if (res) {
+           p_edge += num_edges[i];
+           result = true;
+@@ -381,12 +417,13 @@ public:
+ 
+   void Clear();
+   IntRect GetBounds();
++  IntRect BoundsOfEdges();
+   // By default, when three or more vertices are collinear in input polygons (subject or clip), the Clipper object removes the 'inner' vertices before clipping.
+   // When enabled the PreserveCollinear property prevents this default behavior to allow these inner vertices to appear in the solution.
+   bool PreserveCollinear() const {return m_PreserveCollinear;};
+   void PreserveCollinear(bool value) {m_PreserveCollinear = value;};
+ protected:
+-  bool AddPathInternal(const Path &pg, int highI, PolyType PolyTyp, bool Closed, TEdge* edges);
++  bool AddPathInternal(const IntPoint *pg, int highI, PolyType PolyTyp, bool Closed, TEdge* edges);
+   TEdge* AddBoundsToLML(TEdge *e, bool IsClosed);
+   void Reset();
+   TEdge* ProcessBound(TEdge* E, bool IsClockwise);
+@@ -567,6 +604,11 @@ private:
    PolyNode m_polyNodes;
  
    void FixOrientations();
@@ -416,6 +537,188 @@ index 0bc327e..4540a3b 100644
  }
  
  float Visibility::calculate_point_visibility(const Vec3f &position) const {
+diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
+index b3a16c8..0282c21 100644
+--- a/src/libslic3r/GCode/SeamPlacer.cpp
++++ b/src/libslic3r/GCode/SeamPlacer.cpp
+@@ -71,6 +71,7 @@ ObjectSeams precalculate_seams(
+     const std::function<void(void)> &throw_if_canceled
+ ) {
+     ObjectSeams result;
++    using Seams = std::vector<std::vector<SeamPerimeterChoice>>;
+ 
+     for (auto &[print_object, layer_perimeters] : seam_data) {
+         switch (print_object->config().seam_position.value) {
+@@ -86,17 +87,17 @@ ObjectSeams precalculate_seams(
+                 params.concave_visibility_modifier};
+ 
+             Shells::Shells<> shells{Shells::create_shells(std::move(layer_perimeters), params.max_distance)};
+-            result[print_object] = Aligned::get_object_seams(
++            result[print_object] = std::make_shared<const Seams>(Aligned::get_object_seams(
+                 std::move(shells), visibility_calculator, params.aligned
+-            );
++            ));
+             break;
+         }
+         case spRear: {
+-            result[print_object] = Rear::get_object_seams(std::move(layer_perimeters), params.rear_tolerance, params.rear_y_offset);
++            result[print_object] = std::make_shared<const Seams>(Rear::get_object_seams(std::move(layer_perimeters), params.rear_tolerance, params.rear_y_offset));
+             break;
+         }
+         case spRandom: {
+-            result[print_object] = Random::get_object_seams(std::move(layer_perimeters), params.random_seed);
++            result[print_object] = std::make_shared<const Seams>(Random::get_object_seams(std::move(layer_perimeters), params.random_seed));
+             break;
+         }
+         case spNearest: {
+@@ -147,6 +148,54 @@ Params Placer::get_params(const DynamicPrintConfig &config) {
+     return params;
+ }
+ 
++// Everything that the seams of an object come from, but for paint
++static memo::Key known_from(const PrintObject &object, const Params &params)
++{
++    memo::Key key(9);
++    key.numbers(object.config().seam_position.value, params.max_nearest_detour, params.rear_tolerance, params.rear_y_offset, params.aligned.max_detour,
++                params.aligned.jump_visibility_threshold, params.aligned.continuity_modifier, params.max_distance, params.random_seed,
++                params.convex_visibility_modifier, params.concave_visibility_modifier, params.visibility.raycasting_visibility_samples_count,
++                params.visibility.fast_decimation_triangle_count_target, params.visibility.sqr_rays_per_sample_point);
++    const Perimeters::PerimeterParams &p = params.perimeter;
++    key.numbers(p.elephant_foot_compensation, p.oversampling_max_distance, p.embedding_threshold, p.overhang_threshold, p.convex_threshold, p.concave_threshold,
++                p.painting_radius, p.simplification_epsilon, p.smooth_angle_arm_length, p.sharp_angle_arm_length);
++    key.bytes(object.trafo_centered().matrix().data(), 16 * sizeof(double));
++    for (const ModelVolume *v : object.model_object()->volumes) {
++        key.number(v->type());
++        key.bytes(v->get_matrix().matrix().data(), 16 * sizeof(double));
++        key.list(v->mesh().its.vertices);
++        key.list(v->mesh().its.indices);
++    }
++    const auto area = [&key](const ExPolygon &e) {
++        key.list(e.contour.points);
++        key.word(e.holes.size());
++        for (const Polygon &h : e.holes) key.list(h.points);
++    };
++    const auto areas = [&](const ExPolygons &list) { key.word(list.size()); for (const ExPolygon &e : list) area(e); };
++    const Layer *last = nullptr;
++    for (const Layer *layer : object.layers()) {
++        key.numbers(layer->height, layer->slice_z, layer->lower_layer == nullptr ? 0 : layer->lower_layer == last ? 1 : 2);
++        if (layer->lower_layer != nullptr && layer->lower_layer != last) areas(layer->lower_layer->lslices);
++        areas(layer->lslices);
++        last = layer;
++    }
++    for (const Geometry::Extrusions &extrusions : Geometry::get_extrusions(object.layers())) {
++        key.word(extrusions.size());
++        for (const Geometry::Extrusion &e : extrusions) {
++            key.list(e.polygon.points);
++            key.number(e.width);
++            area(e.island_boundary);
++            key.word(e.overhangs.size());
++            for (const auto &o : e.overhangs) {
++                key.word(o.which());
++                if (const Geometry::Overhang *part = boost::get<Geometry::Overhang>(&o))
++                    key.numbers(part->start.x(), part->start.y(), part->end.x(), part->end.y());
++            }
++        }
++    }
++    return key;
++}
++
+ void Placer::init(
+     SpanOfConstPtrs<PrintObject> objects,
+     const Params &params,
+@@ -161,12 +210,29 @@ void Placer::init(
+         object_painting.emplace(print_object, ModelInfo::Painting{transformation, volumes});
+     }
+ 
+-    ObjectLayerPerimeters perimeters{get_perimeters(objects, params, object_painting, throw_if_canceled)};
++    using Known = std::vector<std::vector<SeamPerimeterChoice>>;
++    ObjectSeams known;
++    std::map<const PrintObject *, memo::Key::Done> keys;
++    std::vector<const PrintObject *> others;
++    for (const PrintObject *object : objects) {
++        const ModelVolumePtrs &volumes = object->model_object()->volumes;
++        if (memo::store.on() && std::none_of(volumes.begin(), volumes.end(), [](const ModelVolume *v) { return v->is_seam_painted(); })) {
++            const memo::Key::Done key = known_from(*object, params).done();
++            if (object->config().seam_position.value == spNearest) {
++                // Those are chosen while the file is written, from this.
++                if (auto found = memo::store.find<Perimeters::LayerPerimeters>(key)) { this->perimeters_per_layer.emplace(object, std::move(found)); continue; }
++            } else if (auto seams = memo::store.find<Known>(key)) { known.emplace(object, std::move(seams)); continue; }
++            keys.emplace(object, key);
++        }
++        others.push_back(object);
++    }
++
++    ObjectLayerPerimeters perimeters{get_perimeters({others.data(), others.size()}, params, object_painting, throw_if_canceled)};
+     ObjectLayerPerimeters perimeters_for_precalculation;
+ 
+     for (auto &[print_object, layer_perimeters] : perimeters) {
+         if (print_object->config().seam_position.value == spNearest) {
+-            this->perimeters_per_layer[print_object] = std::move(layer_perimeters);
++            this->perimeters_per_layer[print_object] = std::make_shared<const Perimeters::LayerPerimeters>(std::move(layer_perimeters));
+         } else {
+             perimeters_for_precalculation[print_object] = std::move(layer_perimeters);
+         }
+@@ -174,6 +240,20 @@ void Placer::init(
+ 
+     this->params = params;
+     this->seams_per_object = precalculate_seams(params, std::move(perimeters_for_precalculation), throw_if_canceled);
++    for (const auto &[object, key] : keys) {
++        size_t bytes = 0;
++        if (const auto it = this->perimeters_per_layer.find(object); it != this->perimeters_per_layer.end()) {
++            for (const Perimeters::BoundedPerimeters &layer : *it->second)
++                for (const Perimeters::BoundedPerimeter &p : layer) bytes += sizeof(p) + p.perimeter.positions.size() * 48;
++            memo::store.keep<Perimeters::LayerPerimeters>(key, it->second, bytes);
++            continue;
++        }
++        const auto seams = this->seams_per_object.at(object);
++        for (const std::vector<SeamPerimeterChoice> &layer : *seams)
++            for (const SeamPerimeterChoice &c : layer) bytes += sizeof(c) + c.perimeter.positions.size() * 48;
++        memo::store.keep<Known>(key, seams, bytes);
++    }
++    this->seams_per_object.merge(known);
+ 
+     BOOST_LOG_TRIVIAL(debug) << "SeamPlacer: init: end";
+ }
+@@ -546,7 +626,7 @@ boost::variant<Point, Scarf::Scarf> Placer::place_seam(
+ 
+     if (po->config().seam_position.value == spNearest) {
+         const std::vector<Perimeters::BoundedPerimeter> &perimeters{
+-            this->perimeters_per_layer.at(po)[layer_index]};
++            (*this->perimeters_per_layer.at(po))[layer_index]};
+         const auto [seam_choice, perimeter_index] =
+             place_seam_near(perimeters, loop, last_pos, this->params.max_nearest_detour);
+         return finalize_seam_position(
+@@ -554,7 +634,7 @@ boost::variant<Point, Scarf::Scarf> Placer::place_seam(
+             this->params.staggered_inner_seams, flipped, thick_bridges
+         );
+     } else {
+-        const std::vector<SeamPerimeterChoice> &seams_on_perimeters{this->seams_per_object.at(po)[layer_index]};
++        const std::vector<SeamPerimeterChoice> &seams_on_perimeters{(*this->seams_per_object.at(po))[layer_index]};
+ 
+         // Special case.
+         // If there are only two perimeters and the current perimeter is hole (clockwise).
+diff --git a/src/libslic3r/GCode/SeamPlacer.hpp b/src/libslic3r/GCode/SeamPlacer.hpp
+index a0fe472..53c1680 100644
+--- a/src/libslic3r/GCode/SeamPlacer.hpp
++++ b/src/libslic3r/GCode/SeamPlacer.hpp
+@@ -23,7 +23,7 @@
+ namespace Slic3r::Seams {
+ 
+ using ObjectSeams =
+-    std::unordered_map<const PrintObject *, std::vector<std::vector<SeamPerimeterChoice>>>;
++    std::unordered_map<const PrintObject *, std::shared_ptr<const std::vector<std::vector<SeamPerimeterChoice>>>>;
+ using ObjectLayerPerimeters = std::unordered_map<const PrintObject *, Perimeters::LayerPerimeters>;
+ 
+ struct Params
+@@ -61,7 +61,7 @@ public:
+ private:
+     Params params;
+     ObjectSeams seams_per_object;
+-    ObjectLayerPerimeters perimeters_per_layer;
++    std::unordered_map<const PrintObject *, std::shared_ptr<const Perimeters::LayerPerimeters>> perimeters_per_layer;
+ };
+ 
+ } // namespace Slic3r::Seams
 diff --git a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
 index 057105f..91099f7 100644
 --- a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp

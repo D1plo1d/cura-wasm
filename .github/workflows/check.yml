@@ -9,6 +9,8 @@ env:
   CURA: 5.14.0
   RUST: 1.97.0
   WASM_BINDGEN: 0.2.130
+  EMSCRIPTEN: 4.0.9
+  BINARYEN: "134.a"
 
 jobs:
   test:
@@ -52,16 +54,148 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: cura-cli, path: target/release/cura-cli }
 
-  use:
-    needs: app
+  # PrusaSlicer's engine: its own C++, compiled for the browser and for tests
+  prusa:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST && rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ccache, key: "prusa-${{ github.run_id }}", restore-keys: prusa- }
+      - name: Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ninja-build ccache clang-18 > /dev/null
+          git clone --quiet --depth 1 -b $EMSCRIPTEN https://github.com/emscripten-core/emsdk ~/emsdk
+          ~/emsdk/emsdk install $EMSCRIPTEN > /dev/null && ~/emsdk/emsdk activate $EMSCRIPTEN > /dev/null
+          curl -sSfL https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/binaryen-version_$BINARYEN-x86_64-linux.tar.gz | tar xz -C ~
+          echo ~/emsdk/upstream/emscripten >> $GITHUB_PATH
+          { echo "EM_CONFIG=$HOME/emsdk/.emscripten"; echo "EM_BINARYEN_ROOT=$HOME/binaryen-version_$BINARYEN"; echo EM_COMPILER_WRAPPER=ccache; echo CC=clang-18; echo CXX=clang++-18; } >> $GITHUB_ENV
+      - run: prusa/get.sh
+      - run: prusa/build.sh tests
+      - run: |
+          mkdir cli && cp target/prusa/native/prusa-cli target/prusa/prusa/prusa-cli.{js,wasm} cli/
+          node prusa/test/versus.mjs make cli/prusa-cli versus
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prusa
+          path: |
+            web/dist/prusa
+            web/dist/prusa*
+            web/dist/pack_web.wasm
+      - uses: actions/upload-artifact@v4
+        with: { name: prusa-cli, path: cli }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: versus
+          path: |
+            versus/*.3mf
+            versus/sample.stl
+
+  # PrusaSlicer itself, unchanged, to compare with. It takes an hour and a half to build, so it is kept.
+  original:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: kept
+        with: { path: original, key: "original-${{ hashFiles('prusa/original.sh', 'prusa/patches/same-each-time.patch') }}" }
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: prusa/original.sh /tmp/original && mv /tmp/original/out original
+      - uses: actions/upload-artifact@v4
+        with: { name: original, path: original }
+
+  # The G-code against that of PrusaSlicer, byte by byte, and sets of printers against each printer alone
+  prusa-exact:
+    needs: [prusa, original]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { part: ["--random 1-0", "--random 1-60 --only Random", sets] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: prusa, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: prusa-cli, path: cli }
+      - uses: actions/download-artifact@v4
+        with: { name: original, path: original }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq faketime > /dev/null
+          chmod +x cli/prusa-cli original/{original,steady,prusa-slicer,prusa-slicer-steady}
+          printf '#!/bin/bash\nexec node --stack-size=4000 "%s/cli/prusa-cli.js" "$@"\n' "$PWD" > cli/wasm && chmod +x cli/wasm
+      - if: matrix.part != 'sets'
+        run: node prusa/test/exact.mjs original/original web/dist/prusa work --ours cli/prusa-cli --ours cli/wasm --steady original/steady ${{ matrix.part }}
+      - if: matrix.part == 'sets'
+        run: node prusa/test/same.mjs cli/prusa-cli web/dist/prusa work 1-30 && node prusa/test/same.mjs cli/wasm web/dist/prusa work 31-42
+
+  prusa-speed:
+    needs: [app, prusa, original]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble" }
+    env: { HOME: /root, CHROME: none, OUT: speed.md }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: prusa, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: original, path: original }
+      - uses: actions/download-artifact@v4
+        with: { name: versus, path: versus }
+      - run: cd web && npm install --no-audit --no-fund
+      - run: chmod +x original/{original,prusa-slicer} && node prusa/test/versus.mjs original/original versus
+      - uses: actions/upload-artifact@v4
+        with: { name: speed-prusa-linux, path: speed.md }
+
+  # As near to an iPhone as these machines get, see speed-mac. Prusa's own program for a Mac, of the newest version that has one
+  prusa-speed-mac:
+    needs: [app, prusa]
+    runs-on: macos-15
+    timeout-minutes: 40
+    env: { CHROME: none, OUT: speed.md, GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: prusa, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: versus, path: versus }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd web && npm install --no-audit --no-fund && npx playwright install chromium webkit
+      - name: The original PrusaSlicer
+        run: |
+          for v in 8 7 6 5 4 3 2; do
+            gh release download version_2.9.$v -R prusa3d/PrusaSlicer -p '*.dmg' -O prusa.dmg && break
+          done
+          yes | PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint /tmp/prusa prusa.dmg | tail -2
+          echo "ORIGINAL_NAME=PrusaSlicer 2.9.$v for a Mac" >> $GITHUB_ENV
+          printf '#!/bin/bash\nexec "%s" "$@"\n' "$(find /tmp/prusa -path '*MacOS/PrusaSlicer' -type f | head -1)" > original
+          chmod +x original
+      - run: node prusa/test/versus.mjs ./original versus
+      - uses: actions/upload-artifact@v4
+        with: { name: speed-prusa-mac, path: speed.md }
+
+  use:
+    needs: [app, prusa]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container: { image: "mcr.microsoft.com/playwright:v1.66.1-noble" } # The version in web/package.json, browsers included
     env: { HOME: /root, CHROME: none }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: app, path: web/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: prusa, path: web/dist }
       - uses: actions/download-artifact@v4
         with: { name: cura-cli, path: cli }
       - run: cd web && npm install --no-audit --no-fund
@@ -175,6 +309,9 @@ jobs:
       - uses: actions/download-artifact@v4
         if: steps.pages.outputs.on
         with: { name: app, path: app }
+      - uses: actions/download-artifact@v4
+        if: steps.pages.outputs.on
+        with: { name: prusa, path: app }
       - uses: actions/upload-pages-artifact@v3
         if: steps.pages.outputs.on
         with: { path: app }

@@ -40,12 +40,15 @@ export const KINDS = {
         support: { get: (v) => on(v("support_material")) && on(v("support_material_auto")), set: (x) => (x ? { support_material: true, support_material_auto: true } : { support_material_auto: false }) },
         hold: {
             get: (v) => (n(v("raft_layers")) ? "raft" : n(v("brim_width")) && v("brim_type") !== "no_brim" ? "brim" : n(v("skirts")) ? "skirt" : "none"),
-            set: (x, v) => ({
-                raft_layers: x === "raft" ? n(v("raft_layers")) || 3 : 0,
-                brim_width: x === "brim" ? n(v("brim_width")) || 5 : 0,
-                ...(x === "brim" && v("brim_type") === "no_brim" && { brim_type: "outer_only" }),
-                skirts: x === "skirt" ? n(v("skirts")) || 1 : 0,
-            }),
+            set(x, v) {
+                const all = {
+                    raft_layers: x === "raft" ? n(v("raft_layers")) || 3 : 0,
+                    brim_width: x === "brim" ? n(v("brim_width")) || 5 : 0,
+                    skirts: x === "skirt" ? n(v("skirts")) || 1 : 0,
+                };
+                const changed = Object.entries(all).filter(([k, a]) => a !== n(v(k)));
+                return { ...Object.fromEntries(changed), ...(x === "brim" && v("brim_type") === "no_brim" && { brim_type: "outer_only" }) };
+            },
             ways: () => ["none", "skirt", "brim", "raft"],
         },
         steep: (v) => (n(v("support_material_threshold")) ? 90 - n(v("support_material_threshold")) : 50),

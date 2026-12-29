@@ -1,4 +1,4 @@
-// One thread of PrusaSlicer's engine. This goes in front of what Emscripten made of it: see build.sh, and prusa.glue.js.
+// One thread of PrusaSlicer's engine. This goes in front of what Emscripten made of it: see prusa/glue.sh, and glue.js.
 // Emscripten's messages come through a port from the slicer's worker, and the module and the memory from the page.
 let prusaPort;
 const prusaPage = self.postMessage.bind(self);

@@ -120,7 +120,10 @@ json tell(const Setup &setup, int nozzle, const json *own)
         const std::string label = !machine.empty() ? (category == machine ? "Printer" : "Printer: custom G-code") :
                                   filament && std::string(p.page) != "Filament" ? std::string("Filament: ") + p.page : p.page;
         if (there.insert(category).second) categories.push_back({category, label});
-        json s = {{"key", p.key}, {"label", d->full_label.empty() ? d->label : d->full_label}, {"about", d->tooltip}, {"unit", d->sidetext == "%" ? "%" : d->sidetext},
+        std::string name = d->full_label.empty() ? d->label : d->full_label;
+        // In the window some only have a name together with what they stand next to, as "Min" after "Layer height limits".
+        if (d->full_label.empty() && name.find(' ') == std::string::npos && *p.group) name = std::string(p.group) + ": " + name;
+        json s = {{"key", p.key}, {"label", name}, {"about", d->tooltip}, {"unit", d->sidetext == "%" ? "%" : d->sidetext},
                   {"category", category}, {"depth", 0}, {"value", as_json(*o, n)}, {"enabled", !off.count(p.key)}};
         if (d->sidetext.size() > 12) s["unit"] = "";
         const bool closed = d->enum_def && d->enum_def->has_values();
