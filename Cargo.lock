@@ -389,6 +389,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-web"
+version = "0.1.0"
+dependencies = [
+ "gcode-pack",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

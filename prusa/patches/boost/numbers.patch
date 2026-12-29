@@ -1,0 +1,166 @@
+--- a/boost/polygon/detail/voronoi_ctypes.hpp
++++ b/boost/polygon/detail/voronoi_ctypes.hpp
+@@ -83,6 +83,29 @@
+ // Floating point type wrapper. Allows to extend exponent boundaries to the
+ // integer type range. This class does not handle division by zero, subnormal
+ // numbers or NaNs.
++// std::frexp and std::ldexp without a call, for the numbers that there usually are
++inline fpt64 quick_frexp(fpt64 val, int* exp) {
++  uint64 bits;
++  std::memcpy(&bits, &val, sizeof(bits));
++  const int e = static_cast<int>(bits >> 52) & 0x7FF;
++  if (e == 0 || e == 0x7FF)
++    return std::frexp(val, exp);
++  *exp = e - 1022;
++  bits = (bits & 0x800FFFFFFFFFFFFFULL) | 0x3FE0000000000000ULL;
++  std::memcpy(&val, &bits, sizeof(bits));
++  return val;
++}
++inline fpt64 quick_ldexp(fpt64 val, int exp) {
++  uint64 bits;
++  std::memcpy(&bits, &val, sizeof(bits));
++  const int e = static_cast<int>(bits >> 52) & 0x7FF;
++  if (e == 0 || e == 0x7FF || exp > 2000 || exp < -2000 || e + exp <= 0 || e + exp >= 0x7FF)
++    return std::ldexp(val, exp);
++  bits += static_cast<uint64>(static_cast<int64>(exp)) << 52;
++  std::memcpy(&val, &bits, sizeof(bits));
++  return val;
++}
++
+ template <typename _fpt, typename _traits = extened_exponent_fpt_traits<_fpt> >
+ class extended_exponent_fpt {
+  public:
+@@ -90,11 +113,11 @@
+   typedef typename _traits::exp_type exp_type;
+ 
+   explicit extended_exponent_fpt(fpt_type val) {
+-    val_ = std::frexp(val, &exp_);
++    val_ = quick_frexp(val, &exp_);
+   }
+ 
+   extended_exponent_fpt(fpt_type val, exp_type exp) {
+-    val_ = std::frexp(val, &exp_);
++    val_ = quick_frexp(val, &exp_);
+     exp_ += exp;
+   }
+ 
+@@ -125,11 +148,11 @@
+     }
+     if (this->exp_ >= that.exp_) {
+       exp_type exp_dif = this->exp_ - that.exp_;
+-      fpt_type val = std::ldexp(this->val_, exp_dif) + that.val_;
++      fpt_type val = quick_ldexp(this->val_, exp_dif) + that.val_;
+       return extended_exponent_fpt(val, that.exp_);
+     } else {
+       exp_type exp_dif = that.exp_ - this->exp_;
+-      fpt_type val = std::ldexp(that.val_, exp_dif) + this->val_;
++      fpt_type val = quick_ldexp(that.val_, exp_dif) + this->val_;
+       return extended_exponent_fpt(val, this->exp_);
+     }
+   }
+@@ -145,11 +168,11 @@
+     }
+     if (this->exp_ >= that.exp_) {
+       exp_type exp_dif = this->exp_ - that.exp_;
+-      fpt_type val = std::ldexp(this->val_, exp_dif) - that.val_;
++      fpt_type val = quick_ldexp(this->val_, exp_dif) - that.val_;
+       return extended_exponent_fpt(val, that.exp_);
+     } else {
+       exp_type exp_dif = that.exp_ - this->exp_;
+-      fpt_type val = std::ldexp(-that.val_, exp_dif) + this->val_;
++      fpt_type val = quick_ldexp(-that.val_, exp_dif) + this->val_;
+       return extended_exponent_fpt(val, this->exp_);
+     }
+   }
+@@ -193,7 +216,7 @@
+   }
+ 
+   fpt_type d() const {
+-    return std::ldexp(val_, exp_);
++    return quick_ldexp(val_, exp_);
+   }
+ 
+  private:
+@@ -256,6 +279,17 @@
+     }
+   }
+ 
++  // Only the chunks that there are, and not all 64
++  extended_int(const extended_int& that) {
++    this->count_ = that.count_;
++    copy(that.chunks_, that.size());
++  }
++  extended_int& operator=(const extended_int& that) {
++    this->count_ = that.count_;
++    copy(that.chunks_, that.size());
++    return *this;
++  }
++
+   extended_int(const std::vector<uint32>& chunks, bool plus = true) {
+     this->count_ = static_cast<int32>((std::min)(N, chunks.size()));
+     for (int i = 0; i < this->count_; ++i)
+@@ -485,6 +519,11 @@
+   }
+ 
+  private:
++  void copy(const uint32* from, std::size_t n) {
++    for (std::size_t i = 0; i < n; ++i)
++      this->chunks_[i] = from[i];
++  }
++
+   void add(const uint32* c1, std::size_t sz1,
+            const uint32* c2, std::size_t sz2) {
+     if (sz1 < sz2) {
+@@ -536,14 +575,16 @@
+       sz2 = sz1;
+     }
+     this->count_ = static_cast<int32>(sz1-1);
+-    bool flag = false;
++    int64 borrow = 0;
+     for (std::size_t i = 0; i < sz2; ++i) {
+-      this->chunks_[i] = c1[i] - c2[i] - (flag?1:0);
+-      flag = (c1[i] < c2[i]) || ((c1[i] == c2[i]) && flag);
++      borrow += static_cast<int64>(c1[i]) - static_cast<int64>(c2[i]);
++      this->chunks_[i] = static_cast<uint32>(borrow);
++      borrow >>= 32;
+     }
+     for (std::size_t i = sz2; i < sz1; ++i) {
+-      this->chunks_[i] = c1[i] - (flag?1:0);
+-      flag = !c1[i] && flag;
++      borrow += static_cast<int64>(c1[i]);
++      this->chunks_[i] = static_cast<uint32>(borrow);
++      borrow >>= 32;
+     }
+     if (this->chunks_[this->count_])
+       ++this->count_;
+@@ -551,6 +592,30 @@
+ 
+   void mul(const uint32* c1, std::size_t sz1,
+            const uint32* c2, std::size_t sz2) {
++    if (sz1 + sz2 <= N) {
++      // Row by row, which has the same digits as below and as many of them
++      uint64 carry = 0;
++      for (std::size_t j = 0; j < sz2; ++j) {
++        carry += static_cast<uint64>(c1[0]) * c2[j];
++        this->chunks_[j] = static_cast<uint32>(carry);
++        carry >>= 32;
++      }
++      this->chunks_[sz2] = static_cast<uint32>(carry);
++      for (std::size_t i = 1; i < sz1; ++i) {
++        const uint64 by = c1[i];
++        carry = 0;
++        for (std::size_t j = 0; j < sz2; ++j) {
++          carry += by * c2[j] + this->chunks_[i + j];
++          this->chunks_[i + j] = static_cast<uint32>(carry);
++          carry >>= 32;
++        }
++        this->chunks_[i + sz2] = static_cast<uint32>(carry);
++      }
++      this->count_ = static_cast<int32>(sz1 + sz2 - 1);
++      if (this->chunks_[this->count_])
++        ++this->count_;
++      return;
++    }
+     uint64 cur = 0, nxt, tmp;
+     this->count_ = static_cast<int32>((std::min)(N, sz1 + sz2 - 1));
+     for (std::size_t shift = 0; shift < static_cast<std::size_t>(this->count_);

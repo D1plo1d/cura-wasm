@@ -1,12 +1,28 @@
 // What is remembered on this device: the printer, what was chosen for it, and changed settings.
 // In a private window nothing can be kept, and nothing needs to be.
 
-const KEY = "cura";
+// Each slicer has printers and settings of its own, and so what is remembered is apart too.
+const CHOICE = "slicer";
+let slicer = "cura";
+try { slicer = localStorage.getItem(CHOICE) || slicer; } catch { /* As it is */ }
+slicer = new URLSearchParams(location.search).get("slicer") || slicer;
+if (!["cura", "prusa"].includes(slicer)) slicer = "cura";
 const empty = { printer: "", choices: {}, changes: {}, nozzles: {}, recent: [], others: [], each: false };
 let state;
-try { state = { ...empty, ...JSON.parse(localStorage.getItem(KEY)) }; } catch { state = { ...empty }; }
+function load() {
+    try { state = { ...empty, ...JSON.parse(localStorage.getItem(slicer)) }; } catch { state = { ...empty }; }
+}
+load();
 
 export const store = {
+    get slicer() { return slicer; },
+    set slicer(s) {
+        const { each } = state;
+        slicer = s;
+        load();
+        state.each = each;
+        try { localStorage.setItem(CHOICE, s); } catch { /* See below. */ }
+    },
     get printer() { return state.printer; },
     set printer(id) {
         state.printer = id;
@@ -38,5 +54,5 @@ export const store = {
     set each(e) { state.each = e; keep(); },
 };
 function keep() {
-    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* See above. */ }
+    try { localStorage.setItem(slicer, JSON.stringify(state)); } catch { /* See above. */ }
 }

@@ -1,0 +1,461 @@
+diff --git a/src/libslic3r/Brim.cpp b/src/libslic3r/Brim.cpp
+index 90bc408..bff9055 100644
+--- a/src/libslic3r/Brim.cpp
++++ b/src/libslic3r/Brim.cpp
+@@ -490,8 +490,9 @@ static void make_inner_brim(const Print                   &print,
+     Flow                             flow              = print.brim_flow();
+     std::vector<InnerBrimExPolygons> inner_brims_ex    = inner_brim_area(print, top_level_objects_with_brim, bottom_layers_expolygons, float(flow.scaled_spacing()));
+     Polygons                         loops;
+-    std::mutex                       loops_mutex;
+-    tbb::parallel_for(tbb::blocked_range<size_t>(0, inner_brims_ex.size()), [&inner_brims_ex, &flow, &scaled_resolution, &loops, &loops_mutex](const tbb::blocked_range<size_t> &range) {
++    // One list for each, put together in their order. In the original it was the threads' order.
++    std::vector<Polygons>            loops_of_each(inner_brims_ex.size());
++    tbb::parallel_for(tbb::blocked_range<size_t>(0, inner_brims_ex.size()), [&inner_brims_ex, &flow, &scaled_resolution, &loops_of_each](const tbb::blocked_range<size_t> &range) {
+         for (size_t brim_idx = range.begin(); brim_idx < range.end(); ++brim_idx) {
+             const InnerBrimExPolygons &inner_brim_ex = inner_brims_ex[brim_idx];
+             auto                       num_loops     = size_t(floor(inner_brim_ex.brim_width / flow.spacing()));
+@@ -500,15 +501,14 @@ static void make_inner_brim(const Print                   &print,
+                 for (ExPolygon &poly_ex : islands_ex)
+                     poly_ex.douglas_peucker(scaled_resolution);
+ 
+-                {
+-                    boost::lock_guard<std::mutex> lock(loops_mutex);
+-                    polygons_append(loops, to_polygons(islands_ex));
+-                }
++                polygons_append(loops_of_each[brim_idx], to_polygons(islands_ex));
+                 islands_ex = offset_ex(islands_ex, -float(flow.scaled_spacing()), ClipperLib::jtSquare);
+             }
+         }
+     }); // end of parallel_for
+ 
++    for (Polygons &some : loops_of_each)
++        polygons_append(loops, std::move(some));
+     loops = union_pt_chained_outside_in(loops);
+     std::reverse(loops.begin(), loops.end());
+     extrusion_entities_append_loops(brim.entities, std::move(loops), 
+diff --git a/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp b/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp
+index 5400c9f..3a7319f 100644
+--- a/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp
++++ b/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp
+@@ -14,14 +14,17 @@ using namespace Slic3r;
+ 
+ namespace Slic3r::Feature::FuzzySkin {
+ 
+-// Produces a random value between 0 and 1. Thread-safe.
++// Produces a random value between 0 and 1. In the original they are different each time that something is sliced. Here they
++// follow from the layer and the first point of the line, so that the same print is always the same.
++static thread_local std::mt19937 s_random;
+ static double random_value()
+ {
+-    thread_local std::random_device rd;
+-    // Hash thread ID for random number seed if no hardware rng seed is available
+-    thread_local std::mt19937                           gen(rd.entropy() > 0 ? rd() : std::hash<std::thread::id>()(std::this_thread::get_id()));
+-    thread_local std::uniform_real_distribution<double> dist(0.0, 1.0);
+-    return dist(gen);
++    const uint32_t a = s_random() >> 5, b = s_random() >> 6;
++    return (a * 67108864. + b) / 9007199254740992.;
++}
++static void begin_random(const size_t layer_idx, const Point &at)
++{
++    s_random.seed(uint32_t(layer_idx) * 2654435761u ^ uint32_t(at.x()) * 2246822519u ^ uint32_t(at.y()) * 3266489917u);
+ }
+ 
+ void fuzzy_polyline(Points &poly, const bool closed, const double fuzzy_skin_thickness, const double fuzzy_skin_point_distance)
+@@ -141,6 +144,7 @@ Polygon apply_fuzzy_skin(const Polygon &polygon, const PrintRegionConfig &base_c
+     auto apply_fuzzy_skin_on_polygon = [&layer_idx, &perimeter_idx, &is_contour](const Polygon &polygon, const PrintRegionConfig &config) -> Polygon {
+         if (should_fuzzify(config, layer_idx, perimeter_idx, is_contour)) {
+             Polygon fuzzified_polygon = polygon;
++            begin_random(layer_idx, polygon.front());
+             fuzzy_polygon(fuzzified_polygon, scaled<double>(config.fuzzy_skin_thickness.value), scaled<double>(config.fuzzy_skin_point_dist.value));
+ 
+             return fuzzified_polygon;
+@@ -163,6 +167,7 @@ Polygon apply_fuzzy_skin(const Polygon &polygon, const PrintRegionConfig &base_c
+     for (PolylineRegionSegment &segment : segments) {
+         const PrintRegionConfig &config = segment.config;
+         if (should_fuzzify(config, layer_idx, perimeter_idx, is_contour)) {
++            begin_random(layer_idx, segment.polyline.front());
+             fuzzy_polyline(segment.polyline.points, false, scaled<double>(config.fuzzy_skin_thickness.value), scaled<double>(config.fuzzy_skin_point_dist.value));
+         }
+ 
+@@ -194,6 +199,7 @@ Arachne::ExtrusionLine apply_fuzzy_skin(const Arachne::ExtrusionLine &extrusion,
+     if (perimeter_regions.empty()) {
+         if (should_fuzzify(base_config, layer_idx, perimeter_idx, is_contour)) {
+             ExtrusionLine fuzzified_extrusion = extrusion;
++            begin_random(layer_idx, extrusion.front().p);
+             fuzzy_extrusion_line(fuzzified_extrusion, scaled<double>(base_config.fuzzy_skin_thickness.value), scaled<double>(base_config.fuzzy_skin_point_dist.value));
+ 
+             return fuzzified_extrusion;
+@@ -208,6 +214,7 @@ Arachne::ExtrusionLine apply_fuzzy_skin(const Arachne::ExtrusionLine &extrusion,
+     for (ExtrusionRegionSegment &segment : segments) {
+         const PrintRegionConfig &config = segment.config;
+         if (should_fuzzify(config, layer_idx, perimeter_idx, is_contour)) {
++            begin_random(layer_idx, segment.extrusion.front().p);
+             fuzzy_extrusion_line(segment.extrusion, scaled<double>(config.fuzzy_skin_thickness.value), scaled<double>(config.fuzzy_skin_point_dist.value));
+         }
+ 
+diff --git a/src/libslic3r/Fill/FillLightning.cpp b/src/libslic3r/Fill/FillLightning.cpp
+index b46f331..e38ea21 100644
+--- a/src/libslic3r/Fill/FillLightning.cpp
++++ b/src/libslic3r/Fill/FillLightning.cpp
+@@ -12,6 +12,8 @@
+ 
+ namespace Slic3r::FillLightning {
+ 
++void begin_random_children(size_t layer_id, const Point &at); // In TreeNode.cpp
++
+ void Filler::_fill_surface_single(
+     const FillParams              &params,
+     unsigned int                   thickness_layers,
+@@ -20,6 +22,7 @@ void Filler::_fill_surface_single(
+     Polylines                     &polylines_out)
+ {
+     const Layer &layer      = generator->getTreesForLayer(this->layer_id);
++    begin_random_children(this->layer_id, expolygon.contour.front());
+     Polylines    fill_lines = layer.convertToLines(to_polygons(expolygon), scaled<coord_t>(0.5 * this->spacing - this->overlap));
+ 
+     if (params.dont_connect() || fill_lines.size() <= 1) {
+diff --git a/src/libslic3r/Fill/Lightning/TreeNode.cpp b/src/libslic3r/Fill/Lightning/TreeNode.cpp
+index cd659fd..aa55d38 100644
+--- a/src/libslic3r/Fill/Lightning/TreeNode.cpp
++++ b/src/libslic3r/Fill/Lightning/TreeNode.cpp
+@@ -169,7 +169,7 @@ bool lineSegmentPolygonsIntersection(const Point& a, const Point& b, const EdgeG
+         const EdgeGrid::Grid& grid;
+         Vec2d                 line_a;
+         Vec2d                 line_b;
+-        Vec2d                 intersection_pt;
++        Vec2d                 intersection_pt { 0., 0. }; // Not set in the original, which so depends on what was there before
+         double                d2min { std::numeric_limits<double>::max() };
+     } visitor { outline_locator, a.cast<double>(), b.cast<double>() };
+ 
+@@ -341,6 +341,18 @@ coord_t Node::prune(const coord_t& pruning_distance)
+     return max_distance_pruned;
+ }
+ 
++// The original takes rand() for all threads together, so that no two runs are the same.
++static thread_local uint32_t s_random_child = 0;
++void begin_random_children(const size_t layer_id, const Point &at)
++{
++    s_random_child = uint32_t(layer_id) * 2654435761u ^ uint32_t(at.x()) * 2246822519u ^ uint32_t(at.y()) * 3266489917u;
++}
++static uint32_t random_child()
++{
++    s_random_child = s_random_child * 1103515245u + 12345u;
++    return s_random_child >> 16;
++}
++
+ void Node::convertToPolylines(Polylines &output, const coord_t line_overlap) const
+ {
+     Polylines result;
+@@ -356,7 +368,7 @@ void Node::convertToPolylines(size_t long_line_idx, Polylines &output) const
+         output[long_line_idx].points.push_back(m_p);
+         return;
+     }
+-    size_t first_child_idx = rand() % m_children.size();
++    size_t first_child_idx = random_child() % m_children.size();
+     m_children[first_child_idx]->convertToPolylines(long_line_idx, output);
+     output[long_line_idx].points.push_back(m_p);
+ 
+diff --git a/src/libslic3r/GCode/LabelObjects.cpp b/src/libslic3r/GCode/LabelObjects.cpp
+index 4f2bb03..07d6451 100644
+--- a/src/libslic3r/GCode/LabelObjects.cpp
++++ b/src/libslic3r/GCode/LabelObjects.cpp
+@@ -59,7 +59,12 @@ void LabelObjects::init(const SpanOfConstPtrs<PrintObject>& objects, LabelObject
+     if (m_label_objects_style == LabelObjectsStyle::Disabled)
+         return;
+ 
+-    std::map<const ModelObject*, std::vector<const PrintInstance*>> model_object_to_print_instances;
++    // In the order of the model. The original goes by their addresses, which are up to chance.
++    const auto by_place = [](const ModelObject *a, const ModelObject *b) {
++        const ModelObjectPtrs &all = a->get_model()->objects;
++        return std::find(all.begin(), all.end(), a) < std::find(all.begin(), all.end(), b);
++    };
++    std::map<const ModelObject*, std::vector<const PrintInstance*>, decltype(by_place)> model_object_to_print_instances(by_place);
+ 
+     // Iterate over all PrintObjects and their PrintInstances, collect PrintInstances which
+     // belong to the same ModelObject.
+diff --git a/src/libslic3r/SupportSpotsGenerator.cpp b/src/libslic3r/SupportSpotsGenerator.cpp
+index 3bd9e0a..bf6d0ee 100644
+--- a/src/libslic3r/SupportSpotsGenerator.cpp
++++ b/src/libslic3r/SupportSpotsGenerator.cpp
+@@ -963,23 +963,29 @@ LocalSupports compute_local_supports(
+             }
+         }
+     } else {
++        // In the order of the entities, and not in that of the threads as in the original
++        std::vector<std::vector<ExtrusionLine>> unstable(entities_to_check.size()), external(entities_to_check.size());
+         tbb::parallel_for(tbb::blocked_range<size_t>(0, entities_to_check.size()),
+-                          [&entities_to_check, &prev_layer_ext_perim_lines, &prev_layer_boundary_distancer, &unstable_lines_per_slice,
+-                           &ext_perim_lines_per_slice, &params](tbb::blocked_range<size_t> r) {
++                          [&entities_to_check, &prev_layer_ext_perim_lines, &prev_layer_boundary_distancer, &unstable,
++                           &external, &params](tbb::blocked_range<size_t> r) {
+                               for (size_t entity_idx = r.begin(); entity_idx < r.end(); ++entity_idx) {
+                                   const auto &e_to_check = entities_to_check[entity_idx];
+                                   for (const auto &line :
+                                        check_extrusion_entity_stability(e_to_check.e, e_to_check.region, prev_layer_ext_perim_lines,
+                                                                         prev_layer_boundary_distancer, params)) {
+                                       if (line.support_point_generated.has_value()) {
+-                                          unstable_lines_per_slice[e_to_check.slice_idx].push_back(line);
++                                          unstable[entity_idx].push_back(line);
+                                       }
+                                       if (line.is_external_perimeter()) {
+-                                          ext_perim_lines_per_slice[e_to_check.slice_idx].push_back(line);
++                                          external[entity_idx].push_back(line);
+                                       }
+                                   }
+                               }
+                           });
++        for (size_t entity_idx = 0; entity_idx < entities_to_check.size(); ++entity_idx) {
++            for (const ExtrusionLine &line : unstable[entity_idx]) unstable_lines_per_slice[entities_to_check[entity_idx].slice_idx].push_back(line);
++            for (const ExtrusionLine &line : external[entity_idx]) ext_perim_lines_per_slice[entities_to_check[entity_idx].slice_idx].push_back(line);
++        }
+     }
+     return {unstable_lines_per_slice, ext_perim_lines_per_slice};
+ }
+diff --git a/src/libslic3r/TriangleMesh.cpp b/src/libslic3r/TriangleMesh.cpp
+index f7e86fc..7d3a743 100644
+--- a/src/libslic3r/TriangleMesh.cpp
++++ b/src/libslic3r/TriangleMesh.cpp
+@@ -1704,7 +1704,8 @@ std::vector<Vec3i> its_face_neighbors(const indexed_triangle_set &its)
+ 
+ std::vector<Vec3i> its_face_neighbors_par(const indexed_triangle_set &its)
+ {
+-    return create_face_neighbors_index(ex_tbb, its);
++    // With three triangles at an edge, which are neighbors depends on who comes first. In the original, on the threads.
++    return create_face_neighbors_index(ex_seq, its);
+ }
+ 
+ std::vector<Vec3f> its_face_normals(const indexed_triangle_set &its) 
+diff --git a/src/libslic3r/TriangleMeshSlicer.cpp b/src/libslic3r/TriangleMeshSlicer.cpp
+index ecb9c82..0e4b3ca 100644
+--- a/src/libslic3r/TriangleMeshSlicer.cpp
++++ b/src/libslic3r/TriangleMeshSlicer.cpp
+@@ -404,20 +404,23 @@ inline FacetSliceType slice_facet(
+     return FacetSliceType::NoSlice;
+ }
+ 
+-class LinesMutexes {
+-public:
+-    std::mutex& operator()(size_t slice_id) {
+-        ankerl::unordered_dense::hash<size_t> hash;
+-        return m_mutexes[hash(slice_id) % m_mutexes.size()].mutex;
+-    }
+-
+-private:
+-    struct CacheLineAlignedMutex
+-    {
+-        alignas(hardware_destructive_interference_size) std::mutex mutex;
+-    };
+-    std::array<CacheLineAlignedMutex, 64> m_mutexes;
+-};
++// Lines that some triangles make, and where they belong. The original has the threads add them to the layers as they come, so
++// that their order is up to chance; here each group of triangles has a list, and those go to the layers one after the other.
++struct FoundLine { IntersectionLine line; uint32_t where; bool between; };
++using FoundLines = std::vector<FoundLine>;
++static constexpr int FACES_AT_ONCE = 2048;
++
++template<typename Find>
++static std::vector<FoundLines> find_lines(const int num_faces, const Find &find)
++{
++    std::vector<FoundLines> found((num_faces + FACES_AT_ONCE - 1) / FACES_AT_ONCE);
++    tbb::parallel_for(tbb::blocked_range<size_t>(0, found.size(), 1), [num_faces, &found, &find](const tbb::blocked_range<size_t> &range) {
++        for (size_t i = range.begin(); i < range.end(); ++ i)
++            for (int face_idx = int(i) * FACES_AT_ONCE; face_idx < std::min(num_faces, int(i + 1) * FACES_AT_ONCE); ++ face_idx)
++                find(face_idx, found[i]);
++    });
++    return found;
++}
+ 
+ template<typename TransformVertex>
+ void slice_facet_at_zs(
+@@ -429,8 +432,7 @@ void slice_facet_at_zs(
+     const ColorPolygon::Color                         facet_color,
+     // Scaled or unscaled zs. If vertices have their zs scaled or transform_vertex_fn scales them, then zs have to be scaled as well.
+     const std::vector<float>                         &zs,
+-    std::vector<IntersectionLines>                   &lines,
+-    LinesMutexes                                     &lines_mutex)
++    FoundLines                                       &lines)
+ {
+     stl_vertex vertices[3] { transform_vertex_fn(mesh_vertices[indices(0)]), transform_vertex_fn(mesh_vertices[indices(1)]), transform_vertex_fn(mesh_vertices[indices(2)]) };
+ 
+@@ -448,9 +450,7 @@ void slice_facet_at_zs(
+         // Ignore horizontal triangles. Any valid horizontal triangle must have a vertical triangle connected, otherwise the part has zero volume.
+         if (min_z != max_z && slice_facet(*it, vertices, indices, edge_ids, idx_vertex_lowest, false, facet_color, il) == FacetSliceType::Slicing) {
+             assert(il.edge_type != IntersectionLine::FacetEdgeType::Horizontal);
+-            size_t slice_id = it - zs.begin();
+-            boost::lock_guard<std::mutex> l(lines_mutex(slice_id));
+-            lines[slice_id].emplace_back(il);
++            lines.push_back({ il, uint32_t(it - zs.begin()), false });
+         }
+     }
+ }
+@@ -465,18 +465,21 @@ static inline std::vector<IntersectionLines> slice_make_lines(
+     const std::vector<float>                        &zs,
+     const ThrowOnCancel                              throw_on_cancel_fn)
+ {
++    const std::vector<FoundLines> found = find_lines(int(indices.size()), [&vertices, &transform_vertex_fn, &indices, &face_edge_ids, &facet_color_fn, &zs, throw_on_cancel_fn](int face_idx, FoundLines &to) {
++        if ((face_idx & 0x0ffff) == 0)
++            throw_on_cancel_fn();
++        slice_facet_at_zs(vertices, transform_vertex_fn, indices[face_idx], face_edge_ids[face_idx], facet_color_fn(face_idx), zs, to);
++    });
++    std::vector<size_t> count(zs.size(), 0);
++    for (const FoundLines &some : found)
++        for (const FoundLine &l : some)
++            ++ count[l.where];
+     std::vector<IntersectionLines> lines(zs.size(), IntersectionLines{});
+-    LinesMutexes                   lines_mutex;
+-    tbb::parallel_for(
+-        tbb::blocked_range<int>(0, int(indices.size())),
+-        [&vertices, &transform_vertex_fn, &indices, &face_edge_ids, &facet_color_fn, &zs, &lines, &lines_mutex, throw_on_cancel_fn](const tbb::blocked_range<int> &range) {
+-            for (int face_idx = range.begin(); face_idx < range.end(); ++ face_idx) {
+-                if ((face_idx & 0x0ffff) == 0)
+-                    throw_on_cancel_fn();
+-                slice_facet_at_zs(vertices, transform_vertex_fn, indices[face_idx], face_edge_ids[face_idx], facet_color_fn(face_idx), zs, lines, lines_mutex);
+-            }
+-        }
+-    );
++    for (size_t i = 0; i < lines.size(); ++ i)
++        lines[i].reserve(count[i]);
++    for (const FoundLines &some : found)
++        for (const FoundLine &l : some)
++            lines[l.where].emplace_back(l.line);
+ 
+     return lines;
+ }
+@@ -548,8 +551,7 @@ void slice_facet_with_slabs(
+     // from bottom plane of the slab to the top plane of the slab and vice versa.
+     const int                                         num_edges,
+     const std::vector<float>                         &zs,
+-    SlabLines                                        &lines,
+-    LinesMutexes                                     &lines_mutex)
++    FoundLines                                       &lines)
+ {
+     const stl_triangle_vertex_indices &indices = mesh_triangles[facet_idx];
+     stl_vertex vertices[3] { mesh_vertices[indices(0)], mesh_vertices[indices(1)], mesh_vertices[indices(2)] };
+@@ -565,11 +567,10 @@ void slice_facet_with_slabs(
+     assert(min_layer == zs.end() ? max_layer == zs.end() : *min_layer >= min_z);
+     assert(max_layer == zs.end() || *max_layer > max_z);
+ 
+-    auto emit_slab_edge = [&lines, &lines_mutex](IntersectionLine il, size_t slab_id, bool reverse) {
++    auto emit_slab_edge = [&lines](IntersectionLine il, size_t slab_id, bool reverse) {
+         if (reverse)
+             il.reverse();
+-        boost::lock_guard<std::mutex> l(lines_mutex(slab_id));
+-        lines.between_slices[slab_id].emplace_back(il);
++        lines.push_back({ il, uint32_t(slab_id), true });
+     };
+ 
+     if (min_layer == max_layer || horizontal) {
+@@ -589,7 +590,7 @@ void slice_facet_with_slabs(
+ #else
+             // Project the coplanar bottom facing triangles to the plane above the slicing plane to match the behavior of slice_mesh() / slice_mesh_ex(),
+             // where the slicing plane slices the top facing surfaces, but misses the bottom facing surfaces.
+-            if (size_t line_id = ProjectionFromTop ? slice_id : slice_id + 1; ProjectionFromTop || line_id < lines.at_slice.size())
++            if (size_t line_id = ProjectionFromTop ? slice_id : slice_id + 1; ProjectionFromTop || line_id < zs.size())
+ #endif
+                 for (int iedge = 0; iedge < 3; ++ iedge)
+                     if (facet_neighbors(iedge) == -1) {
+@@ -604,8 +605,7 @@ void slice_facet_with_slabs(
+                         };
+                         // Don't flip the FacetEdgeType::Top edge, it will be flipped when chaining.
+                         // if (! ProjectionFromTop) il.reverse();
+-                        boost::lock_guard<std::mutex> l(lines_mutex(line_id));
+-                        lines.at_slice[line_id].emplace_back(il);
++                        lines.push_back({ il, uint32_t(line_id), false });
+                     }
+         } else {
+             // Triangle is completely between two slicing planes, the triangle may or may not be horizontal, which 
+@@ -723,8 +723,7 @@ void slice_facet_with_slabs(
+                     if (! ProjectionFromTop)
+                         il.reverse();
+                     size_t line_id = it - zs.begin();
+-                    boost::lock_guard<std::mutex> l(lines_mutex(line_id));
+-                    lines.at_slice[line_id].emplace_back(il);
++                    lines.push_back({ il, uint32_t(line_id), false });
+                 }
+             }
+             if (! ProjectionFromTop || it != zs.begin()) {
+@@ -878,8 +877,6 @@ inline std::pair<SlabLines, SlabLines> slice_slabs_make_lines(
+     std::pair<SlabLines, SlabLines> out;
+     SlabLines   &lines_top      = out.first;
+     SlabLines   &lines_bottom   = out.second;
+-    LinesMutexes lines_mutex_top;
+-    LinesMutexes lines_mutex_bottom;
+ 
+     if (top) {
+         lines_top.at_slice.assign(zs.size(), IntersectionLines());
+@@ -890,40 +887,44 @@ inline std::pair<SlabLines, SlabLines> slice_slabs_make_lines(
+         lines_bottom.between_slices.assign(zs.size(), IntersectionLines());        
+     }
+ 
+-    tbb::parallel_for(
+-        tbb::blocked_range<int>(0, int(indices.size())),
+-        [&vertices, &indices, &face_neighbors, &face_edge_ids, num_edges, &face_orientation, &zs, top, bottom, &lines_top, &lines_bottom, &lines_mutex_top, &lines_mutex_bottom, throw_on_cancel_fn]
+-        (const tbb::blocked_range<int> &range) {
+-            for (int face_idx = range.begin(); face_idx < range.end(); ++ face_idx) {
+-                if ((face_idx & 0x0ffff) == 0)
+-                    throw_on_cancel_fn();
+-                FaceOrientation fo       = face_orientation[face_idx];
+-                Vec3i           edge_ids = face_edge_ids[face_idx];
+-                if (top && (fo == FaceOrientation::Up || fo == FaceOrientation::Degenerate)) {
+-                    Vec3i neighbors = face_neighbors[face_idx];
+-                    // Reset neighborship of this triangle in case the other triangle is oriented backwards from this one.
+-                    for (int i = 0; i < 3; ++ i)
+-                        if (neighbors(i) != -1) {
+-                            FaceOrientation fo2 = face_orientation[neighbors(i)];
+-                            if (fo2 != FaceOrientation::Up && fo2 != FaceOrientation::Degenerate)
+-                                neighbors(i) = -1;
+-                        }
+-                    slice_facet_with_slabs<true>(vertices, indices, face_idx, neighbors, edge_ids, num_edges, zs, lines_top, lines_mutex_top);
++    std::vector<FoundLines> found_bottom((indices.size() + FACES_AT_ONCE - 1) / FACES_AT_ONCE);
++    const std::vector<FoundLines> found_top = find_lines(int(indices.size()),
++        [&vertices, &indices, &face_neighbors, &face_edge_ids, num_edges, &face_orientation, &zs, top, bottom, &found_bottom, throw_on_cancel_fn](int face_idx, FoundLines &to_top) {
++        FoundLines &to_bottom = found_bottom[face_idx / FACES_AT_ONCE];
++        if ((face_idx & 0x0ffff) == 0)
++            throw_on_cancel_fn();
++        FaceOrientation fo       = face_orientation[face_idx];
++        Vec3i           edge_ids = face_edge_ids[face_idx];
++        if (top && (fo == FaceOrientation::Up || fo == FaceOrientation::Degenerate)) {
++            Vec3i neighbors = face_neighbors[face_idx];
++            // Reset neighborship of this triangle in case the other triangle is oriented backwards from this one.
++            for (int i = 0; i < 3; ++ i)
++                if (neighbors(i) != -1) {
++                    FaceOrientation fo2 = face_orientation[neighbors(i)];
++                    if (fo2 != FaceOrientation::Up && fo2 != FaceOrientation::Degenerate)
++                        neighbors(i) = -1;
+                 }
+-                if (bottom && (fo == FaceOrientation::Down || fo == FaceOrientation::Degenerate)) {
+-                    Vec3i neighbors = face_neighbors[face_idx];
+-                    // Reset neighborship of this triangle in case the other triangle is oriented backwards from this one.
+-                    for (int i = 0; i < 3; ++ i)
+-                        if (neighbors(i) != -1) {
+-                            FaceOrientation fo2 = face_orientation[neighbors(i)];
+-                            if (fo2 != FaceOrientation::Down && fo2 != FaceOrientation::Degenerate)
+-                                neighbors(i) = -1;
+-                        }
+-                    slice_facet_with_slabs<false>(vertices, indices, face_idx, neighbors, edge_ids, num_edges, zs, lines_bottom, lines_mutex_bottom);
++            slice_facet_with_slabs<true>(vertices, indices, face_idx, neighbors, edge_ids, num_edges, zs, to_top);
++        }
++        if (bottom && (fo == FaceOrientation::Down || fo == FaceOrientation::Degenerate)) {
++            Vec3i neighbors = face_neighbors[face_idx];
++            // Reset neighborship of this triangle in case the other triangle is oriented backwards from this one.
++            for (int i = 0; i < 3; ++ i)
++                if (neighbors(i) != -1) {
++                    FaceOrientation fo2 = face_orientation[neighbors(i)];
++                    if (fo2 != FaceOrientation::Down && fo2 != FaceOrientation::Degenerate)
++                        neighbors(i) = -1;
+                 }
+-            }
++            slice_facet_with_slabs<false>(vertices, indices, face_idx, neighbors, edge_ids, num_edges, zs, to_bottom);
+         }
+-    );
++    });
++    const auto put = [](const std::vector<FoundLines> &found, SlabLines &to) {
++        for (const FoundLines &some : found)
++            for (const FoundLine &l : some)
++                (l.between ? to.between_slices : to.at_slice)[l.where].emplace_back(l.line);
++    };
++    put(found_top, lines_top);
++    put(found_bottom, lines_bottom);
+     return out;
+ }
+ 

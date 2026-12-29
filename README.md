@@ -1,6 +1,6 @@
-# Cura in the browser
+# Cura and PrusaSlicer in the browser
 
-[UltiMaker Cura](https://github.com/Ultimaker/Cura)'s slicer, ported to Rust and running as WebAssembly on all the cores of a phone or a computer. Models stay on the device: there is no server.
+[UltiMaker Cura](https://github.com/Ultimaker/Cura)'s slicer, ported to Rust and running as WebAssembly on all the cores of a phone or a computer. Models stay on the device: there is no server. [PrusaSlicer's engine](#prusaslicer) is there too, to choose where the printers are.
 
 ![The app on a desktop and on a phone](docs/app.jpg)
 
@@ -58,6 +58,31 @@ The first time a page slices, the browser is still compiling. In Safari that tak
 
 The app has a speed test under "⋯" that slices the same sample part, so any device can be compared. It compares with the four-core server above. Before the G-code was made the same as Cura's, an iPhone 16e sliced the part in 1.7 s on one core, 121% of that server's speed. The slicer has become faster since then, but has not been timed on a phone again.
 
+## PrusaSlicer
+
+The app also slices with PrusaSlicer 2.9.8: 249 printers with their nozzles, filaments and print profiles, all settings, painting, a file for each model, files for several printers at once and the same `.printpack`. This one is not ported to Rust: it is Prusa's own C++, compiled for the browser with a few patches. [docs/prusa.md](docs/prusa.md) says which, and what is left out.
+
+**The same G-code as PrusaSlicer 2.9.8**, down to the byte, comments included. The reference is its unchanged source built for 64-bit Linux:
+
+- 54 prints chosen to use every kind of wall, infill, support, seam and wipe tower, and 120 with printers, settings and models picked at random. All that can be sliced are the same, natively and in WebAssembly. In one of six the original does not agree with itself from run to run, as with fuzzy skin or the numbers of its labels. Those are held against the original with only that settled.
+- The settings of 243 printers as they come. The original's command line refuses the other six.
+- In sets of printers, each file is the same as for that printer alone.
+
+The builds for Windows and Mac were not compared.
+
+One print takes about as long in Chrome as with PrusaSlicer itself. How long five take depends on how much their profiles have in common, as each has to get just what it gets alone. The sample part, "speed" being PrusaSlicer's time for one print against the browser's for five:
+
+| Five printers at once | PrusaSlicer, one print | Chrome, five | speed | WebKit (Safari's engine), five | speed |
+|---|---|---|---|---|---|
+| Four cores (EPYC 7763): of one maker | 3.86 s | 5.25 s | 74% | 5.92 s | 65% |
+| Of five makers, all with 0.2 mm layers | 3.83 s | 14.45 s | 26% | 16.10 s | 24% |
+| Of five makers, as they come | 4.00 s | 16.94 s | 24% | 18.61 s | 22% |
+| Three cores (Apple M1): of one maker | 3.69 s | 6.56 s | 56% | 7.25 s | 51% |
+| Of five makers, all with 0.2 mm layers | 3.67 s | 15.90 s | 23% | 14.38 s | 26% |
+| Of five makers, as they come | 3.37 s | 18.28 s | 18% | 21.29 s | 16% |
+
+Memory stays below 650 MB. It has not been timed on a phone.
+
 ## Build and run
 
 It needs Rust 1.97 with `rust-src` and the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` 0.2.130, Node 22, and optionally `wasm-opt`.
@@ -70,6 +95,13 @@ node web/serve.mjs                                     # http://localhost:8080
 ```
 
 `web/dist` is a static site. Threads need the headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Where a host cannot send them, as on GitHub Pages, a service worker adds them. Without either, the app slices on one core.
+
+PrusaSlicer's part is optional, and needs [Emscripten](https://emscripten.org) 4.0.9, [Binaryen](https://github.com/WebAssembly/binaryen/releases) 134.a in `EM_BINARYEN_ROOT`, CMake, Ninja and Clang. It takes a while the first time:
+
+```sh
+prusa/get.sh     # PrusaSlicer's source and its libraries, into target/prusa
+prusa/build.sh   # adds its files to web/dist
+```
 
 `node web/artifact.mjs` turns that into `web/artifact`, for a Claude artifact. Those are not isolated, so it slices on one core there.
 
@@ -107,7 +139,7 @@ Sending the model and its settings, and slicing once the printer is known, would
 
 ## Use the slicer in another app
 
-`engine.js` is the whole interface. It starts its own workers and needs the five `cura*` files and `data/` beside it.
+`engine.js` is the whole interface. It starts its own workers and needs the five `cura*` files and `data/` beside it. `new Engine("prusa")` is PrusaSlicer, with the same calls: it needs the five `prusa*` files, `pack_web.wasm` and `prusa/`, `open` takes `{}`, and settings and profiles have PrusaSlicer's names.
 
 ```js
 import { Engine } from "./engine.js";
@@ -174,6 +206,8 @@ A setting that is not there yet says so in the app, and again after slicing if i
 | `crates/cura-engine` | The slicer: meshes, outlines, walls, skins, supports, paths, G-code |
 | `crates/gcode-pack` | The G-code of a print for several printers in one file |
 | `crates/cura-web` | What the page calls, threads, and the memory allocator (the only `unsafe` in the slicer) |
+| `prusa` | PrusaSlicer's engine: how it is fetched, patched and compiled, what stands around it, and its tests |
+| `crates/pack-web` | Makes `.printpack` files from PrusaSlicer's G-code |
 | `tools/cura-cli` | Packs Cura's files for the web, and slices on the command line |
 | `web` | The app: plain JavaScript and WebGL 2, with no dependencies |
 | `printers` | The belt printers and their settings |
@@ -181,6 +215,6 @@ A setting that is not there yet says so in the app, and again after slicing if i
 
 ## Licence
 
-The same as Cura's. What comes from Cura is under the [LGPL-3.0](LICENSE-LGPL-3.0): the settings, the app and the printers. What comes from CuraEngine is under the [AGPL-3.0](LICENSE-AGPL-3.0): the engine, its web and command line parts. [LICENSE.md](LICENSE.md) has the details. As a whole, the app is AGPL-3.0.
+The same as Cura's. What comes from Cura is under the [LGPL-3.0](LICENSE-LGPL-3.0): the settings, the app and the printers. What comes from CuraEngine is under the [AGPL-3.0](LICENSE-AGPL-3.0): the engine, its web and command line parts. PrusaSlicer's engine is under the AGPL-3.0 too. [LICENSE.md](LICENSE.md) has the details. As a whole, the app is AGPL-3.0.
 
-This is not an UltiMaker product. Cura and UltiMaker are their trademarks.
+This is not a product of UltiMaker or Prusa Research. Cura, UltiMaker and PrusaSlicer are their trademarks.

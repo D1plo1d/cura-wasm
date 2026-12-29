@@ -1,0 +1,16 @@
+[package]
+name = "pack-web"
+description = "Makes .printpack files in the browser, for slicers that are not written in Rust"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gcode-pack = { path = "../gcode-pack" }
+
+[lints]
+workspace = true

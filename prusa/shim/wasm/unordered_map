@@ -1,0 +1,3 @@
+// As GCC has it: see gnu_hash.hpp
+#pragma once
+#include "gnu_hash.hpp"

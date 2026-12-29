@@ -120,7 +120,7 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 /** By the engine's number for each kind of line */
 export const LINES = {
     1: ["Outer wall", "#e0523f"], 2: ["Inner wall", "#4fae5b"], 3: ["Top and bottom", "#e8b83a"], 6: ["Infill", "#ee8a2f"],
-    7: ["Support", "#38a7b8"], 10: ["Support interface", "#6f86e0"], 5: ["Skirt or brim", "#8fa3ad"],
+    7: ["Support", "#38a7b8"], 10: ["Support interface", "#6f86e0"], 5: ["Skirt or brim", "#8fa3ad"], 11: ["Wipe tower", "#b07cc6"],
     8: ["Travel", "#7d8a96"], 9: ["Travel, retracted", "#4a78d6"],
 };
 

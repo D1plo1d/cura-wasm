@@ -1,0 +1,462 @@
+diff --git a/src/libslic3r/Fill/FillBase.cpp b/src/libslic3r/Fill/FillBase.cpp
+index 065b2f9..b2884bc 100644
+--- a/src/libslic3r/Fill/FillBase.cpp
++++ b/src/libslic3r/Fill/FillBase.cpp
+@@ -2075,7 +2075,7 @@ static inline std::vector<SupportArcCost> evaluate_support_arches(Polylines &inf
+ }
+ 
+ // Both the poly_with_offset and polylines_out are rotated, so the infill lines are strictly vertical.
+-void Fill::connect_base_support(Polylines &&infill_ordered, const std::vector<const Polygon*> &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params)
++void Fill::connect_base_support(Polylines &&infill_ordered, const std::vector<const Polygon*> &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params, FirstLineSpacing *first_line_spacing)
+ {
+ //    assert(! infill_ordered.empty());
+     assert(params.anchor_length     >= 0.);
+@@ -2292,9 +2292,10 @@ void Fill::connect_base_support(Polylines &&infill_ordered, const std::vector<co
+ #endif // INFILL_DEBUG_OUTPUT
+ 
+     const std::vector<SupportArcCost> arches = evaluate_support_arches(infill_ordered, graph, spacing, params);
+-    static const double cost_low      = line_spacing * 1.3;
+-    static const double cost_high     = line_spacing * 2.;
+-    static const double cost_veryhigh = line_spacing * 3.;
++    const double        first_spacing = first_line_spacing ? first_line_spacing->first(line_spacing) : line_spacing;
++    const double        cost_low      = first_spacing * 1.3;
++    const double        cost_high     = first_spacing * 2.;
++    const double        cost_veryhigh = first_spacing * 3.;
+ 
+     {
+         std::vector<const SupportArcCost*> selected;
+@@ -2530,13 +2531,13 @@ void Fill::connect_base_support(Polylines &&infill_ordered, const std::vector<co
+             polylines_out.emplace_back(std::move(pl));
+ }
+ 
+-void Fill::connect_base_support(Polylines &&infill_ordered, const Polygons &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params)
++void Fill::connect_base_support(Polylines &&infill_ordered, const Polygons &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params, FirstLineSpacing *first_line_spacing)
+ {
+     auto polygons_src = reserve_vector<const Polygon*>(boundary_src.size());
+     for (const Polygon &polygon : boundary_src)
+         polygons_src.emplace_back(&polygon);
+ 
+-    connect_base_support(std::move(infill_ordered), polygons_src, bbox, polylines_out, spacing, params);
++    connect_base_support(std::move(infill_ordered), polygons_src, bbox, polylines_out, spacing, params, first_line_spacing);
+ }
+ 
+ } // namespace Slic3r
+diff --git a/src/libslic3r/Fill/FillBase.hpp b/src/libslic3r/Fill/FillBase.hpp
+index 5e05e5f..e6f216b 100644
+--- a/src/libslic3r/Fill/FillBase.hpp
++++ b/src/libslic3r/Fill/FillBase.hpp
+@@ -15,6 +15,9 @@
+ #include <float.h>
+ #include <stdint.h>
+ #include <math.h>
++#include <oneapi/tbb/blocked_range.h>
++#include <oneapi/tbb/parallel_for.h>
++#include <atomic>
+ #include <stddef.h>
+ #include <stdexcept>
+ #include <type_traits>
+@@ -91,9 +94,29 @@ struct FillParams
+ };
+ static_assert(IsTriviallyCopyable<FillParams>::value, "FillParams class is not POD (and it should be - see constructor).");
+ 
++// The original keeps some measures of the first support pattern that it ever connects, in statics, and uses them for all that
++// follow. A print has to come out the same whatever was made before it or beside it, so here each print keeps its own.
++struct FirstLineSpacing
++{
++    std::atomic<double> value { 0. };
++    bool   is_set() const { return value.load() != 0.; }
++    // That of the first call, whoever makes it
++    double first(double mine) { double none = 0.; return value.compare_exchange_strong(none, mine) ? mine : none; }
++    // Goes through a loop in order until the first one is known, and through the rest in parallel.
++    template<typename Body> void in_order_until_set(bool needed, size_t begin, size_t end, const Body &body) const
++    {
++        for (; needed && begin < end && ! this->is_set(); ++ begin)
++            body(tbb::blocked_range<size_t>(begin, begin + 1));
++        if (begin < end)
++            tbb::parallel_for(tbb::blocked_range<size_t>(begin, end), body);
++    }
++};
++
+ class Fill
+ {
+ public:
++    // Of the print, where this makes a pattern for its supports
++    FirstLineSpacing *first_line_spacing = nullptr;
+     // Index of the layer.
+     size_t      layer_id;
+     // Z coordinate of the top print surface, in unscaled coordinates
+@@ -184,8 +207,8 @@ public:
+     static void connect_infill(Polylines &&infill_ordered, const Polygons &boundary, const BoundingBox& bbox, Polylines &polylines_out, const double spacing, const FillParams &params);
+     static void connect_infill(Polylines &&infill_ordered, const std::vector<const Polygon*> &boundary, const BoundingBox &bbox, Polylines &polylines_out, double spacing, const FillParams &params);
+ 
+-    static void connect_base_support(Polylines &&infill_ordered, const std::vector<const Polygon*> &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params);
+-    static void connect_base_support(Polylines &&infill_ordered, const Polygons &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params);
++    static void connect_base_support(Polylines &&infill_ordered, const std::vector<const Polygon*> &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params, FirstLineSpacing *first_line_spacing = nullptr);
++    static void connect_base_support(Polylines &&infill_ordered, const Polygons &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params, FirstLineSpacing *first_line_spacing = nullptr);
+ 
+     static coord_t  _adjust_solid_spacing(const coord_t width, const coord_t distance);
+ };
+diff --git a/src/libslic3r/Fill/FillRectilinear.cpp b/src/libslic3r/Fill/FillRectilinear.cpp
+index eb06700..b71f45c 100644
+--- a/src/libslic3r/Fill/FillRectilinear.cpp
++++ b/src/libslic3r/Fill/FillRectilinear.cpp
+@@ -3072,7 +3072,7 @@ Polylines FillSupportBase::fill_surface(const Surface *surface, const FillParams
+         // Create infill lines, keep them vertical.
+         make_fill_lines(poly_with_offset, rotate_vector.second.rotated(- rotate_vector.first), 0, 0, line_spacing, 0, fill_lines);
+         // Both the poly_with_offset and polylines_out are rotated, so the infill lines are strictly vertical.
+-        connect_base_support(std::move(fill_lines), poly_with_offset.polygons_outer, poly_with_offset.bounding_box_outer(), polylines_out, this->spacing, params);
++        connect_base_support(std::move(fill_lines), poly_with_offset.polygons_outer, poly_with_offset.bounding_box_outer(), polylines_out, this->spacing, params, this->first_line_spacing);
+         // Rotate back by rotate_vector.first
+         const double cos_a = cos(rotate_vector.first);
+         const double sin_a = sin(rotate_vector.first);
+diff --git a/src/libslic3r/ObjectID.cpp b/src/libslic3r/ObjectID.cpp
+index d204ef7..562a25b 100644
+--- a/src/libslic3r/ObjectID.cpp
++++ b/src/libslic3r/ObjectID.cpp
+@@ -6,7 +6,7 @@
+ 
+ namespace Slic3r {
+ 
+-size_t ObjectBase::s_last_id = 0;
++std::atomic<size_t> ObjectBase::s_last_id = 0;
+ 
+ struct WipeTowerId : public ObjectBase {
+     // Need to inherit because ObjectBase
+@@ -23,7 +23,7 @@ ObjectID wipe_tower_instance_id(size_t bed_idx)
+     return mine[bed_idx].id();
+ }
+ 
+-ObjectWithTimestamp::Timestamp ObjectWithTimestamp::s_last_timestamp = 1;
++std::atomic<ObjectWithTimestamp::Timestamp> ObjectWithTimestamp::s_last_timestamp = 1;
+ 
+ } // namespace Slic3r
+ 
+diff --git a/src/libslic3r/ObjectID.hpp b/src/libslic3r/ObjectID.hpp
+index a725317..599da4f 100644
+--- a/src/libslic3r/ObjectID.hpp
++++ b/src/libslic3r/ObjectID.hpp
+@@ -5,6 +5,7 @@
+ #ifndef slic3r_ObjectID_hpp_
+ #define slic3r_ObjectID_hpp_
+ 
++#include <atomic>
+ #include <cereal/access.hpp>
+ 
+ namespace Slic3r {
+@@ -85,7 +86,8 @@ private:
+     ObjectID                m_id;
+ 
+ 	static inline ObjectID  generate_new_id() { return ObjectID(++ s_last_id); }
+-    static size_t           s_last_id;
++    // Several prints are made at once.
++    static std::atomic<size_t> s_last_id;
+ 
+ 	friend class cereal::access;
+ 	friend class Slic3r::UndoRedo::StackImpl;
+@@ -124,7 +126,7 @@ public:
+ private:
+ 	// The first timestamp is non-zero, as zero timestamp means the timestamp is not reliable.
+ 	Timestamp 			m_timestamp { 1 };
+-    static Timestamp    s_last_timestamp;
++    static std::atomic<Timestamp> s_last_timestamp;
+ 	
+ 	friend class cereal::access;
+ 	friend class Slic3r::UndoRedo::StackImpl;
+diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
+index 1b75bf9..0b0d5eb 100644
+--- a/src/libslic3r/Print.cpp
++++ b/src/libslic3r/Print.cpp
+@@ -903,10 +903,22 @@ void Print::auto_assign_extruders(ModelObject* model_object) const
+     }
+ }
+ 
++float Print::first_merging_eps() const
++{
++    for (const PrintObject *object : m_objects) {
++        const PrintObjectConfig &config = object->config();
++        const bool               painted = this->config().nozzle_diameter.size() > 1 && object->is_mm_painted();
++        if (object->num_printing_regions() > 1 && ((! painted && config.xy_size_compensation.value < 0.) || (config.raft_layers == 0 && config.elefant_foot_compensation.value > 0.)))
++            return float(scale_(config.slice_closing_radius.value) * 1.5);
++    }
++    return 0.f;
++}
++
+ // Slicing process, running at a background thread.
+ void Print::process()
+ {
+-    name_tbb_thread_pool_threads_set_locale();
++    // name_tbb_thread_pool_threads_set_locale() holds every thread until all are there, which never happens with several
++    // prints at once. There is only the C locale here.
+ 
+     BOOST_LOG_TRIVIAL(info) << "Starting the slicing process." << log_memory_info();
+ 
+@@ -919,20 +931,20 @@ void Print::process()
+     }, tbb::simple_partitioner());
+ 
+     // The following step writes to m_shared_regions, it should not run in parallel.
+-    for (PrintObject *obj : m_objects)
+-        obj->generate_support_spots();
++    // Without generate_support_spots(), whose only use is a warning in the window that supports would be good to have.
+     // check data from previous step, format the error message(s) and send alert to ui
+     // this also has to be done sequentially.
+     alert_when_supports_needed();
+ 
+-    tbb::parallel_for(tbb::blocked_range<size_t>(0, m_objects.size(), 1), [this](const tbb::blocked_range<size_t> &range) {
++    m_first_line_spacing.in_order_until_set(std::any_of(m_objects.begin(), m_objects.end(), [](const PrintObject *o) { return o->has_support() || o->has_raft(); }),
++        0, m_objects.size(), [this](const tbb::blocked_range<size_t> &range) {
+         for (size_t idx = range.begin(); idx < range.end(); ++idx) {
+             PrintObject &obj = *m_objects[idx];
+             obj.generate_support_material();
+             obj.estimate_curled_extrusions();
+             obj.calculate_overhanging_perimeters();
+         }
+-    }, tbb::simple_partitioner());
++    });
+ 
+     if (this->set_started(psWipeTower)) {
+         m_wipe_tower_data.clear();
+diff --git a/src/libslic3r/Print.hpp b/src/libslic3r/Print.hpp
+index 16081cf..8183a4b 100644
+--- a/src/libslic3r/Print.hpp
++++ b/src/libslic3r/Print.hpp
+@@ -21,6 +21,7 @@
+ #ifndef slic3r_Print_hpp_
+ #define slic3r_Print_hpp_
+ 
++#include "libslic3r/Fill/FillBase.hpp"
+ #include "libslic3r/Fill/FillAdaptive.hpp"
+ #include "libslic3r/Fill/FillLightning.hpp"
+ #include "PrintBase.hpp"
+@@ -722,6 +723,10 @@ public:
+     // It does NOT encompass user extrusions generated by custom G-code,
+     // therefore it does NOT encompass the initial purge line.
+     // It does NOT encompass MMU/MMU2 starting (wipe) areas.
++    // See FirstLineSpacing.
++    FirstLineSpacing*                first_line_spacing() const { return &m_first_line_spacing; }
++    // Likewise, of the first object that has its outline corrected with several regions: PrintObject::slice_volumes()
++    float                            first_merging_eps() const;
+     const Polygon&                   first_layer_convex_hull() const { return m_first_layer_convex_hull; }
+ 
+     const PrintStatistics&      print_statistics() const { return m_print_statistics; }
+@@ -783,6 +788,7 @@ private:
+     // therefore it does NOT encompass the initial purge line.
+     // It does NOT encompass MMU/MMU2 starting (wipe) areas.
+     Polygon                                 m_first_layer_convex_hull;
++    mutable FirstLineSpacing                m_first_line_spacing;
+     Points                                  m_skirt_convex_hull;
+ 
+     // Following section will be consumed by the GCodeGenerator.
+diff --git a/src/libslic3r/PrintBase.cpp b/src/libslic3r/PrintBase.cpp
+index 0254e5c..69f7ef0 100644
+--- a/src/libslic3r/PrintBase.cpp
++++ b/src/libslic3r/PrintBase.cpp
+@@ -18,7 +18,7 @@ void PrintTryCancel::operator()() const
+     m_print->throw_if_canceled();
+ }
+ 
+-size_t PrintStateBase::g_last_timestamp = 0;
++std::atomic<size_t> PrintStateBase::g_last_timestamp = 0;
+ 
+ // Update "scale", "input_filename", "input_filename_base" placeholders from the current m_objects.
+ void PrintBase::update_object_placeholders(DynamicConfig &config, const std::string & /* default_output_ext */) const
+diff --git a/src/libslic3r/PrintBase.hpp b/src/libslic3r/PrintBase.hpp
+index eed37e2..4585d4b 100644
+--- a/src/libslic3r/PrintBase.hpp
++++ b/src/libslic3r/PrintBase.hpp
+@@ -109,7 +109,7 @@ protected:
+     //FIXME last timestamp is shared between Print & SLAPrint,
+     // and if multiple Print or SLAPrint instances are executed in parallel, modification of g_last_timestamp
+     // is not synchronized!
+-    static size_t g_last_timestamp;
++    static std::atomic<size_t> g_last_timestamp;
+ };
+ 
+ // To be instantiated over PrintStep or PrintObjectStep enums.
+diff --git a/src/libslic3r/PrintConfig.cpp b/src/libslic3r/PrintConfig.cpp
+index 3bd4ae0..b6e87c9 100644
+--- a/src/libslic3r/PrintConfig.cpp
++++ b/src/libslic3r/PrintConfig.cpp
+@@ -6601,7 +6601,7 @@ CustomGcodeSpecificConfigDef::CustomGcodeSpecificConfigDef()
+ 
+ const CustomGcodeSpecificConfigDef custom_gcode_specific_config_def;
+ 
+-uint64_t ModelConfig::s_last_timestamp = 1;
++std::atomic<uint64_t> ModelConfig::s_last_timestamp = 1;
+ 
+ static Points to_points(const std::vector<Vec2d> &dpts)
+ {
+diff --git a/src/libslic3r/PrintConfig.hpp b/src/libslic3r/PrintConfig.hpp
+index a96a6ef..5a71d0c 100644
+--- a/src/libslic3r/PrintConfig.hpp
++++ b/src/libslic3r/PrintConfig.hpp
+@@ -1607,7 +1607,7 @@ private:
+     uint64_t                    m_timestamp { 1 };
+     DynamicPrintConfig          m_data;
+ 
+-    static uint64_t             s_last_timestamp;
++    static std::atomic<uint64_t> s_last_timestamp;
+ };
+ 
+ } // namespace Slic3r
+diff --git a/src/libslic3r/PrintObjectSlice.cpp b/src/libslic3r/PrintObjectSlice.cpp
+index 2059589..d300223 100644
+--- a/src/libslic3r/PrintObjectSlice.cpp
++++ b/src/libslic3r/PrintObjectSlice.cpp
+@@ -85,7 +85,25 @@ static std::vector<ExPolygons> slice_volume(
+             params2.trafo = params2.trafo * volume.get_matrix();
+             if (params2.trafo.rotation().determinant() < 0.)
+                 its_flip_triangles(its);
++            memo::Key key(7);
++            const bool look = memo::store.on();
++            if (look) {
++                key.list(its.vertices);
++                key.list(its.indices);
++                key.list(zs);
++                key.bytes(params2.trafo.matrix().data(), 16 * sizeof(double));
++                key.numbers(params2.mode, params2.slicing_mode_normal_below_layer, params2.mode_below, params2.closing_radius, params2.extra_offset, params2.resolution);
++                if (const auto known = memo::store.find<std::vector<ExPolygons>>(key.done())) return *known;
++            }
+             layers = slice_mesh_ex(its, zs, params2, throw_on_cancel_callback);
++            if (look) {
++                size_t bytes = 0;
++                for (const ExPolygons &l : layers) {
++                    bytes += sizeof(l);
++                    for (const ExPolygon &e : l) bytes += sizeof(e) + e.holes.size() * sizeof(Polygon) + count_points(e) * sizeof(Point);
++                }
++                memo::store.keep(key.done(), std::make_shared<const std::vector<ExPolygons>>(layers), bytes);
++            }
+             throw_on_cancel_callback();
+         }
+     }
+@@ -1004,7 +1022,7 @@ void PrintObject::slice_volumes()
+ 	                    if (xy_compensation_scaled < 0.f || elfoot > 0.f) {
+ 	                        // Apply the negative XY compensation.
+ 	                        Polygons trimming;
+-	                        static const float eps = float(scale_(m_config.slice_closing_radius.value) * 1.5);
++	                        const float eps = m_print->first_merging_eps();
+ 	                        if (elfoot > 0.f) {
+ 	                        	lslices_1st_layer = offset_ex(layer->merged(eps), std::min(xy_compensation_scaled, 0.f) - eps);
+ 								trimming = to_polygons(Slic3r::elephant_foot_compensation(lslices_1st_layer,
+diff --git a/src/libslic3r/Support/SupportCommon.cpp b/src/libslic3r/Support/SupportCommon.cpp
+index 26bd31e..922e77b 100644
+--- a/src/libslic3r/Support/SupportCommon.cpp
++++ b/src/libslic3r/Support/SupportCommon.cpp
+@@ -1506,7 +1506,7 @@ void generate_support_toolpaths(
+     // Insert the raft base layers.
+     auto n_raft_layers = std::min<size_t>(support_layers.size(), std::max(0, int(slicing_params.raft_layers()) - 1));
+ 
+-    tbb::parallel_for(tbb::blocked_range<size_t>(0, n_raft_layers),
++    support_params.first_line_spacing->in_order_until_set(support_params.connects_base_support(), 0, n_raft_layers,
+         [&support_layers, &raft_layers, &intermediate_layers, &config, &support_params, &slicing_params,
+             &bbox_object, link_max_length_factor]
+             (const tbb::blocked_range<size_t>& range) {
+@@ -1517,8 +1517,8 @@ void generate_support_toolpaths(
+             assert(support_layer.support_fills.entities.empty());
+             SupportGeneratorLayer      &raft_layer    = *raft_layers[support_layer_id];
+ 
+-            std::unique_ptr<Fill> filler_interface = std::unique_ptr<Fill>(Fill::new_from_type(support_params.raft_interface_fill_pattern));
+-            std::unique_ptr<Fill> filler_support   = std::unique_ptr<Fill>(Fill::new_from_type(support_params.base_fill_pattern));
++            std::unique_ptr<Fill> filler_interface = support_params.new_fill(support_params.raft_interface_fill_pattern);
++            std::unique_ptr<Fill> filler_support   = support_params.new_fill(support_params.base_fill_pattern);
+             filler_interface->set_bounding_box(bbox_object);
+             filler_support->set_bounding_box(bbox_object);
+ 
+@@ -1614,7 +1614,7 @@ void generate_support_toolpaths(
+     };
+     std::vector<LayerCache>             layer_caches(support_layers.size());
+ 
+-    tbb::parallel_for(tbb::blocked_range<size_t>(n_raft_layers, support_layers.size()),
++    support_params.first_line_spacing->in_order_until_set(support_params.connects_base_support(), n_raft_layers, support_layers.size(),
+         [&config, &slicing_params, &support_params, &support_layers, &bottom_contacts, &top_contacts, &intermediate_layers, &interface_layers, &base_interface_layers, &layer_caches, &loop_interface_processor,
+             &bbox_object, &angles, n_raft_layers, link_max_length_factor]
+             (const tbb::blocked_range<size_t>& range) {
+@@ -1625,20 +1625,20 @@ void generate_support_toolpaths(
+         size_t idx_layer_interface        = size_t(-1);
+         size_t idx_layer_base_interface   = size_t(-1);
+         const auto fill_type_first_layer  = ipRectilinear;
+-        auto filler_interface       = std::unique_ptr<Fill>(Fill::new_from_type(support_params.contact_fill_pattern));
++        auto filler_interface       = support_params.new_fill(support_params.contact_fill_pattern);
+         // Filler for the 1st layer interface, if different from filler_interface.
+-        auto filler_first_layer_ptr = std::unique_ptr<Fill>(range.begin() == 0 && support_params.contact_fill_pattern != fill_type_first_layer ? Fill::new_from_type(fill_type_first_layer) : nullptr);
++        auto filler_first_layer_ptr = std::unique_ptr<Fill>(range.begin() == 0 && support_params.contact_fill_pattern != fill_type_first_layer ? support_params.new_fill(fill_type_first_layer).release() : nullptr);
+         // Pointer to the 1st layer interface filler.
+         auto filler_first_layer     = filler_first_layer_ptr ? filler_first_layer_ptr.get() : filler_interface.get();
+         // Filler for the 1st layer interface, if different from filler_interface.
+         auto filler_raft_contact_ptr = std::unique_ptr<Fill>(range.begin() == n_raft_layers && config.support_material_interface_layers.value == 0 ? 
+-            Fill::new_from_type(support_params.raft_interface_fill_pattern) : nullptr);
++            support_params.new_fill(support_params.raft_interface_fill_pattern).release() : nullptr);
+         // Pointer to the 1st layer interface filler.
+         auto filler_raft_contact     = filler_raft_contact_ptr ? filler_raft_contact_ptr.get() : filler_interface.get();
+         // Filler for the base interface (to be used for soluble interface / non soluble base, to produce non soluble interface layer below soluble interface layer).
+         auto filler_base_interface  = std::unique_ptr<Fill>(base_interface_layers.empty() ? nullptr : 
+-            Fill::new_from_type(support_params.interface_density > 0.95 || support_params.with_sheath ? ipRectilinear : ipSupportBase));
+-        auto filler_support         = std::unique_ptr<Fill>(Fill::new_from_type(support_params.base_fill_pattern));
++            support_params.new_fill(support_params.interface_density > 0.95 || support_params.with_sheath ? ipRectilinear : ipSupportBase).release());
++        auto filler_support         = support_params.new_fill(support_params.base_fill_pattern);
+         filler_interface->set_bounding_box(bbox_object);
+         if (filler_first_layer_ptr)
+             filler_first_layer_ptr->set_bounding_box(bbox_object);
+diff --git a/src/libslic3r/Support/SupportParameters.cpp b/src/libslic3r/Support/SupportParameters.cpp
+index 3086aa9..84d8a3e 100644
+--- a/src/libslic3r/Support/SupportParameters.cpp
++++ b/src/libslic3r/Support/SupportParameters.cpp
+@@ -16,6 +16,7 @@ namespace Slic3r::FFFSupport {
+ 
+ SupportParameters::SupportParameters(const PrintObject &object)
+ {
++    this->first_line_spacing = object.print()->first_line_spacing();
+     const PrintConfig       &print_config   = object.print()->config();
+     const PrintObjectConfig &object_config  = object.config();
+     const SlicingParameters &slicing_params = object.slicing_parameters();
+diff --git a/src/libslic3r/Support/SupportParameters.hpp b/src/libslic3r/Support/SupportParameters.hpp
+index 1ce6b83..e644361 100644
+--- a/src/libslic3r/Support/SupportParameters.hpp
++++ b/src/libslic3r/Support/SupportParameters.hpp
+@@ -5,6 +5,7 @@
+ #ifndef slic3r_SupportParameters_hpp_
+ #define slic3r_SupportParameters_hpp_
+ 
++#include "libslic3r/Fill/FillBase.hpp"
+ #include <math.h>
+ #include <stddef.h>
+ #include <cmath>
+@@ -24,6 +25,17 @@ namespace FFFSupport {
+ struct SupportParameters {
+ 	SupportParameters(const PrintObject &object);
+ 
++    // To be asked for all fills, so that they know the print's first line spacing.
++    FirstLineSpacing       *first_line_spacing { nullptr };
++    std::unique_ptr<Fill>   new_fill(InfillPattern type) const {
++        std::unique_ptr<Fill> fill(Fill::new_from_type(type));
++        fill->first_line_spacing = first_line_spacing;
++        return fill;
++    }
++    // Whether any of them may be the one that it is about
++    bool                    connects_base_support() const { return base_fill_pattern == ipSupportBase || interface_fill_pattern == ipSupportBase ||
++        raft_interface_fill_pattern == ipSupportBase || contact_fill_pattern == ipSupportBase || interface_density <= 0.95; }
++
+     // Both top / bottom contacts and interfaces are soluble.
+     bool                    soluble_interface;
+     // Support contact & interface are soluble, but support base is non-soluble.
+diff --git a/src/libslic3r/Support/TreeSupport.cpp b/src/libslic3r/Support/TreeSupport.cpp
+index 75fc31a..b0d5a63 100644
+--- a/src/libslic3r/Support/TreeSupport.cpp
++++ b/src/libslic3r/Support/TreeSupport.cpp
+@@ -698,7 +698,7 @@ static std::optional<std::pair<Point, size_t>> polyline_sample_next_point_at_dis
+ //    const int support_shift = roof ? 0 : support_infill_distance / 2;
+ 
+     const Flow            &flow   = roof ? support_params.support_material_interface_flow : support_params.support_material_flow;
+-    std::unique_ptr<Fill>  filler = std::unique_ptr<Fill>(Fill::new_from_type(roof ? support_params.interface_fill_pattern : support_params.base_fill_pattern));
++    std::unique_ptr<Fill>  filler = support_params.new_fill(roof ? support_params.interface_fill_pattern : support_params.base_fill_pattern);
+     FillParams             fill_params;
+ 
+     filler->layer_id = layer_idx;
+@@ -1309,7 +1309,7 @@ static void generate_initial_areas(
+ 
+     RichInterfacePlacer rich_interface_placer{ interface_placer, volumes, force_tip_to_roof, num_support_layers, move_bounds };
+ 
+-    tbb::parallel_for(tbb::blocked_range<size_t>(0, raw_overhangs.size()),
++    interface_placer.support_parameters.first_line_spacing->in_order_until_set(interface_placer.support_parameters.connects_base_support(), 0, raw_overhangs.size(),
+         [&volumes, &config, &raw_overhangs, &mesh_group_settings,
+          min_xy_dist, roof_enabled, num_support_roof_layers, extra_outset, circle_length_to_half_linewidth_change, connect_length,
+          &rich_interface_placer, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {

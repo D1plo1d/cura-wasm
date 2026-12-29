@@ -199,6 +199,8 @@ input[role=switch]:checked::after { transform: translateX(19px); }
 .sheet header h2 { flex: 1; font-size: 22px; }
 .sheet header div { flex: 1; min-width: 0; }
 .sheet header p { color: var(--soft); font-size: 15px; }
+#slicer-about { color: var(--soft); font-size: 15px; margin-bottom: 10px; flex: none; }
+#slicer-about:empty { display: none; }
 .sheet > .choices { margin-bottom: 10px; flex: none; }
 .sheet > .choices button { flex: 1; min-height: 38px; }
 .sheet header .round { background: var(--well); width: 38px; height: 38px; }
