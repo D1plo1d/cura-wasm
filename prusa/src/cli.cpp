@@ -165,6 +165,9 @@ try {
                         if (f.contains("error")) { std::printf("%s: %s\n", f["printer_name"].get<std::string>().c_str(), f["error"].get<std::string>().c_str()); continue; }
                         std::ofstream(to + std::to_string(f["file"].get<size_t>()) + ".gcode", std::ios::binary) << slicer.made(f["file"]).gcode;
                     }
+#ifdef __EMSCRIPTEN__
+                    std::fprintf(stderr, "%zu MB\n", __builtin_wasm_memory_size(0) / 16);
+#endif
                     std::printf("%.3f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
                 }
                 std::ofstream(to + name + ".json") << r.dump(1);

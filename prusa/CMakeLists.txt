@@ -85,7 +85,8 @@ add_library(own STATIC ${CMAKE_CURRENT_BINARY_DIR}/gen/pages.inc src/one.cpp src
 if(EMSCRIPTEN)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gen/parts.inc DEPENDS libm/take.py
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/libm/take.py ${D}/glibc ${CMAKE_CURRENT_BINARY_DIR}/gen/parts.inc)
-    target_sources(own PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen/parts.inc libm/glibc.cpp)
+    target_sources(own PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen/parts.inc libm/glibc.cpp src/alloc.cpp)
+    set_source_files_properties(src/alloc.cpp PROPERTIES COMPILE_OPTIONS "-fno-builtin")
     set_source_files_properties(libm/glibc.cpp PROPERTIES COMPILE_OPTIONS "-fno-builtin;-ffp-contract=off;-Wno-c++11-narrowing")
 endif()
 find_package(Threads REQUIRED)
@@ -94,7 +95,7 @@ target_link_libraries(prusa-cli own core own libs)
 if(EMSCRIPTEN)
     # For tests: `node prusa-cli.js`, with the files of the computer
     target_link_options(prusa-cli PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sINITIAL_MEMORY=256MB -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=2MB
-        -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=9 -sMALLOC=mimalloc -sENVIRONMENT=node,worker --profiling-funcs)
+        -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=9 -sMALLOC=dlmalloc -sENVIRONMENT=node,worker --profiling-funcs)
     # For the page: web/src/prusa.glue.js goes in front of it, and that makes the memory and has the page make the threads.
     if(THREADS)
         set(NAME prusa)
@@ -105,7 +106,7 @@ if(EMSCRIPTEN)
     add_executable(${NAME} src/wasm.cpp)
     target_link_libraries(${NAME} own core own libs)
     target_link_options(${NAME} PRIVATE --no-entry -sMODULARIZE=1 -sEXPORT_NAME=prusa_module -sENVIRONMENT=worker -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB
-        -sINITIAL_MEMORY=32MB -sSTACK_SIZE=8MB -sWASMFS=1 -sFILESYSTEM=1 -sMALLOC=mimalloc -sEXPORTED_RUNTIME_METHODS=wasmMemory,stringToNewUTF8,UTF8ToString
+        -sINITIAL_MEMORY=32MB -sSTACK_SIZE=8MB -sWASMFS=1 -sFILESYSTEM=1 -sMALLOC=dlmalloc -sEXPORTED_RUNTIME_METHODS=wasmMemory,stringToNewUTF8,UTF8ToString
         -sEXPORTED_FUNCTIONS=_malloc,_free -sINCOMING_MODULE_JS_API=instantiateWasm,wasmMemory,print,printErr,locateFile ${MORE})
 else()
     target_link_libraries(prusa-cli Threads::Threads)
