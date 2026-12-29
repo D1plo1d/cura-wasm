@@ -10,11 +10,15 @@
 namespace prusa {
 using namespace Slic3r;
 
-std::string as_text(const json &v)
+std::string own_text(const std::string &key, const json &v)
 {
-    if (v.is_string()) return v.get<std::string>();
     if (v.is_boolean()) return v.get<bool>() ? "1" : "0";
-    return v.dump();
+    if (!v.is_string()) return v.dump();
+    // Text comes as it is, with its lines, and not in the form that it has in a profile.
+    const ConfigOptionDef *def = FullPrintConfig::defaults().def()->get(key);
+    if (def && def->type == coString) return escape_string_cstyle(v.get<std::string>());
+    if (def && def->type == coStrings) return escape_strings_cstyle({v.get<std::string>()});
+    return v.get<std::string>();
 }
 static bool belongs(const std::vector<std::string> &keys, const std::string &key) { return std::find(keys.begin(), keys.end(), key) != keys.end(); }
 
@@ -23,7 +27,7 @@ void apply(DynamicPrintConfig &to, const json &changes)
 {
     for (const auto &[key, value] : changes.items())
         if (to.def()->has(key))
-            to.set_deserialize_strict(key, as_text(value));
+            to.set_deserialize_strict(key, own_text(key, value));
 }
 
 static const PresetBundle &defaults()
@@ -191,7 +195,7 @@ DynamicPrintConfig Setup::config(bool with_changes, int without) const
                 auto *to = dynamic_cast<ConfigOptionVectorBase *>(out.option(key, true));
                 if (!to) continue;
                 std::unique_ptr<ConfigOption> one(to->clone());
-                one->deserialize(as_text(value));
+                one->deserialize(own_text(key, value));
                 if (to->size() < count) to->resize(count, nullptr);
                 to->set_at(one.get(), k, 0);
             }

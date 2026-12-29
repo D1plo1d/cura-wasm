@@ -27,6 +27,18 @@ endforeach()
 add_compile_definitions(NDEBUG PRUSA_LITE USE_TBB TBB_HAS_GLOBAL_CONTROL TBB_USE_CAPTURED_EXCEPTION=0 CGAL_DISABLE_GMP CGAL_DISABLE_MPFR CGAL_NO_AUTOLINK
     BOOST_ALL_NO_LIB BOOST_FILESYSTEM_NO_CXX20_ATOMIC_REF BOOST_SYSTEM_USE_UTF8 BOOST_BIND_GLOBAL_PLACEHOLDERS UNICODE _UNICODE NOMINMAX)
 add_compile_options(-fsigned-char -w)
+option(THREADS "Several cores, for WebAssembly" ON)
+if(EMSCRIPTEN)
+    # The original's numbers come from SSE2 code, sums of vectors above all, so this does the same steps.
+    # WebAssembly has no other rounding than to the nearest; the exact geometry then makes its intervals wider.
+    add_compile_options(-msimd128 -msse2 -fwasm-exceptions -DCGAL_ALWAYS_ROUND_TO_NEAREST)
+    # -O3 here would have Emscripten rename the imports, which its optimiser of that age crashes at with functions this large.
+    add_link_options(-fwasm-exceptions -O2)
+    if(THREADS)
+        add_compile_options(-pthread)
+        add_link_options(-pthread)
+    endif()
+endif()
 
 # In front of everything: what stands in for TBB and Boost.Log
 include_directories(BEFORE shim)
@@ -34,9 +46,10 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR}/gen ${P}/src ${L})
 include_directories(SYSTEM ${D}/boost/inc ${D}/eigen ${D}/cereal/include ${D}/json/include ${D}/qhull/src ${D}/heatshrink/inc ${D}/zlib ${CMAKE_CURRENT_BINARY_DIR}/zlib
     ${D}/bgcode/src ${D}/bgcode/src/LibBGCode ${D}/nanosvg/inc
     ${U}/admesh ${U}/agg ${U}/ankerl ${U}/fast_float ${U}/glu-libtess/include ${U}/int128 ${U}/libigl ${U}/libnest2d/include ${U}/localesutils ${U}/miniz
-    ${U}/prusa_fdm_mixer ${U}/qoi ${U}/semver ${U}/tcbspan ${U}/stb_image ${P}/src/clipper ${P}/src/libseqarrange/include)
-file(GLOB CGAL_DIRS ${D}/cgal/*/include)
-include_directories(SYSTEM ${CGAL_DIRS})
+    ${U}/prusa_fdm_mixer ${U}/qoi ${U}/semver ${U}/tcbspan ${U}/stb_image ${P}/src/clipper ${P}/src/libseqarrange/include ${D}/cgal/inc)
+if(EMSCRIPTEN)
+    include_directories(BEFORE shim/wasm)
+endif()
 
 file(GLOB LIBS ${D}/qhull/src/libqhull_r/*.c ${D}/qhull/src/libqhullcpp/*.cpp ${D}/zlib/*.c ${D}/heatshrink/heatshrink_*.c
     ${D}/bgcode/src/LibBGCode/core/*.cpp ${D}/bgcode/src/LibBGCode/binarize/*.cpp ${D}/bgcode/src/LibBGCode/convert/*.cpp
@@ -48,18 +61,26 @@ list(FILTER LIBS EXCLUDE REGEX "(qt-qhull|usermem_r-cpp|priorityq-heap|/gz[a-z]*
 add_library(libs STATIC ${LIBS} shim/tbb.cpp)
 target_compile_definitions(libs PRIVATE BOOST_FILESYSTEM_SOURCE BOOST_NOWIDE_SOURCE BOOST_THREAD_SOURCE BOOST_THREAD_BUILD_LIB=1 Z_HAVE_UNISTD_H "LibBGCode_VERSION=\"0.2.0\"")
 
-file(GLOB CORE ${L}/*.cpp ${L}/Arachne/*.cpp ${L}/Arachne/*/*.cpp ${L}/Algorithm/*.cpp ${L}/Algorithm/*/*.cpp ${L}/BranchingTree/*.cpp ${L}/Fill/*.cpp
+file(GLOB CORE ${L}/*.cpp ${L}/Arachne/*.cpp ${L}/Arachne/*/*.cpp ${L}/Algorithm/*.cpp ${L}/Algorithm/*/*.cpp ${L}/Fill/*.cpp
     ${L}/Fill/Lightning/*.cpp ${L}/GCode/*.cpp ${L}/Geometry/*.cpp ${L}/Support/*.cpp ${L}/Feature/*/*.cpp ${L}/Format/STL.cpp ${L}/Format/OBJ.cpp ${L}/Format/objparser.cpp
     ${L}/Utils/*.cpp)
 # What only the window, resin printers or other file formats need
-set(NOT "/(SLA[A-Za-z]*|Slices[A-Z][A-Za-z]*|OpenVDBUtils|Emboss|CutSurface|CutUtils|MeshBoolean|BlacklistedLibraryCheck|PNGReadWrite|NSVGUtils|Zipper|TryCatchSignalSEH|ExtrusionSimulator|Measure|QuadricEdgeCollapse|Triangulation|pchheader|GCodeSender|ArrangeHelper|FileReader|PostProcessor|DirectoriesUtils)\\.cpp$")
+set(NOT "/(SLA[A-Za-z]*|Slices[A-Z][A-Za-z]*|OpenVDBUtils|Emboss|CutSurface|CutUtils|MeshBoolean|BlacklistedLibraryCheck|PNGReadWrite|Platform|NSVGUtils|Zipper|TryCatchSignalSEH|ExtrusionSimulator|Measure|QuadricEdgeCollapse|Triangulation|pchheader|GCodeSender|ArrangeHelper|FileReader|PostProcessor|DirectoriesUtils)\\.cpp$")
 list(FILTER CORE EXCLUDE REGEX "${NOT}")
 add_library(core STATIC ${CORE})
 target_precompile_headers(core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${L}/pchheader.hpp>")
 
-add_library(own STATIC src/one.cpp src/setup.cpp shim/left_out.cpp)
-if(NOT EMSCRIPTEN)
-    find_package(Threads REQUIRED)
-    add_executable(prusa-cli src/cli.cpp src/pack.cpp)
-    target_link_libraries(prusa-cli own core own libs Threads::Threads)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gen/pages.inc ${CMAKE_CURRENT_BINARY_DIR}/gen/rules.inc DEPENDS pages.py
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/pages.py ${P}/src/slic3r/GUI ${CMAKE_CURRENT_BINARY_DIR}/gen)
+add_library(own STATIC ${CMAKE_CURRENT_BINARY_DIR}/gen/pages.inc src/one.cpp src/setup.cpp src/tell.cpp src/paint.cpp src/slicer.cpp shim/left_out.cpp)
+find_package(Threads REQUIRED)
+add_executable(prusa-cli src/cli.cpp src/pack.cpp)
+target_link_libraries(prusa-cli own core own libs)
+if(EMSCRIPTEN)
+    # For tests: `node prusa-cli.js`, with the files of the computer
+    target_link_options(prusa-cli PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sINITIAL_MEMORY=256MB -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=2MB
+        -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=9 -sMALLOC=mimalloc -sENVIRONMENT=node,worker --profiling-funcs)
+else()
+    target_link_libraries(prusa-cli Threads::Threads)
 endif()

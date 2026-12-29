@@ -38,4 +38,10 @@ if [ ! -d dep/boost/inc ]; then
     mkdir dep/boost/inc
     for d in dep/boost/libs/*/include dep/boost/libs/*/*/include; do [ -d $d/boost ] && cp -r $d/boost dep/boost/inc/; done
 fi
+if [ ! -d dep/cgal/inc ]; then
+    mkdir dep/cgal/inc
+    for d in dep/cgal/*/include; do cp -r $d/. dep/cgal/inc/; done
+    # Assembly that names a register of x86
+    sed -i 's/^# ifdef CGAL_HAS_SSE2$/# if defined CGAL_HAS_SSE2 \&\& !defined __wasm__/' dep/cgal/inc/CGAL/FPU.h
+fi
 echo "PrusaSlicer and its libraries are in $TO"

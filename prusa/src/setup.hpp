@@ -40,8 +40,9 @@ struct Setup {
     DynamicPrintConfig  config(bool changes = true, int without = -1) const;
 };
 
-// As text for `set_deserialize`
-std::string as_text(const json &value);
+// A changed setting as `set_deserialize` reads it, and a setting as the page shows it: number `k` of those that have several values
+std::string own_text(const std::string &key, const json &value);
+json        as_json(const Slic3r::ConfigOption &option, size_t k);
 void        apply(DynamicPrintConfig &to, const json &changes);
 
 // Everything that the settings screen shows. `nozzle`: -1 for the whole printer. `own`: the settings of a model, if it is about one
