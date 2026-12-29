@@ -30,8 +30,9 @@ add_compile_options(-fsigned-char -w)
 option(THREADS "Several cores, for WebAssembly" ON)
 if(EMSCRIPTEN)
     # The original's numbers come from SSE2 code, sums of vectors above all, so this does the same steps.
+    # A number too large for an int becomes the lowest one, as on x86, and not the nearest: PrusaSlicer has a few of those.
     # WebAssembly has no other rounding than to the nearest; the exact geometry then makes its intervals wider.
-    add_compile_options(-msimd128 -msse2 -fwasm-exceptions -DCGAL_ALWAYS_ROUND_TO_NEAREST -DAS_GCC_ORDERS=2)
+    add_compile_options(-msimd128 -msse2 -fwasm-exceptions -mno-nontrapping-fptoint -DCGAL_ALWAYS_ROUND_TO_NEAREST -DAS_GCC_ORDERS=2)
     # -O3 here would have Emscripten rename the imports, which its optimiser of that age crashes at with functions this large.
     add_link_options(-fwasm-exceptions -O2)
     if(THREADS)
@@ -78,6 +79,12 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gen/pages.inc ${CMAKE_CURRENT_BINARY_DIR}/gen/rules.inc DEPENDS pages.py
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/pages.py ${P}/src/slic3r/GUI ${CMAKE_CURRENT_BINARY_DIR}/gen)
 add_library(own STATIC ${CMAKE_CURRENT_BINARY_DIR}/gen/pages.inc src/one.cpp src/setup.cpp src/tell.cpp src/paint.cpp src/slicer.cpp shim/left_out.cpp)
+if(EMSCRIPTEN)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gen/parts.inc DEPENDS libm/take.py
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/libm/take.py ${D}/glibc ${CMAKE_CURRENT_BINARY_DIR}/gen/parts.inc)
+    target_sources(own PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen/parts.inc libm/glibc.cpp)
+    set_source_files_properties(libm/glibc.cpp PROPERTIES COMPILE_OPTIONS "-fno-builtin;-ffp-contract=off;-Wno-c++11-narrowing")
+endif()
 find_package(Threads REQUIRED)
 add_executable(prusa-cli src/cli.cpp src/pack.cpp)
 target_link_libraries(prusa-cli own core own libs)

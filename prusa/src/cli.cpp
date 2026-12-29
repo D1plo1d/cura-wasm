@@ -1,5 +1,6 @@
 // The engine on the command line, for tests and for comparing it with the original.
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -45,6 +46,35 @@ static void paint(prusa::Slicer &slicer, const nlohmann::json &made, bool colour
             }
     }
     slicer.paint(id, dots.data(), dots.size());
+}
+
+// What the C library makes of a million numbers each: the same lines have to come out everywhere.
+static void maths()
+{
+    uint64_t   s    = 88172645463325252ull;
+    const auto unit = [&] { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return double(s >> 11) / 9007199254740992. * 2 - 1; };
+    const auto sum  = [&](const char *name, double wide, auto f) {
+        uint64_t h = 0;
+        for (int i = 0; i < 1000000; ++i) {
+            const double x = unit() * wide, y = unit() * wide;
+            const auto   r = f(decltype(f(x, y))(x), decltype(f(x, y))(y));
+            unsigned char bytes[8] = {};
+            std::memcpy(bytes, &r, sizeof r);
+            uint64_t b;
+            std::memcpy(&b, bytes, 8);
+            h = h * 1000003 + (r == r ? b : 1);
+        }
+        std::printf("%s %016llx\n", name, (unsigned long long)h);
+    };
+#define F(name, wide) sum(#name, wide, [](double x, double) { return ::name(x); }); sum(#name "f", wide, [](float x, float) { return ::name##f(x); });
+    F(sin, 7) F(cos, 7) F(tan, 7) F(asin, 1) F(acos, 1)
+#undef F
+#define F(name, wide) sum(#name, wide, [](double x, double) { return ::name(x); });
+    F(atan, 5) F(exp, 20) F(exp2, 20) F(log, 20) F(log2, 20) F(cbrt, 50) F(sqrt, 50) F(floor, 50) F(round, 50)
+#undef F
+#define F(name, wide) sum(#name, wide, [](double x, double y) { return ::name(x, y); }); sum(#name "f", wide, [](float x, float y) { return ::name##f(x, y); });
+    F(atan2, 200) F(pow, 6) F(hypot, 200) F(fmod, 50)
+#undef F
 }
 
 int main(int argc, char **argv)
@@ -139,6 +169,8 @@ try {
                 }
                 std::ofstream(to + name + ".json") << r.dump(1);
             }
+        } else if (what == "maths") {
+            maths();
         } else if (what == "pack" && plain.size() == 2) {
             prusa::pack(plain[0], plain[1]);
         } else if (what == "resolve" && plain.size() >= 2) {

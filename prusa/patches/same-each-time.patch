@@ -58,8 +58,29 @@ index 5400c9f..3a7319f 100644
              fuzzy_extrusion_line(segment.extrusion, scaled<double>(config.fuzzy_skin_thickness.value), scaled<double>(config.fuzzy_skin_point_dist.value));
          }
  
+diff --git a/src/libslic3r/Fill/FillLightning.cpp b/src/libslic3r/Fill/FillLightning.cpp
+index b46f331..e38ea21 100644
+--- a/src/libslic3r/Fill/FillLightning.cpp
++++ b/src/libslic3r/Fill/FillLightning.cpp
+@@ -12,6 +12,8 @@
+ 
+ namespace Slic3r::FillLightning {
+ 
++void begin_random_children(size_t layer_id, const Point &at); // In TreeNode.cpp
++
+ void Filler::_fill_surface_single(
+     const FillParams              &params,
+     unsigned int                   thickness_layers,
+@@ -20,6 +22,7 @@ void Filler::_fill_surface_single(
+     Polylines                     &polylines_out)
+ {
+     const Layer &layer      = generator->getTreesForLayer(this->layer_id);
++    begin_random_children(this->layer_id, expolygon.contour.front());
+     Polylines    fill_lines = layer.convertToLines(to_polygons(expolygon), scaled<coord_t>(0.5 * this->spacing - this->overlap));
+ 
+     if (params.dont_connect() || fill_lines.size() <= 1) {
 diff --git a/src/libslic3r/Fill/Lightning/TreeNode.cpp b/src/libslic3r/Fill/Lightning/TreeNode.cpp
-index cd659fd..9efd2f4 100644
+index cd659fd..aa55d38 100644
 --- a/src/libslic3r/Fill/Lightning/TreeNode.cpp
 +++ b/src/libslic3r/Fill/Lightning/TreeNode.cpp
 @@ -169,7 +169,7 @@ bool lineSegmentPolygonsIntersection(const Point& a, const Point& b, const EdgeG
@@ -70,6 +91,34 @@ index cd659fd..9efd2f4 100644
 +        Vec2d                 intersection_pt { 0., 0. }; // Not set in the original, which so depends on what was there before
          double                d2min { std::numeric_limits<double>::max() };
      } visitor { outline_locator, a.cast<double>(), b.cast<double>() };
+ 
+@@ -341,6 +341,18 @@ coord_t Node::prune(const coord_t& pruning_distance)
+     return max_distance_pruned;
+ }
+ 
++// The original takes rand() for all threads together, so that no two runs are the same.
++static thread_local uint32_t s_random_child = 0;
++void begin_random_children(const size_t layer_id, const Point &at)
++{
++    s_random_child = uint32_t(layer_id) * 2654435761u ^ uint32_t(at.x()) * 2246822519u ^ uint32_t(at.y()) * 3266489917u;
++}
++static uint32_t random_child()
++{
++    s_random_child = s_random_child * 1103515245u + 12345u;
++    return s_random_child >> 16;
++}
++
+ void Node::convertToPolylines(Polylines &output, const coord_t line_overlap) const
+ {
+     Polylines result;
+@@ -356,7 +368,7 @@ void Node::convertToPolylines(size_t long_line_idx, Polylines &output) const
+         output[long_line_idx].points.push_back(m_p);
+         return;
+     }
+-    size_t first_child_idx = rand() % m_children.size();
++    size_t first_child_idx = random_child() % m_children.size();
+     m_children[first_child_idx]->convertToPolylines(long_line_idx, output);
+     output[long_line_idx].points.push_back(m_p);
  
 diff --git a/src/libslic3r/GCode/LabelObjects.cpp b/src/libslic3r/GCode/LabelObjects.cpp
 index 4f2bb03..07d6451 100644

@@ -33,6 +33,13 @@ one zlib 72af66d44fcc14c22013b46b814d5d2514673dda3d115e64b690c1ad636e7b17 https:
 one json 34660b5e9a407195d55e8da705ed26cc6d175ce5a6b1fb957e701fb4d5b04022 https://github.com/nlohmann/json/archive/refs/tags/v3.12.0.zip
 one expat 7819229589933a60c0f0dac60c784097c42a90b7e2915f7a63fc93390b84919c https://github.com/libexpat/libexpat/archive/refs/tags/R_2_7_1.zip
 one nanosvg e859938fbaee4b351bd8a8b3d3c7a75b40c36885ce00b73faa1ce0b98aa0ad34 https://github.com/fltk/nanosvg/archive/abcd277ea45e9098bed752cf9c6875b533c0892f.zip
+if [ ! -d dep/glibc ]; then
+    # Only its maths, see libm/glibc.cpp: 18 MB for a megabyte, but nothing else has the same last digits.
+    F=dl/glibc.tar.xz
+    [ -f $F ] || curl -sSfL -o $F http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/glibc_2.39.orig.tar.xz
+    echo "f77bd47cf8170c57365ae7bf86696c118adb3b120d3259c64c502d3dc1e2d926  $F" | sha256sum -c --quiet
+    rm -rf tmp; mkdir tmp; tar xf $F -C tmp --strip-components=1 --wildcards '*/sysdeps/ieee754/dbl-64' '*/sysdeps/ieee754/flt-32' '*/COPYING.LIB'; mv tmp dep/glibc
+fi
 mkdir -p dep/heatshrink/inc && ln -sfn .. dep/heatshrink/inc/heatshrink
 mkdir -p dep/nanosvg/inc && ln -sfn ../src dep/nanosvg/inc/nanosvg
 if [ ! -d dep/boost/inc ]; then
