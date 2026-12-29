@@ -7,7 +7,7 @@
 //! It is the one of `cura-engine` with PrusaSlicer's ways of rounding and sorting.
 //! The original is under the Boost Software License: <http://www.boost.org/LICENSE_1_0.txt>
 
-use crate::sort::sort;
+use boostvoronoi::utils::sort::sort;
 use std::collections::BinaryHeap;
 
 /// Products and sums of coordinates

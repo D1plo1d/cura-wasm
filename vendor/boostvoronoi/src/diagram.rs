@@ -103,6 +103,9 @@ pub struct Vertex {
     pub(crate) y_: f64,
     pub(crate) incident_edge_: Option<EdgeIndex>,
     pub(crate) color_: ColorType,
+    /// Its event, and by how much it may be off
+    pub(crate) event_: u32,
+    pub(crate) error_: f64,
 }
 
 /// Half-edge data structure. Represents a Voronoi edge.
@@ -137,6 +140,6 @@ pub struct Edge {
 #[derive(Default, Debug)]
 pub struct Diagram {
     cells_: Vec<Cell>,      // indexed by CellIndex
-    vertices_: Vec<Vertex>, // indexed by VertexIndex
+    pub(crate) vertices_: Vec<Vertex>, // indexed by VertexIndex
     edges_: Vec<Edge>,      // indexed by EdgeIndex
 }

@@ -34,11 +34,15 @@ pub(crate) enum How {
     Exact,
 }
 
-/// Whether the last few bits decide which whole unit the vertex is cut to. Then it has to be worked
+/// Whether the last few bits decide which whole unit the vertex is cut or rounded to. Then it has to be worked
 /// out in the same steps as Boost does.
 #[inline]
 pub(crate) fn on_edge(c: &CircleEvent) -> bool {
-    let near = |v: f64| (v - v.round_ties_even()).abs() < 1e-7 + c.error();
+    let half = if c.whole() { 0.0 } else { 0.5 };
+    let near = |v: f64| {
+        let v = v - half;
+        (v - v.round_ties_even()).abs() < 1e-7 + c.error() + v.abs() * 3e-14
+    };
     near(c.x()) || near(c.y())
 }
 
@@ -272,17 +276,6 @@ pub(crate) fn pps<I: InputType>(
             exact_circle_formation::pps::<I, DoubleDouble>(point1, point2, site3, segment_index, c, x, y, low);
         }
     });
-    // All sites must be unique, or the dot calculation will be invalid
-    let (a, b) = (site3.point0(), site3.point1());
-    if !cfg!(feature = "whole") && point1 != point2 && ![point1, point2].iter().any(|p| *p == a || *p == b) {
-        let at = |p: Point<I>| (cast::<I, f64>(p.x), cast::<I, f64>(p.y));
-        let (a, b) = (at(a), at(b));
-        let v = (b.0 - a.0, b.1 - a.1);
-        let dot = ((c_event.x() - a.0) * v.0 + (c_event.y() - a.1) * v.1) / (v.0 * v.0 + v.1 * v.1);
-        // allow the dot to be [0..1] + some ULP fuzz
-        let beside = (0.0..=1.0).contains(&dot) || approx::ulps_eq!(0.0, dot) || approx::ulps_eq!(1.0, dot);
-        return beside.then_some(c_event);
-    }
     Some(c_event)
 }
 
@@ -313,14 +306,19 @@ pub(crate) fn pss<I: InputType>(
     // The CE must be the site1 point with zero radius.
     // It seems better to use the pristine int coordinate instead of spending cycles
     // re-calculating it again with lossy floats.
+    // What Boost gets may be off in the last bits, and then `How::Exact` tells.
     #[allow(clippy::suspicious_operation_groupings)]
-    if (point1 == site2.point0() || point1 == site2.point1())
+    if (c_event.whole() || how != How::Exact)
+        && (point1 == site2.point0() || point1 == site2.point1())
         && (point1 == site3.point0() || point1 == site3.point1())
     {
         c_event.set_is_site_point();
         let x = cast::<I, f64>(point1.x);
         let y = cast::<I, f64>(point1.y);
         c_event.set_3(x, y, x);
+        if !c_event.whole() {
+            c_event.set_error(How::Fine, 0.0);
+        }
         tln!("<-LazyCircleFormationFunctor::pss shortcut");
         return Some(c_event);
     }

@@ -476,7 +476,7 @@ impl Diagram {
             self.create_and_insert_edge(CellIndex(site3.sorted_index()), is_linear, is_primary);
 
         // Add a new Voronoi vertex.
-        let new_vertex_id = self.vertex_new_2_(circle.x(), circle.y(), circle.is_site_point());
+        let new_vertex_id = self.vertex_new_2_(circle);
 
         // Update vertex pointers of the old edges.
         self.edge_set_vertex0_(edge12_id, Some(new_vertex_id));

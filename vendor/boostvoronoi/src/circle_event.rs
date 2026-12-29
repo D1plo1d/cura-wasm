@@ -76,6 +76,8 @@ pub struct CircleEvent {
     /// How well it is worked out, and by how much it may be off at most
     how_: How,
     error_: f64,
+    /// See `Builder::whole`
+    whole_: bool,
 }
 
 impl fmt::Debug for CircleEvent {
@@ -89,7 +91,7 @@ impl fmt::Debug for CircleEvent {
 }
 
 impl CircleEvent {
-    pub(crate) fn new(bech_line_index: vb::BeachLineIndex) -> CircleEvent {
+    pub(crate) fn new(bech_line_index: vb::BeachLineIndex, whole: bool) -> CircleEvent {
         Self {
             center_x_: 0_f64,
             center_y_: 0_f64,
@@ -99,6 +101,7 @@ impl CircleEvent {
             is_site_point_: false,
             how_: How::Exact,
             error_: 0.0,
+            whole_: whole,
         }
     }
 
@@ -173,6 +176,10 @@ impl CircleEvent {
         let _ = self.set_lower_x(lower_x);
     }
 
+    #[inline(always)]
+    pub(crate) fn whole(&self) -> bool {
+        self.whole_
+    }
     #[inline(always)]
     pub(crate) fn how(&self) -> How {
         self.how_
@@ -278,6 +285,9 @@ impl<I: InputType> CircleEventQueue<I> {
         use crate::predicate::ULPSX2;
         use crate::utils::ctypes::ulp_comparison;
         let k = self.heap[0].id as usize;
+        if self.all[k].is_site_point() && self.all[k].lower_x() == x {
+            return false;
+        }
         // The original takes them for equal if they are nearly so, and that has to be told from not quite.
         while self.all[k].how() != How::Exact
             && (self.all[k].lower_x() - x).abs() <= self.all[k].error() + x.abs() * 4e-14
@@ -331,7 +341,7 @@ impl<I: InputType> CircleEventQueue<I> {
         let how = if self.all[k].how() == How::Quick { How::Fine } else { How::Exact };
         let s = &self.sites[k];
         let c = &mut self.all[k];
-        if let Some(again) = circle_formation::<I>(&s[0], &s[1], &s[2], c.beach_line_index_.unwrap(), how) {
+        if let Some(again) = circle_formation::<I>(&s[0], &s[1], &s[2], c.beach_line_index_.unwrap(), how, c.whole_) {
             c.set_3(again.x(), again.y(), again.lower_x());
             c.set_error(again.how(), again.error());
         } else {
@@ -343,10 +353,18 @@ impl<I: InputType> CircleEventQueue<I> {
         if let Some(e) = self.heap.first() {
             let k = e.id as usize;
             let c = &self.all[k];
-            if c.how() == How::Quick && (!cfg!(feature = "whole") || on_edge(c)) {
+            if c.how() == How::Quick && on_edge(c) {
                 self.better(k);
             }
         }
+    }
+
+    /// Where the vertex of an event is, in the same steps as Boost
+    pub(crate) fn exact(&mut self, k: usize) -> (f64, f64) {
+        while self.all[k].how() != How::Exact {
+            self.better(k);
+        }
+        (self.all[k].center_x_, self.all[k].center_y_)
     }
 
     /// Was named pop in C++, but it was never used to actually get the item, only to destroy it

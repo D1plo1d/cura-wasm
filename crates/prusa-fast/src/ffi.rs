@@ -1,7 +1,10 @@
 //! What C++ calls, see `prusa/src/fast.h`. Results stay until the same thread calls again.
 
-use crate::clipper::{Clipper, Fill, Head, Kind, Op, Outlines, Pt};
-use crate::offset::{Line, Offset, Room};
+use crate::arachne::Junction;
+use crate::beading::Strategy;
+use crate::clipper::{Clipper, Fill, Head, Kind, Op, Pt};
+use crate::offset::{Line, Offset};
+use crate::walls::{Settings, Shape, Tools, Walls};
 use std::cell::RefCell;
 
 #[derive(Clone, Copy)]
@@ -23,13 +26,12 @@ pub struct Found {
 
 #[derive(Default)]
 struct Bench {
-    clipper: Clipper,
-    room: Room,
-    out: Outlines,
+    tools: Tools,
+    walls: Lines,
 }
 impl Bench {
     fn found(&self, fine: bool) -> Found {
-        let out = &self.out;
+        let out = &self.tools.out;
         Found { points: out.points.as_ptr(), heads: out.heads.as_ptr(), count: out.heads.len() as u32, fine: fine as i32 }
     }
 }
@@ -74,12 +76,12 @@ pub unsafe extern "C" fn fast_clip(
     let points = list(points, paths.iter().map(|p| p.points as usize).sum());
     let fills = list(fills, 2);
     BENCH.with_borrow_mut(|b| {
-        let c = &mut b.clipper;
+        let c = &mut b.tools.clipper;
         c.clear();
         add(c, points, paths);
         (c.collinear, c.reverse, c.strict) = (preserve_collinear != 0, reverse != 0, strict != 0);
         let run = if tree != 0 { Clipper::execute_tree } else { Clipper::execute };
-        let fine = run(c, op, fills[0], fills[1], &mut b.out);
+        let fine = run(c, op, fills[0], fills[1], &mut b.tools.out);
         b.found(fine)
     })
 }
@@ -93,9 +95,9 @@ pub unsafe extern "C" fn fast_bounds(points: *const Pt, paths: *const Path, coun
     let paths = list(paths, count);
     let points = list(points, paths.iter().map(|p| p.points as usize).sum());
     let r = BENCH.with_borrow_mut(|b| {
-        b.clipper.clear();
-        add(&mut b.clipper, points, paths);
-        b.clipper.bounds()
+        b.tools.clipper.clear();
+        add(&mut b.tools.clipper, points, paths);
+        b.tools.clipper.bounds()
     });
     std::ptr::copy_nonoverlapping(r.as_ptr(), to, 4);
 }
@@ -119,9 +121,99 @@ pub unsafe extern "C" fn fast_offset(
     let points = list(points, lines.iter().map(|p| p.points as usize).sum());
     let of = Offset { points, lines, lowest: usize::try_from(lowest).ok(), delta, miter, arc };
     BENCH.with_borrow_mut(|b| {
-        b.clipper.clear();
-        let fine = of.execute(tree != 0, &mut b.clipper, &mut b.room, &mut b.out);
+        b.tools.clipper.clear();
+        let fine = of.execute(tree != 0, &mut b.tools.clipper, &mut b.tools.room, &mut b.tools.out);
         b.found(fine)
     })
 }
 
+/// How to make walls
+#[repr(C)]
+pub struct WallSettings {
+    beads: Strategy,
+    small_area: f64,
+    filter_deviation: i32,
+    /// `generateLocalMaximaSingleBeads` for a radius
+    dot: extern "C" fn(i32, *mut Pt),
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct WallLine {
+    /// Which list of lines it is in
+    list: u32,
+    inset: u32,
+    odd: i32,
+    closed: i32,
+    junctions: u32,
+}
+
+#[derive(Default)]
+struct Lines {
+    lines: Vec<WallLine>,
+    junctions: Vec<Junction>,
+    lists: u32,
+    inner: Shape,
+}
+
+#[repr(C)]
+pub struct FoundWalls {
+    lines: *const WallLine,
+    count: u32,
+    lists: u32,
+    junctions: *const Junction,
+    inner: *const Pt,
+    /// Where each outline ends
+    ends: *const u32,
+    outlines: u32,
+    /// 0: made, 1: there is nothing to make walls in, 2: the original has to look at it
+    how: i32,
+}
+
+/// `WallToolPaths::generate`
+///
+/// # Safety
+/// `ends` has to have `count` numbers, and `points` as many as the last of them says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_walls(points: *const Pt, ends: *const u32, count: usize, s: &WallSettings) -> FoundWalls {
+    let ends = list(ends, count);
+    let points = list(points, ends.last().map_or(0, |e| *e as usize));
+    let outline = Shape { points: points.to_vec(), ends: ends.to_vec() };
+    let dot = |r: i32| {
+        let mut six = [Pt { x: 0, y: 0 }; 6];
+        (s.dot)(r, six.as_mut_ptr());
+        six
+    };
+    let settings = Settings { beads: s.beads, small_area: s.small_area, filter_deviation: s.filter_deviation };
+    BENCH.with_borrow_mut(|b| {
+        let w = &mut b.walls;
+        w.lines.clear();
+        w.junctions.clear();
+        w.lists = 0;
+        w.inner = Shape::default();
+        let how = match b.tools.walls(&outline, &settings, &dot) {
+            Walls::Made(lists, inner) => {
+                w.lists = lists.len() as u32;
+                w.inner = inner;
+                for (list, l) in lists.iter().enumerate().flat_map(|(i, l)| l.iter().map(move |l| (i as u32, l))) {
+                    let junctions = l.j.len() as u32;
+                    w.lines.push(WallLine { list, inset: l.inset, odd: l.odd as i32, closed: l.closed as i32, junctions });
+                    w.junctions.extend_from_slice(&l.j);
+                }
+                0
+            }
+            Walls::None => 1,
+            Walls::Odd => 2,
+        };
+        FoundWalls {
+            lines: w.lines.as_ptr(),
+            count: w.lines.len() as u32,
+            lists: w.lists,
+            junctions: w.junctions.as_ptr(),
+            inner: w.inner.points.as_ptr(),
+            ends: w.inner.ends.as_ptr(),
+            outlines: w.inner.ends.len() as u32,
+            how,
+        }
+    })
+}

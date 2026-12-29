@@ -113,3 +113,36 @@ pub fn sort<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool + Copy) {
         insertion(v, less);
     }
 }
+
+/// `std::priority_queue`: the greatest by `less` comes out first.
+pub struct Queue<T, F> {
+    v: Vec<T>,
+    less: F,
+}
+
+impl<T: Copy, F: Fn(&T, &T) -> bool> Queue<T, F> {
+    pub fn new(less: F) -> Queue<T, F> {
+        Queue { v: vec![], less }
+    }
+    pub fn push(&mut self, x: T) {
+        let mut hole = self.v.len();
+        self.v.push(x);
+        while hole > 0 {
+            let up = (hole - 1) / 2;
+            if !(self.less)(&self.v[up], &x) {
+                break;
+            }
+            self.v[hole] = self.v[up];
+            hole = up;
+        }
+        self.v[hole] = x;
+    }
+    pub fn pop(&mut self) -> Option<T> {
+        let top = *self.v.first()?;
+        let last = self.v.pop().unwrap();
+        if !self.v.is_empty() {
+            sift(&mut self.v, 0, last, &self.less);
+        }
+        Some(top)
+    }
+}

@@ -437,11 +437,54 @@ index 846410c..997964d 100644
    void DoOffset(double delta);
    void OffsetPoint(int j, int& k, JoinType jointype);
    void DoSquare(int j, int k);
+diff --git a/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp b/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp
+index 588afb1..59b852c 100644
+--- a/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp
++++ b/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp
+@@ -25,6 +25,8 @@
+     #include "libslic3r/EdgeGrid.hpp"
+ #endif
+ 
++#include "fast.h"
++
+ #define SKELETAL_TRAPEZOIDATION_BEAD_SEARCH_MAX 1000 //A limit to how long it'll keep searching for adjacent beads. Increasing will re-use beadings more often (saving performance), but search longer for beading (costing performance).
+ 
+ namespace Slic3r::Arachne
+@@ -2086,6 +2088,16 @@ void SkeletalTrapezoidation::generateLocalMaximaSingleBeads()
+     }
+ }
+ 
++// The corners of such a circle, for crates/prusa-fast
++void single_bead(int32_t r, FastPoint *six)
++{
++    for (coord_t segment = 0; segment < 6; segment++) {
++        float a = 2.0 * M_PI / 6 * segment;
++        const Point p(r * cos(a), r * sin(a));
++        six[segment] = {p.x(), p.y()};
++    }
++}
++
+ //
+ // ^^^^^^^^^^^^^^^^^^^^^
+ //  TOOLPATH GENERATION
 diff --git a/src/libslic3r/Arachne/WallToolPaths.cpp b/src/libslic3r/Arachne/WallToolPaths.cpp
-index cf95b9e..e708184 100644
+index cf95b9e..438f60a 100644
 --- a/src/libslic3r/Arachne/WallToolPaths.cpp
 +++ b/src/libslic3r/Arachne/WallToolPaths.cpp
-@@ -459,6 +459,34 @@ const std::vector<VariableWidthLines> &WallToolPaths::generate()
+@@ -27,6 +27,12 @@
+ 
+ //#define ARACHNE_STITCH_PATCH_DEBUG
+ 
++#include "fast.h"
++#ifdef FAST_CHECK
++#include <atomic>
++#include <chrono>
++#endif
++
+ namespace Slic3r::Arachne
+ {
+ 
+@@ -459,6 +465,119 @@ const std::vector<VariableWidthLines> &WallToolPaths::generate()
  {
      if (this->inset_count < 1)
          return toolpaths;
@@ -471,21 +514,107 @@ index cf95b9e..e708184 100644
 +    return toolpaths;
 +}
 +
++void single_bead(int32_t r, FastPoint *six);
++
++// Has crates/prusa-fast do all of generate_new(). False if it leaves this outline to the original, as it does where the Voronoi
++// diagram has to be repaired.
++bool WallToolPaths::generate_fast()
++{
++    thread_local Points                points;
++    thread_local std::vector<uint32_t> ends;
++    points.clear();
++    ends.clear();
++    for (const Polygon &p : outline) {
++        points.insert(points.end(), p.points.begin(), p.points.end());
++        ends.emplace_back(uint32_t(points.size()));
++    }
++
++    const float  width_0 = Flow::rounded_rectangle_extrusion_width_from_spacing(unscale<float>(bead_width_0), float(this->layer_height));
++    const float  width_x = Flow::rounded_rectangle_extrusion_width_from_spacing(unscale<float>(bead_width_x), float(this->layer_height));
++    const double split   = std::clamp(2. * unscaled<double>(this->min_bead_width) / width_0 - 1., 0.01, 0.99);
++    const double add     = std::clamp(unscaled<double>(this->min_bead_width) / width_x, 0.01, 0.99);
++    const size_t max     = (inset_count < std::numeric_limits<coord_t>::max() / 2) ? 2 * inset_count : std::numeric_limits<coord_t>::max();
++    const FastWallSettings settings{{bead_width_0, bead_width_x, wall_transition_length, int(print_object_config.wall_distribution_count.value), min_feature_size, min_bead_width,
++                                     wall_0_inset, coord_t(max), float(Geometry::deg2rad(this->print_object_config.wall_transition_angle.value)), split, add, 0.5},
++                                    small_area_length * small_area_length, wall_transition_filter_deviation, single_bead};
++    const FastWalls found = fast_walls(reinterpret_cast<const FastPoint *>(points.data()), ends.data(), ends.size(), &settings);
++    if (found.how != 0)
++        return found.how == 1;
++
++    toolpaths.clear();
++    toolpaths.resize(found.lists);
++    const FastJunction *j = found.junctions;
++    for (const FastWallLine *l = found.lines; l != found.lines + found.count; ++ l) {
++        ExtrusionLine &line = toolpaths[l->list].emplace_back(l->inset, l->odd != 0, l->closed != 0);
++        line.junctions.reserve(l->junctions);
++        for (const FastJunction *end = j + l->junctions; j != end; ++ j)
++            line.junctions.emplace_back(Point(j->p.x, j->p.y), j->w, coord_t(j->inset));
++    }
++    inner_contour.clear();
++    const FastPoint *p = found.inner;
++    for (const uint32_t *end = found.ends; end != found.ends + found.outlines; ++ end) {
++        const Point *from = reinterpret_cast<const Point *>(p);
++        p = found.inner + *end;
++        inner_contour.emplace_back(Points(from, reinterpret_cast<const Point *>(p)));
++    }
++    toolpaths_generated = true;
++    return true;
++}
++
 +const std::vector<VariableWidthLines> &WallToolPaths::generate_new()
 +{
++#ifdef FAST_CHECK
++    static std::atomic<int> all{0}, left{0}, wrong{0};
++    const auto t0 = std::chrono::steady_clock::now();
++    const bool fast = generate_fast();
++    const auto t1 = std::chrono::steady_clock::now();
++    const auto fast_paths = std::move(toolpaths); const auto fast_inner = std::move(inner_contour); const bool fast_made = toolpaths_generated;
++    toolpaths.clear(); inner_contour.clear(); toolpaths_generated = false;
++    struct Compare { WallToolPaths &w; const std::vector<VariableWidthLines> &p; const Polygons &i; bool made, fast; std::chrono::steady_clock::time_point t0, t1;
++        ~Compare() {
++            static std::atomic<int64_t> a{0}, b{0};
++            a += (t1 - t0).count(); b += (std::chrono::steady_clock::now() - t1).count();
++            ++ all;
++            if (! fast) ++ left;
++            else {
++                bool same = made == w.toolpaths_generated && p.size() == w.toolpaths.size() && i == w.inner_contour;
++                std::string what = made != w.toolpaths_generated ? "made" : p.size() != w.toolpaths.size() ? "count" : i != w.inner_contour ? "inner" : "";
++                for (size_t k = 0; same && k < p.size(); ++ k) {
++                    if (p[k].size() != w.toolpaths[k].size()) { same = false; what = "lines"; }
++                    for (size_t l = 0; same && l < p[k].size(); ++ l) {
++                        const auto &x = p[k][l], &y = w.toolpaths[k][l];
++                        if (! (x.junctions == y.junctions && x.is_odd == y.is_odd && x.is_closed == y.is_closed && x.inset_idx == y.inset_idx)) { same = false; what = "line " + std::to_string(k) + "/" + std::to_string(l) + " " + std::to_string(x.junctions.size()) + " for " + std::to_string(y.junctions.size()); }
++                    }
++                }
++                if (! same && ++ wrong <= 12) {
++                    fprintf(stderr, "walls differ: %s\n", what.c_str());
++                    if (FILE *f = fopen(("/tmp/walls/" + std::to_string(int(wrong)) + ".txt").c_str(), "w")) {
++                        for (const Polygon &q : w.outline) { for (const Point &c : q.points) fprintf(f, "%d %d ", c.x(), c.y()); fprintf(f, "\n"); }
++                        fclose(f);
++                    }
++                }
++            }
++            if (all % 2000 == 0) fprintf(stderr, "%d walls, %d wrong, %d left, %.2f s for %.2f s\n", int(all), int(wrong), int(left), a * 1e-9, b * 1e-9);
++        }
++    } compare{*this, fast_paths, fast_inner, fast_made, fast, t0, t1};
++#else
++    if (generate_fast())
++        return toolpaths;
++#endif
  
      const coord_t smallest_segment = Slic3r::Arachne::meshfix_maximum_resolution;
      const coord_t allowed_distance = Slic3r::Arachne::meshfix_maximum_deviation;
 diff --git a/src/libslic3r/Arachne/WallToolPaths.hpp b/src/libslic3r/Arachne/WallToolPaths.hpp
-index b56d1e0..4bda493 100644
+index b56d1e0..d8f282a 100644
 --- a/src/libslic3r/Arachne/WallToolPaths.hpp
 +++ b/src/libslic3r/Arachne/WallToolPaths.hpp
-@@ -48,6 +48,8 @@ public:
+@@ -48,6 +48,9 @@ public:
       * \return A reference to the newly create  ToolPaths
       */
      const std::vector<VariableWidthLines> &generate();
 +    // The same without looking whether it is known already
 +    const std::vector<VariableWidthLines> &generate_new();
++    bool generate_fast();
  
      /*!
       * Gets the toolpaths, if this called before \p generate() it will first generate the Toolpaths

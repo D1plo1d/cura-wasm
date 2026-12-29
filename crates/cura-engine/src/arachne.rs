@@ -407,7 +407,7 @@ impl Graph<'_> {
         }
         // CuraEngine hands its segments over backwards, and what follows counts on that.
         let input = segs.iter().map(|s| [s.to.x, s.to.y, s.from.x, s.from.y]);
-        let Some(d) = Builder::<i32>::default().with_segments(input).ok().and_then(|b| b.build().ok()) else {
+        let Some(d) = Builder::<i32>::default().whole().with_segments(input).ok().and_then(|b| b.build().ok()) else {
             return false;
         };
         self.n.reserve(segs.len() * 4);
