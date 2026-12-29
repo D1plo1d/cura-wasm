@@ -1,0 +1,13 @@
+[package]
+name = "prusa-fast"
+description = "The parts of PrusaSlicer that take the most time, in Rust, with the same results to the bit"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[lints]
+workspace = true

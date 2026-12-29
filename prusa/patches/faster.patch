@@ -1,5 +1,5 @@
 diff --git a/src/clipper/clipper.cpp b/src/clipper/clipper.cpp
-index 4da58dc..8a72f83 100644
+index 4da58dc..6dc8690 100644
 --- a/src/clipper/clipper.cpp
 +++ b/src/clipper/clipper.cpp
 @@ -147,6 +147,27 @@ bool PolyNode::IsHole() const
@@ -30,51 +30,15 @@ index 4da58dc..8a72f83 100644
  void PolyTree::RemoveOutermostPolygon()
  {
      if (this->ChildCount() == 1 && this->Childs[0]->ChildCount() > 0) {
-@@ -753,8 +774,43 @@ TEdge* ClipperBase::ProcessBound(TEdge* E, bool NextIsForward)
- }
- //------------------------------------------------------------------------------
+@@ -755,6 +776,7 @@ TEdge* ClipperBase::ProcessBound(TEdge* E, bool NextIsForward)
  
-+#ifndef CLIPPERLIB_USE_XYZ
-+void ClipperBase::AddWaiting()
-+{
-+  if (m_waiting.empty()) return;
-+  std::vector<Waiting>  paths  = std::move(m_waiting);
-+  std::vector<IntPoint> points = std::move(m_waiting_points);
-+  m_waiting.clear();
-+  m_waiting_points.clear();
-+  // As in AddPaths()
-+  Edges edges(points.size());
-+  TEdge *p_edge = edges.data();
-+  const IntPoint *pg = points.data();
-+  const bool preserve = m_PreserveCollinear;
-+  bool result = false;
-+  for (const Waiting &w : paths) {
-+    int highI = int(w.points) - 1;
-+    if (w.closed)
-+      while (highI > 0 && (pg[highI] == pg[0]))
-+        --highI;
-+    while (highI > 0 && (pg[highI] == pg[highI -1]))
-+      --highI;
-+    m_PreserveCollinear = w.preserve_collinear;
-+    if (highI >= (w.closed ? 2 : 1) && AddPathInternal(pg, highI, w.type, w.closed, p_edge)) {
-+      p_edge += highI + 1;
-+      result = true;
-+    }
-+    pg += w.points;
-+  }
-+  m_PreserveCollinear = preserve;
-+  if (result)
-+    m_edges.emplace_back(std::move(edges));
-+}
-+#endif
-+
  bool ClipperBase::AddPath(const Path &pg, PolyType PolyTyp, bool Closed)
  {
 +  if (Wait(pg, PolyTyp, Closed)) return true;
    // Remove duplicate end point from a closed input path.
    // Remove duplicate points from the end of the input path.
    int highI = (int)pg.size() -1;
-@@ -769,14 +825,14 @@ bool ClipperBase::AddPath(const Path &pg, PolyType PolyTyp, bool Closed)
+@@ -769,14 +791,14 @@ bool ClipperBase::AddPath(const Path &pg, PolyType PolyTyp, bool Closed)
    // Allocate a new edge array.
    Edges edges(highI + 1);
    // Fill in the edge array.
@@ -91,7 +55,7 @@ index 4da58dc..8a72f83 100644
  {
  #ifdef use_lines
    if (!Closed && PolyTyp == ptClip)
-@@ -786,7 +842,7 @@ bool ClipperBase::AddPathInternal(const Path &pg, int highI, PolyType PolyTyp, b
+@@ -786,7 +808,7 @@ bool ClipperBase::AddPathInternal(const Path &pg, int highI, PolyType PolyTyp, b
      throw clipperException("AddPath: Open paths have been disabled.");
  #endif
  
@@ -100,44 +64,44 @@ index 4da58dc..8a72f83 100644
  
    //1. Basic (first) edge initialization ...
    try
-@@ -964,6 +1020,13 @@ void ClipperBase::Clear()
+@@ -964,6 +986,12 @@ void ClipperBase::Clear()
    m_UseFullRange = false;
  #endif // CLIPPERLIB_INT32
    m_HasOpenPaths = false;
 +#ifndef CLIPPERLIB_USE_XYZ
 +  m_added = memo::Key{1};
-+  m_added_points = 0;
-+  m_waiting.clear();
-+  m_waiting_points.clear();
++  m_paths.clear();
++  m_points.clear();
 +  m_look = lUnsettled;
 +#endif
  }
  //------------------------------------------------------------------------------
  
-@@ -998,6 +1061,22 @@ void ClipperBase::Reset()
- // Get bounds of the edges referenced by the Local Minima List.
+@@ -999,6 +1027,23 @@ void ClipperBase::Reset()
  // Returns (0,0,0,0) for an empty rectangle.
  IntRect ClipperBase::GetBounds()
-+{
+ {
 +#ifndef CLIPPERLIB_USE_XYZ
++  memo::Key key = m_added;
 +  if (m_look == lYes) {
-+    memo::Key key = m_added;
 +    key.word(10);
 +    if (const auto known = memo::store.find<IntRect>(key.done())) return *known;
-+    AddWaiting();
-+    const IntRect r = BoundsOfEdges();
-+    memo::store.keep<IntRect>(key.done(), std::make_shared<const IntRect>(r), sizeof(r));
-+    return r;
 +  }
++  int32_t at[4];
++  fast_bounds(reinterpret_cast<const FastPoint*>(m_points.data()), m_paths.data(), m_paths.size(), at);
++  IntRect r;
++  r.left = at[0];
++  r.top = at[1];
++  r.right = at[2];
++  r.bottom = at[3];
++  if (m_look == lYes)
++    memo::store.keep<IntRect>(key.done(), std::make_shared<const IntRect>(r), sizeof(r));
++  return r;
 +#endif
-+  return BoundsOfEdges();
-+}
-+
-+IntRect ClipperBase::BoundsOfEdges()
- {
    IntRect result;
    auto lm = m_MinimaList.begin();
-@@ -1069,18 +1148,44 @@ void Clipper::Reset()
+   if (lm == m_MinimaList.end())
+@@ -1069,12 +1114,66 @@ void Clipper::Reset()
  
  //------------------------------------------------------------------------------
  
@@ -148,21 +112,38 @@ index 4da58dc..8a72f83 100644
 +  for (const Path &p : paths) n += p.capacity() * sizeof(IntPoint);
 +  return n;
 +}
++
++static_assert(sizeof(IntPoint) == sizeof(FastPoint));
++static void Take(const FastFound &found, Paths &to)
++{
++  to.reserve(found.count);
++  const IntPoint *p = reinterpret_cast<const IntPoint*>(found.points);
++  for (const FastHead *h = found.heads; h != found.heads + found.count; p += h->points, ++h)
++    to.emplace_back(p, p + h->points);
++}
++// As BuildResult2()
++void PolyTree::Take(const FastFound &found)
++{
++  Clear();
++  AllNodes.reserve(found.count);
++  const IntPoint *p = reinterpret_cast<const IntPoint*>(found.points);
++  for (const FastHead *h = found.heads; h != found.heads + found.count; p += h->points, ++h) {
++    AllNodes.emplace_back();
++    AllNodes.back().Contour.assign(p, p + h->points);
++    AllNodes.back().m_IsOpen = h->open != 0;
++  }
++  for (uint32_t i = 0; i < found.count; ++i)
++    (found.heads[i].parent < 0 ? static_cast<PolyNode&>(*this) : AllNodes[found.heads[i].parent]).AddChild(AllNodes[i]);
++}
 +#endif
 +
  bool Clipper::Execute(ClipType clipType, Paths &solution,
      PolyFillType subjFillType, PolyFillType clipFillType)
  {
--  if (m_HasOpenPaths)
--    throw clipperException("Error: PolyTree struct is needed for open path clipping.");
-   solution.clear();
-   m_SubjFillType = subjFillType;
-   m_ClipFillType = clipFillType;
-   m_ClipType = clipType;
-   m_UsingPolyTree = false;
++  solution.clear();
 +#ifndef CLIPPERLIB_USE_XYZ
 +  // Shapes of a few points are done faster than looked up.
-+  const bool look = m_look == lYes && m_added_points > 12;
++  const bool look = m_look == lYes && m_points.size() > 12;
 +  memo::Key key = m_added;
 +  if (look) {
 +    key.numbers(2, clipType, subjFillType, clipFillType, m_ReverseOutput, m_StrictSimple);
@@ -171,25 +152,36 @@ index 4da58dc..8a72f83 100644
 +      return true;
 +    }
 +  }
-+  AddWaiting();
-+#endif
-+  if (m_HasOpenPaths)
-+    throw clipperException("Error: PolyTree struct is needed for open path clipping.");
-   bool succeeded = ExecuteInternal();
-   if (succeeded) BuildResult(solution);
-+#ifndef CLIPPERLIB_USE_XYZ
-+  if (succeeded && look)
++  for (const FastPath &p : m_paths)
++    if (!p.closed && p.points > 1)
++      throw clipperException("Error: PolyTree struct is needed for open path clipping.");
++  const int32_t fills[2] = { subjFillType, clipFillType };
++  const FastFound found = fast_clip(reinterpret_cast<const FastPoint*>(m_points.data()), m_paths.data(), m_paths.size(), clipType, fills,
++    m_PreserveCollinear, m_ReverseOutput, m_StrictSimple, false);
++  Take(found, solution);
++  if (found.fine && look)
 +    memo::store.keep<Paths>(key.done(), std::make_shared<const Paths>(solution), Bytes(solution));
-+#endif
-   DisposeAllOutRecs();
-   return succeeded;
- }
-@@ -1093,8 +1198,27 @@ bool Clipper::Execute(ClipType clipType, PolyTree& polytree,
++  return found.fine;
++#else
+   if (m_HasOpenPaths)
+     throw clipperException("Error: PolyTree struct is needed for open path clipping.");
+-  solution.clear();
+   m_SubjFillType = subjFillType;
    m_ClipFillType = clipFillType;
    m_ClipType = clipType;
-   m_UsingPolyTree = true;
+@@ -1083,12 +1182,34 @@ bool Clipper::Execute(ClipType clipType, Paths &solution,
+   if (succeeded) BuildResult(solution);
+   DisposeAllOutRecs();
+   return succeeded;
++#endif
+ }
+ //------------------------------------------------------------------------------
+ 
+ bool Clipper::Execute(ClipType clipType, PolyTree& polytree,
+     PolyFillType subjFillType, PolyFillType clipFillType)
+ {
 +#ifndef CLIPPERLIB_USE_XYZ
-+  const bool look = m_look == lYes && m_added_points > 12;
++  const bool look = m_look == lYes && m_points.size() > 12;
 +  memo::Key key = m_added;
 +  if (look) {
 +    key.numbers(3, clipType, subjFillType, clipFillType, m_ReverseOutput, m_StrictSimple);
@@ -198,21 +190,29 @@ index 4da58dc..8a72f83 100644
 +      return true;
 +    }
 +  }
-+  AddWaiting();
-+#endif
-   bool succeeded = ExecuteInternal();
-   if (succeeded) BuildResult2(polytree);
-+#ifndef CLIPPERLIB_USE_XYZ
-+  if (succeeded && look) {
++  const int32_t fills[2] = { subjFillType, clipFillType };
++  const FastFound found = fast_clip(reinterpret_cast<const FastPoint*>(m_points.data()), m_paths.data(), m_paths.size(), clipType, fills,
++    m_PreserveCollinear, m_ReverseOutput, m_StrictSimple, true);
++  if (found.fine) polytree.Take(found);
++  if (found.fine && look) {
 +    auto kept = std::make_shared<PolyTree>();
 +    polytree.CopyTo(*kept);
 +    memo::store.keep<PolyTree>(key.done(), kept, kept->Bytes());
 +  }
-+#endif
++  return found.fine;
++#else
+   m_SubjFillType = subjFillType;
+   m_ClipFillType = clipFillType;
+   m_ClipType = clipType;
+@@ -1097,6 +1218,7 @@ bool Clipper::Execute(ClipType clipType, PolyTree& polytree,
+   if (succeeded) BuildResult2(polytree);
    DisposeAllOutRecs();
    return succeeded;
++#endif
  }
-@@ -2462,13 +2586,19 @@ void Clipper::BuildIntersectList(const cInt topY)
+ //------------------------------------------------------------------------------
+ 
+@@ -2462,13 +2584,19 @@ void Clipper::BuildIntersectList(const cInt topY)
    //prepare for sorting ...
    TEdge* e = m_ActiveEdges;
    m_SortedEdges = e;
@@ -233,7 +233,7 @@ index 4da58dc..8a72f83 100644
  
    //bubblesort ...
    bool isModified;
-@@ -2619,7 +2749,7 @@ void Clipper::ProcessEdgesAtTopOfScanbeam(const cInt topY)
+@@ -2619,7 +2747,7 @@ void Clipper::ProcessEdgesAtTopOfScanbeam(const cInt topY)
        } 
        else
        {
@@ -242,7 +242,7 @@ index 4da58dc..8a72f83 100644
          e->Curr.y() = topY;
  #ifdef CLIPPERLIB_USE_XYZ
          e->Curr.z() = topY == e->Top.y() ? e->Top.z() : (topY == e->Bot.y() ? e->Bot.z() : 0);
-@@ -3458,7 +3588,36 @@ void ClipperOffset::FixOrientations()
+@@ -3458,8 +3586,57 @@ void ClipperOffset::FixOrientations()
  }
  //------------------------------------------------------------------------------
  
@@ -261,8 +261,23 @@ index 4da58dc..8a72f83 100644
 +}
 +#endif
 +
- void ClipperOffset::Execute(Paths& solution, double delta)
++#ifndef CLIPPERLIB_USE_XYZ
++FastFound ClipperOffset::Fast(double delta, bool tree) const
 +{
++  thread_local std::vector<IntPoint> points;
++  thread_local std::vector<FastLine> lines;
++  points.clear();
++  lines.clear();
++  for (const PolyNode *n : m_polyNodes.Childs) {
++    lines.push_back({n->m_jointype, n->m_endtype, uint32_t(n->Contour.size())});
++    points.insert(points.end(), n->Contour.begin(), n->Contour.end());
++  }
++  return fast_offset(reinterpret_cast<const FastPoint*>(points.data()), lines.data(), lines.size(), m_lowest.x(), delta, MiterLimit, ArcTolerance, tree);
++}
++#endif
++
+ void ClipperOffset::Execute(Paths& solution, double delta)
+ {
 +#ifndef CLIPPERLIB_USE_XYZ
 +  memo::Key key{4};
 +  if (Known(4, delta, key)) {
@@ -276,22 +291,25 @@ index 4da58dc..8a72f83 100644
 +}
 +
 +void ClipperOffset::ExecuteNew(Paths& solution, double delta)
- {
++{
++#ifndef CLIPPERLIB_USE_XYZ
++  solution.clear();
++  const FastFound found = Fast(delta, false);
++  Take(found, solution);
++#else
    solution.clear();
    FixOrientations();
-@@ -3466,6 +3625,7 @@ void ClipperOffset::Execute(Paths& solution, double delta)
-   
-   //now clean up 'corners' ...
-   Clipper clpr;
-+  clpr.Part();
-   clpr.AddPaths(m_destPolys, ptSubject, true);
-   if (delta > 0)
-   {
-@@ -3490,6 +3650,22 @@ void ClipperOffset::Execute(Paths& solution, double delta)
+   DoOffset(delta);
+@@ -3486,11 +3663,35 @@ void ClipperOffset::Execute(Paths& solution, double delta)
+     if (! solution.empty())
+       solution.erase(solution.begin());
+   }
++#endif
+ }
  //------------------------------------------------------------------------------
  
  void ClipperOffset::Execute(PolyTree& solution, double delta)
-+{
+ {
 +#ifndef CLIPPERLIB_USE_XYZ
 +  memo::Key key{5};
 +  if (Known(5, delta, key)) {
@@ -307,86 +325,88 @@ index 4da58dc..8a72f83 100644
 +}
 +
 +void ClipperOffset::ExecuteNew(PolyTree& solution, double delta)
- {
++{
++#ifndef CLIPPERLIB_USE_XYZ
++  solution.Clear();
++  const FastFound found = Fast(delta, true);
++  if (found.fine) solution.Take(found);
++  // the frame around it
++  if (delta <= 0) solution.RemoveOutermostPolygon();
++#else
    solution.Clear();
    FixOrientations();
-@@ -3497,6 +3673,7 @@ void ClipperOffset::Execute(PolyTree& solution, double delta)
+   DoOffset(delta);
+@@ -3517,6 +3718,7 @@ void ClipperOffset::Execute(PolyTree& solution, double delta)
+     //remove the outer PolyNode rectangle ...
+     solution.RemoveOutermostPolygon();
+   }
++#endif
+ }
+ //------------------------------------------------------------------------------
  
-   //now clean up 'corners' ...
-   Clipper clpr;
-+  clpr.Part();
-   clpr.AddPaths(m_destPolys, ptSubject, true);
-   if (delta > 0)
-   {
 diff --git a/src/clipper/clipper.hpp b/src/clipper/clipper.hpp
-index 846410c..95c9660 100644
+index 846410c..997964d 100644
 --- a/src/clipper/clipper.hpp
 +++ b/src/clipper/clipper.hpp
-@@ -40,6 +40,7 @@
+@@ -40,6 +40,8 @@
  #include <Eigen/Geometry> 
  
  #include <oneapi/tbb/scalable_allocator.h>
 +#include <memo.h>
++#include <fast.h>
  
  #define CLIPPER_VERSION "6.2.6"
  
-@@ -189,6 +190,8 @@ public:
+@@ -189,6 +191,9 @@ public:
      void Clear() {  AllNodes.clear(); Childs.clear(); }
      int Total() const;
      void RemoveOutermostPolygon();
 +    void CopyTo(PolyTree &to) const;
++    void Take(const FastFound &found);
 +    size_t Bytes() const { size_t n = sizeof(*this); for (const PolyNode &p : AllNodes) n += sizeof(p) + p.Contour.capacity() * sizeof(IntPoint) + p.Childs.capacity() * sizeof(void*); return n; }
  private:
      PolyTree(const PolyTree &src) = delete;
      PolyTree& operator=(const PolyTree &src) = delete;
-@@ -327,6 +330,33 @@ public:
+@@ -327,6 +332,27 @@ public:
      m_HasOpenPaths(false) {}
    ~ClipperBase() { Clear(); }
    bool AddPath(const Path &pg, PolyType PolyTyp, bool Closed);
 +#ifndef CLIPPERLIB_USE_XYZ
-+  // For results that are known already: all that was added, which becomes edges only once it turns out that they are needed.
-+  // Whether to look is settled with the first path, as other threads may open or close the store at any time.
-+  struct Waiting { PolyType type; bool closed, preserve_collinear; size_t points; };
-+  std::vector<Waiting>  m_waiting;
-+  std::vector<IntPoint> m_waiting_points;
-+  memo::Key             m_added{1};
-+  size_t                m_added_points = 0;
++  // What was added, as crates/prusa-fast clips it
++  std::vector<FastPath> m_paths;
++  std::vector<IntPoint> m_points;
++  // For results that are known already. Whether to look is settled with the first path, as other threads may open or close
++  // the store at any time.
++  memo::Key m_added{1};
 +  enum { lUnsettled, lYes, lNo } m_look = lUnsettled;
-+  // A step of something that is looked up as a whole
-+  void Part() { m_look = lNo; }
 +  bool Wait(const Path &pg, PolyType PolyTyp, bool Closed) {
 +    if (m_look == lUnsettled) m_look = memo::store.on() ? lYes : lNo;
-+    if (m_look == lNo) return false;
-+    m_added.word(uint64_t(PolyTyp) * 4 + Closed * 2 + m_PreserveCollinear);
-+    m_added.list(pg);
-+    m_added_points += pg.size();
-+    m_waiting.push_back({PolyTyp, Closed, m_PreserveCollinear, pg.size()});
-+    m_waiting_points.insert(m_waiting_points.end(), pg.begin(), pg.end());
++    if (m_look == lYes) {
++      m_added.word(uint64_t(PolyTyp) * 4 + Closed * 2 + m_PreserveCollinear);
++      m_added.list(pg);
++    }
++    m_paths.push_back({int32_t(PolyTyp), Closed, m_PreserveCollinear, uint32_t(pg.size())});
++    m_points.insert(m_points.end(), pg.begin(), pg.end());
 +    return true;
 +  }
-+  void AddWaiting();
 +#else
-+  void Part() {}
 +  bool Wait(const Path &, PolyType, bool) { return false; }
-+  void AddWaiting() {}
 +#endif
  
    template<typename PathsProvider>
    bool AddPaths(PathsProvider &&paths_provider, PolyType PolyTyp, bool Closed)
-@@ -334,6 +364,12 @@ public:
+@@ -334,6 +360,10 @@ public:
      size_t num_paths = paths_provider.size();
      if (num_paths == 0)
          return false;
 +#ifndef CLIPPERLIB_USE_XYZ
-+    if (m_look != lNo && (m_look == lYes || memo::store.on())) {
-+        for (const Path &pg : paths_provider) Wait(pg, PolyTyp, Closed);
-+        return true;
-+    }
++    for (const Path &pg : paths_provider) Wait(pg, PolyTyp, Closed);
++    return true;
 +#endif
      if (num_paths == 1)
          return AddPath(*paths_provider.begin(), PolyTyp, Closed);
  
-@@ -365,7 +401,7 @@ public:
+@@ -365,7 +395,7 @@ public:
      i = 0;
      for (const Path &pg : paths_provider) {
        if (num_edges[i]) {
@@ -395,13 +415,7 @@ index 846410c..95c9660 100644
          if (res) {
            p_edge += num_edges[i];
            result = true;
-@@ -381,12 +417,13 @@ public:
- 
-   void Clear();
-   IntRect GetBounds();
-+  IntRect BoundsOfEdges();
-   // By default, when three or more vertices are collinear in input polygons (subject or clip), the Clipper object removes the 'inner' vertices before clipping.
-   // When enabled the PreserveCollinear property prevents this default behavior to allow these inner vertices to appear in the solution.
+@@ -386,7 +416,7 @@ public:
    bool PreserveCollinear() const {return m_PreserveCollinear;};
    void PreserveCollinear(bool value) {m_PreserveCollinear = value;};
  protected:
@@ -410,12 +424,13 @@ index 846410c..95c9660 100644
    TEdge* AddBoundsToLML(TEdge *e, bool IsClosed);
    void Reset();
    TEdge* ProcessBound(TEdge* E, bool IsClockwise);
-@@ -567,6 +604,11 @@ private:
+@@ -567,6 +597,12 @@ private:
    PolyNode m_polyNodes;
  
    void FixOrientations();
 +#ifndef CLIPPERLIB_USE_XYZ
 +  bool Known(int kind, double delta, memo::Key &key) const;
++  FastFound Fast(double delta, bool tree) const;
 +#endif
 +  void ExecuteNew(Paths& solution, double delta);
 +  void ExecuteNew(PolyTree& solution, double delta);

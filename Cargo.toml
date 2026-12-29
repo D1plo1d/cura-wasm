@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 exclude = ["vendor"]
-members = ["crates/cura-settings", "crates/cura-engine", "crates/cura-web", "crates/gcode-pack", "crates/pack-web", "tools/cura-cli"]
+members = ["crates/cura-settings", "crates/cura-engine", "crates/cura-web", "crates/gcode-pack", "crates/pack-web", "crates/prusa-fast", "tools/cura-cli"]
 
 [workspace.package]
 version = "0.1.0"
