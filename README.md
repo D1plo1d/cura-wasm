@@ -74,14 +74,14 @@ One print takes about as long in Chrome as with PrusaSlicer itself. How long fiv
 
 | Five printers at once | PrusaSlicer, one print | Chrome, five | speed | WebKit (Safari's engine), five | speed |
 |---|---|---|---|---|---|
-| Four cores (EPYC 7763): of one maker | 3.86 s | 5.25 s | 74% | 5.92 s | 65% |
-| Of five makers, all with 0.2 mm layers | 3.83 s | 14.45 s | 26% | 16.10 s | 24% |
-| Of five makers, as they come | 4.00 s | 16.94 s | 24% | 18.61 s | 22% |
+| Four cores (EPYC 9V45): of one maker | 2.53 s | 2.36 s | 107% | 2.62 s | 97% |
+| Of five makers, all with 0.2 mm layers | 2.56 s | 5.63 s | 46% | 6.24 s | 41% |
+| Of five makers, as they come | 2.63 s | 6.22 s | 42% | 7.15 s | 37% |
 | Three cores (Apple M1): of one maker | 3.69 s | 6.56 s | 56% | 7.25 s | 51% |
 | Of five makers, all with 0.2 mm layers | 3.67 s | 15.90 s | 23% | 14.38 s | 26% |
 | Of five makers, as they come | 3.37 s | 18.28 s | 18% | 21.29 s | 16% |
 
-Memory stays below 650 MB. It has not been timed on a phone.
+One of them alone takes 1.30 to 2.53 s in Chrome there. Memory stays below 650 MB. It has not been timed on a phone.
 
 ## Build and run
 
