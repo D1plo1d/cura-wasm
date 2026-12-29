@@ -228,7 +228,7 @@ impl Strategy {
         if n <= self.max {
             let mut r = self.w_compute(t, n);
             let n = r.at.len();
-            if n % 2 == 0 && n as i32 == self.max {
+            if n.is_multiple_of(2) && n as i32 == self.max {
                 let (a, w) = (r.at[half - 1], r.widths[half - 1]);
                 r.at.insert(half, a + w / 2);
                 r.widths.insert(half, 0);
