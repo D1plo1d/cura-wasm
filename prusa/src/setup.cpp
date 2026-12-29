@@ -158,6 +158,17 @@ DynamicPrintConfig Setup::config(bool with_changes, int without) const
         inherits.push_back(text(f, "inherits"));
     }
     inherits.push_back(text(machine, "inherits"));
+    // `PresetBundle::update_multi_material_filament_presets`: as many volumes to purge as there are pairs of filaments
+    auto        &volumes = out.option<ConfigOptionFloats>("wiping_volumes_matrix")->values;
+    const size_t had     = size_t(std::sqrt(volumes.size()) + EPSILON);
+    if (count != had) {
+        std::vector<double> now;
+        for (size_t i = 0; i < count; ++i)
+            for (size_t j = 0; j < count; ++j)
+                now.push_back(i < had && j < had ? volumes[i * had + j] :
+                              i == j ? 0. : machine.opt_float("multimaterial_purging") * filaments[j].option<ConfigOptionPercents>("filament_purge_multiplier")->values.front() / 100.);
+        volumes = now;
+    }
     if (count <= 1)
         out.apply(filaments.front());
     else

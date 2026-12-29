@@ -131,7 +131,10 @@ jobs:
       - if: matrix.part != 'sets'
         run: node prusa/test/exact.mjs original/original web/dist/prusa work --ours cli/prusa-cli --ours cli/wasm --steady original/steady ${{ matrix.part }}
       - if: matrix.part == 'sets'
-        run: node prusa/test/same.mjs cli/prusa-cli web/dist/prusa work 1-30 && node prusa/test/same.mjs cli/wasm web/dist/prusa work 31-42
+        run: |
+          node prusa/test/profiles.mjs original/original original/resources/profiles cli/prusa-cli web/dist/prusa
+          node prusa/test/same.mjs cli/prusa-cli web/dist/prusa work 1-30
+          node prusa/test/same.mjs cli/wasm web/dist/prusa work 31-42
 
   prusa-speed:
     needs: [app, prusa, original]

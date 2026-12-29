@@ -20,7 +20,7 @@ one() { # name, checksum, addresses
         [ -f $file ] && break
     done
     echo "$sum  $file" | sha256sum -c --quiet
-    rm -rf tmp; mkdir tmp; unzip -q $file -d tmp; mv tmp/* dep/$name; rm -rf tmp
+    rm -rf tmp; mkdir tmp; unzip -q $file -d tmp || [ $? = 1 ]; mv tmp/* dep/$name; rm -rf tmp
 }
 one boost 9effa3d7f9d92b8e33e2b41d82f4358f97ff7c588d5918720339f2b254d914c6 https://github.com/boostorg/boost/releases/download/boost-1.83.0/boost-1.83.0.zip
 one cgal 29acaeee5a76a95029fac23131bb1c3a4a75df9a0e7e43b465a1f32d0628f45d https://github.com/CGAL/cgal/archive/refs/tags/v5.6.2.zip
