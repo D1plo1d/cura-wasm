@@ -5,7 +5,7 @@
 
 use crate::clipper::{self, Fill, Pt};
 use crate::geo::whole32;
-use crate::ops::Islands;
+use crate::ops::{area, Islands};
 use crate::par;
 use crate::walls::{Shape, Tools};
 use boostvoronoi::utils::sort::sort;
@@ -469,18 +469,6 @@ fn largest(all: Islands) -> Islands {
     out
 }
 
-/// `Polygon::area`
-fn area(p: &[Pt]) -> f64 {
-    let Some(last) = p.last().filter(|_| p.len() >= 3) else { return 0.0 };
-    let at = |p: &Pt| (p.x as f64, p.y as f64);
-    let mut a = at(last);
-    let mut sum = 0.0;
-    for b in p.iter().map(at) {
-        sum += a.0 * b.1 - a.1 * b.0;
-        a = b;
-    }
-    0.5 * sum
-}
 /// `area` for the points of a line, which only its sign is asked of
 fn area_of_line(p: &[Pt]) -> f64 {
     let mut sum = 0.0;

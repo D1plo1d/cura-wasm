@@ -128,6 +128,15 @@ impl Tools {
         let count = s.each().filter(|r| self.grow_island(s, r.clone(), delta, &mut out)).count();
         (out, count)
     }
+    /// `offset` of islands, with outlines for a result
+    pub fn offset_islands(&mut self, s: &Islands, delta: f32) -> Shape {
+        let (raw, count) = self.grow_raw(s, delta);
+        if count > 1 && delta > 0.0 {
+            self.fill(&raw, Fill::NonZero)
+        } else {
+            raw
+        }
+    }
     /// `offset_ex`
     pub fn offset_ex(&mut self, s: &Islands, delta: f32) -> Islands {
         let raw = self.grow_raw(s, delta).0;
@@ -135,8 +144,7 @@ impl Tools {
     }
     /// `offset2_ex`
     pub fn offset2_ex(&mut self, s: &Islands, first: f32, then: f32) -> Islands {
-        let (raw, count) = self.grow_raw(s, first);
-        let s = if count > 1 && first > 0.0 { self.fill(&raw, Fill::NonZero) } else { raw };
+        let s = self.offset_islands(s, first);
         let raw = self.each_offset(&s, then, true);
         if then > 0.0 {
             return self.union_tree(&raw, Fill::NonZero);
@@ -229,4 +237,17 @@ pub fn douglas_peucker(src: &[Pt], tolerance: f64) -> Vec<Pt> {
             stack.push(floater);
         }
     }
+}
+
+/// `Polygon::area`
+pub fn area(p: &[Pt]) -> f64 {
+    let Some(last) = p.last().filter(|_| p.len() >= 3) else { return 0.0 };
+    let at = |p: &Pt| (p.x as f64, p.y as f64);
+    let mut a = at(last);
+    let mut sum = 0.0;
+    for b in p.iter().map(at) {
+        sum += a.0 * b.1 - a.1 * b.0;
+        a = b;
+    }
+    0.5 * sum
 }

@@ -3,10 +3,14 @@
 use crate::arachne::Junction;
 use crate::beading::Strategy;
 use crate::clipper::{Clipper, Fill, Head, Kind, Op, Pt};
+use crate::inside::{self, More};
 use crate::offset::{Line, Offset};
+use crate::ops::Islands;
 use crate::slices::{self, Layer, Mesh};
+use crate::surfaces::{self, Surfaces};
 use crate::walls::{Settings, Shape, Tools, Walls};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -309,7 +313,7 @@ pub unsafe extern "C" fn fast_slabs(
     let all = slices::slabs(&(*mesh).mesh(), list(zs, count), &*place, top != 0, bottom != 0);
     let layer = |shape: Shape| {
         let hole = vec![0; shape.ends.len()];
-        Layer { islands: crate::ops::Islands { shape, hole }, colors: vec![] }
+        Layer { islands: Islands { shape, hole }, colors: vec![] }
     };
     Box::into_raw(Box::new(all.into_iter().flatten().map(layer).collect()))
 }
@@ -331,4 +335,242 @@ pub unsafe extern "C" fn fast_layer(all: *const Vec<Layer>, k: usize) -> FastLay
 #[no_mangle]
 pub unsafe extern "C" fn fast_layers_free(all: *mut Vec<Layer>) {
     drop(Box::from_raw(all));
+}
+
+/// Islands with holes, from C++. `holes` and `kinds` can be missing; there is one of the latter for each island.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct FastShape {
+    points: *const Pt,
+    ends: *const u32,
+    holes: *const u8,
+    kinds: *const u8,
+    count: usize,
+    islands: usize,
+}
+impl FastShape {
+    /// # Safety
+    /// The lists have to be as long as they say.
+    unsafe fn islands(&self) -> Islands {
+        let ends = list(self.ends, self.count).to_vec();
+        let points = list(self.points, ends.last().map_or(0, |e| *e as usize)).to_vec();
+        let hole = if self.holes.is_null() { vec![0; ends.len()] } else { list(self.holes, self.count).to_vec() };
+        Islands { shape: Shape { points, ends }, hole }
+    }
+    unsafe fn surfaces(&self) -> Surfaces {
+        let kinds = list(self.kinds, if self.kinds.is_null() { 0 } else { self.islands }).to_vec();
+        Surfaces { islands: self.islands(), from: vec![-1; kinds.len()], kinds }
+    }
+}
+unsafe fn maybe(s: *const FastShape) -> Option<Shape> {
+    s.as_ref().map(|s| s.islands().shape)
+}
+
+#[repr(C)]
+pub struct FastSurfaces {
+    shape: FastShape,
+    from: *const i32,
+}
+
+/// `detect_surfaces_type` for one region of a layer. See `surfaces::Around`
+///
+/// # Safety
+/// All shapes have to be as large as they say, or missing.
+#[no_mangle]
+pub unsafe extern "C" fn fast_kinds(
+    own: *const FastShape,
+    above: *const FastShape,
+    below: *const FastShape,
+    below_own: *const FastShape,
+    opening: f32,
+    bottom: u8,
+) -> *mut Arc<Surfaces> {
+    let (above, below, below_own) = (maybe(above), maybe(below), maybe(below_own));
+    let (above, below, below_own) = (above.as_ref(), below.as_ref(), below_own.as_ref());
+    let around = surfaces::Around { above, below, below_own, opening, bottom };
+    Box::into_raw(Box::new(surfaces::kinds(&(*own).islands(), &around)))
+}
+/// `slices_to_fill_surfaces_clipped`
+///
+/// # Safety
+/// As `fast_kinds`
+#[no_mangle]
+pub unsafe extern "C" fn fast_within(own: *const FastShape, fill: *const FastShape) -> *mut Arc<Surfaces> {
+    Box::into_raw(Box::new(surfaces::within(&(*own).surfaces(), &(*fill).islands().shape)))
+}
+/// # Safety
+/// `s` has to be from one of the functions above.
+#[no_mangle]
+pub unsafe extern "C" fn fast_surfaces(s: *const Arc<Surfaces>) -> FastSurfaces {
+    let s = &**s;
+    FastSurfaces { shape: of(&s.islands, &s.kinds), from: s.from.as_ptr() }
+}
+fn of(s: &Islands, kinds: &[u8]) -> FastShape {
+    FastShape {
+        points: s.shape.points.as_ptr(),
+        ends: s.shape.ends.as_ptr(),
+        holes: s.hole.as_ptr(),
+        kinds: kinds.as_ptr(),
+        count: s.hole.len(),
+        islands: kinds.len(),
+    }
+}
+/// # Safety
+/// `s` has to be from one of the functions above, and nobody may use it afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn fast_surfaces_free(s: *mut Arc<Surfaces>) {
+    drop(Box::from_raw(s));
+}
+
+/// One region of a layer: see `surfaces::Region`. `inside`: its surfaces that are inside now
+#[repr(C)]
+pub struct FastRegion {
+    slices: FastShape,
+    fill: FastShape,
+    inside: FastShape,
+    solid_spacing: i32,
+    reach: f32,
+    walls: f32,
+    narrowest: f32,
+}
+#[repr(C)]
+pub struct FastLevel {
+    print_z: f64,
+    bottom_z: f64,
+    slices: FastShape,
+}
+type Shells = Vec<Vec<Arc<surfaces::Inside>>>;
+
+/// `discover_vertical_shells`. `regions`: those of the first layer, then those of the next. `wanted`: numbers of regions, and
+/// `solid` what each asks for. `count`: how many layers to do
+///
+/// # Safety
+/// There have to be `level_count` levels, `region_count` regions for each of the first `count`, and `wanted_count` of the
+/// last two.
+#[no_mangle]
+pub unsafe extern "C" fn fast_shells(
+    levels: *const FastLevel,
+    level_count: usize,
+    regions: *const FastRegion,
+    region_count: usize,
+    count: usize,
+    all: i32,
+    wanted: *const u32,
+    solid: *const surfaces::Solid,
+    wanted_count: usize,
+) -> *mut Shells {
+    let regions = list(regions, region_count * count);
+    let region = |r: &FastRegion| surfaces::Region {
+        slices: r.slices.surfaces(),
+        fill: r.fill.islands().shape,
+        solid_spacing: r.solid_spacing,
+        reach: r.reach,
+        walls: r.walls,
+        narrowest: r.narrowest,
+    };
+    let level = |(k, l): (usize, &FastLevel)| surfaces::Level {
+        print_z: l.print_z,
+        bottom_z: l.bottom_z,
+        slices: l.slices.islands(),
+        regions: regions.iter().skip(k * region_count).take(region_count).map(region).collect(),
+    };
+    let levels: Vec<surfaces::Level> = list(levels, level_count).iter().enumerate().map(level).collect();
+    let wanted: Vec<_> = list(wanted, wanted_count)
+        .iter()
+        .zip(list(solid, wanted_count))
+        .map(|(&r, s)| {
+            let inside = regions.iter().skip(r as usize).step_by(region_count).map(|r| r.inside.surfaces());
+            (r as usize, *s, inside.collect())
+        })
+        .collect();
+    Box::into_raw(Box::new(surfaces::shells(&levels, count, all != 0, &wanted)))
+}
+/// What is inside a layer now: infill, nothing and solid infill for `what` 0, 1 and 2. Says 0 if it stays as it was.
+///
+/// # Safety
+/// `s` has to be from `fast_shells`, and have that region and layer.
+#[no_mangle]
+pub unsafe extern "C" fn fast_shell(
+    s: *const Shells,
+    wanted: usize,
+    layer: usize,
+    what: usize,
+    to: *mut FastShape,
+) -> i32 {
+    match &*(&*s)[wanted][layer] {
+        Some(all) => {
+            *to = of(&all[what], &[]);
+            1
+        }
+        None => 0,
+    }
+}
+/// # Safety
+/// `s` has to be from `fast_shells`, and nobody may use it afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn fast_shells_free(s: *mut Shells) {
+    drop(Box::from_raw(s));
+}
+
+type Stack = Vec<inside::Surfaces>;
+
+/// Surfaces of several layers, for the functions below: see `inside.rs`. `more`: a list for each of them
+///
+/// # Safety
+/// There have to be `count` shapes and lists, each as large as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_stack(shapes: *const FastShape, more: *const *const More, count: usize) -> *mut Stack {
+    let one = |(s, more): (&FastShape, &*const More)| {
+        let Surfaces { islands, kinds, .. } = s.surfaces();
+        let more = list(*more, kinds.len()).to_vec();
+        inside::Surfaces { islands, kinds, more }
+    };
+    Box::into_raw(Box::new(list(shapes, count).iter().zip(list(more, count)).map(one).collect()))
+}
+/// Gives layer `k` of a stack, and what more is known of its surfaces.
+///
+/// # Safety
+/// `s` has to be from `fast_stack`, and have that layer.
+#[no_mangle]
+pub unsafe extern "C" fn fast_stack_at(s: *const Stack, k: usize, more: *mut *const More) -> FastShape {
+    let s = &(&*s)[k];
+    *more = s.more.as_ptr();
+    of(&s.islands, &s.kinds)
+}
+/// # Safety
+/// `s` has to be from `fast_stack`, and nobody may use it afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn fast_stack_free(s: *mut Stack) {
+    drop(Box::from_raw(s));
+}
+/// # Safety
+/// The stacks have to be from `fast_stack`, and `levels` as many as each has layers.
+#[no_mangle]
+pub unsafe extern "C" fn fast_horizontal(
+    all: *mut Stack,
+    slices: *const Stack,
+    levels: *const inside::Level,
+    s: *const inside::Horizontal,
+) {
+    let all = &mut *all;
+    let levels = list(levels, all.len());
+    inside::horizontal(all, &*slices, levels, &*s);
+}
+/// `layers`: how many at most, or 0 if only `most` counts
+///
+/// # Safety
+/// As `fast_horizontal`
+#[no_mangle]
+pub unsafe extern "C" fn fast_combine(all: *mut Stack, levels: *const inside::Level, most: f64, layers: usize) {
+    let all = &mut *all;
+    let levels = list(levels, all.len());
+    inside::combine(all, levels, most, (layers > 0).then_some(layers));
+}
+/// `regions`: how many of the surfaces belong to each of `count` layers
+///
+/// # Safety
+/// As `fast_horizontal`
+#[no_mangle]
+pub unsafe extern "C" fn fast_above_bridges(all: *mut Stack, regions: *const usize, count: usize, by: f32) {
+    inside::above_bridges(&mut *all, list(regions, count), by);
 }

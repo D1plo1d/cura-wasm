@@ -9,7 +9,7 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 | 3 | From the mesh to layers (`TriangleMeshSlicer`) | 2,100 | Done: `slices.rs` |
 | 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | |
 | 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `Feature`) | 5,000 | |
-| 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | |
+| 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Begun: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`). Not yet: bridges themselves |
 | 7 | Infill | 8,700 | |
 | 8 | Supports: grid, snug, organic | 8,300 | |
 | 9 | Skirt, brim, wipe tower | 5,000 | |
@@ -25,6 +25,8 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 2. `prusa/src/in_rust.cpp` stands for the C++ file, which is no longer compiled. With `cmake -DCOMPARE=ON` both are, every call goes to both, and the program stops where they differ.
 3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`.
 4. Then the ordinary build is held against PrusaSlicer itself, natively and in WebAssembly, as on every change.
+
+A function that is only part of a C++ file stays there within `#ifdef COMPARE`, under a name that begins with `old_`.
 
 As more is in Rust, whole stages call each other there, and the lists in between go away.
 

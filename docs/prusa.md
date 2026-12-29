@@ -25,6 +25,8 @@ All of it is to become Rust, one piece after the other: [rust.md](rust.md) has t
 | `diagram.rs`, `vendor/boostvoronoi` | The Voronoi diagram of an outline, and whether it is sound. PrusaSlicer turns an outline a little and tries again where it is not; that is left to the C++ |
 | `arachne.rs`, `beading.rs`, `walls.rs` | From an outline to its walls: PrusaSlicer's `WallToolPaths` |
 | `slices.rs` | From a mesh to the outlines of its layers: `TriangleMeshSlicer` |
+| `surfaces.rs`, `inside.rs` | Which parts of a layer are tops, bottoms and inside, and what has to be solid |
+| `memo.rs` | Keeps results for shapes that come up again |
 | `ops.rs` | `ClipperUtils`: joining, cutting and growing islands with holes in them |
 | `par.rs` | Work for all cores, on the threads that C++ has |
 | `deep.rs` | Whether anything is left of an area if it gets smaller, without making it smaller |

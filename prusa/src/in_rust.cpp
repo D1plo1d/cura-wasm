@@ -5,6 +5,9 @@
 
 #include "fast_more.h"
 #include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/InfillAboveBridges.hpp"
+#include "libslic3r/Layer.hpp"
+#include "libslic3r/Print.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/TriangleMeshSlicer.hpp"
 #include "libslic3r/Utils.hpp"
@@ -159,5 +162,340 @@ Polygons project_mesh(const indexed_triangle_set &mesh, const Transform3d &trafo
     slice_mesh_slabs(mesh, {-1e10, 1e10}, trafo, &top, &bottom, stop);
     return union_(union_parallel_reduce(top.front()), union_parallel_reduce(bottom.back()));
 }
+
+// ---- Kinds of surfaces
+
+// Shapes as Rust takes them
+struct Flat {
+    Points                points;
+    std::vector<uint32_t> ends;
+    std::vector<uint8_t>  holes, kinds;
+
+    Flat() = default;
+    explicit Flat(const ExPolygons &list) { for (const ExPolygon &e : list) add(e); }
+    explicit Flat(const Surfaces &list) { for (const Surface &s : list) add(s); }
+    explicit Flat(const SurfacesPtr &list) { for (const Surface *s : list) add(*s); }
+    void add(const Points &p, bool hole) { append(points, p); ends.push_back(uint32_t(points.size())); holes.push_back(hole); }
+    void add(const ExPolygon &e)
+    {
+        add(e.contour.points, false);
+        for (const Polygon &h : e.holes) add(h.points, true);
+    }
+    void add(const Surface &s) { add(s.expolygon); kinds.push_back(uint8_t(s.surface_type)); }
+    FastShape shape() const { return {reinterpret_cast<const FastPoint *>(points.data()), ends.data(), holes.data(), kinds.empty() ? nullptr : kinds.data(), ends.size(), kinds.size()}; }
+};
+static ExPolygons islands(const FastShape &s)
+{
+    ExPolygons   out;
+    const Point *p = reinterpret_cast<const Point *>(s.points);
+    for (size_t i = 0, at = 0; i < s.count; at = s.ends[i], ++i) {
+        Points some(p + at, p + s.ends[i]);
+        if (s.holes[i]) out.back().holes.emplace_back(std::move(some)); else { out.emplace_back(); out.back().contour.points = std::move(some); }
+    }
+    return out;
+}
+static Surfaces surfaces(FastSurfacesHeld *held, const Surfaces &before)
+{
+    const FastSurfaces s = fast_surfaces(held);
+    ExPolygons         all = islands(s.shape);
+    Surfaces           out;
+    out.reserve(all.size());
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (s.from[i] < 0) out.emplace_back(SurfaceType(s.shape.kinds[i]), std::move(all[i]));
+        else { out.push_back(before[s.from[i]]); out.back().surface_type = SurfaceType(s.shape.kinds[i]); }
+    }
+    fast_surfaces_free(held);
+    return out;
+}
+#ifdef COMPARE
+struct AllSurfaces {
+    std::vector<Surfaces> list;
+    bool operator==(const AllSurfaces &o) const
+    {
+        const auto one = [](const Surface &a, const Surface &b) {
+            return a.surface_type == b.surface_type && a.expolygon == b.expolygon && a.thickness == b.thickness && a.thickness_layers == b.thickness_layers &&
+                   a.bridge_angle == b.bridge_angle && a.extra_perimeters == b.extra_perimeters;
+        };
+        return std::equal(list.begin(), list.end(), o.list.begin(), o.list.end(), [&](const Surfaces &a, const Surfaces &b) { return std::equal(a.begin(), a.end(), b.begin(), b.end(), one); });
+    }
+};
+#endif
+
+void LayerRegion::slices_to_fill_surfaces_clipped()
+{
+    const Flat      own(this->slices().surfaces), fill(this->fill_expolygons());
+    const FastShape a = own.shape(), b = fill.shape();
+    m_fill_surfaces.surfaces = surfaces(fast_within(&a, &b), {});
+#ifdef COMPARE
+    const AllSurfaces now{{m_fill_surfaces.surfaces}};
+    old_slices_to_fill_surfaces_clipped();
+    check("slices_to_fill_surfaces_clipped", AllSurfaces{{m_fill_surfaces.surfaces}}, now);
+#endif
+}
+
+void PrintObject::detect_surfaces_type()
+{
+#ifdef COMPARE
+    const auto get = [this] { AllSurfaces all; for (const Layer *l : m_layers) for (const LayerRegion *r : l->m_regions) { all.list.push_back(r->m_slices.surfaces); all.list.push_back(r->m_fill_surfaces.surfaces); } return all; };
+    const auto before = get();
+#endif
+    const bool   spiral_vase      = this->print()->config().spiral_vase.value;
+    const bool   interface_shells = !spiral_vase && m_config.interface_shells.value;
+    // In a vase only the bottom layers have a top, on the last of them.
+    const size_t num_layers  = spiral_vase ? std::min(size_t(this->printing_region(0).config().bottom_solid_layers), m_layers.size()) : m_layers.size();
+    const size_t to_do       = spiral_vase && num_layers > 1 ? num_layers - 1 : num_layers;
+    const auto   bottom_kind = uint8_t(this->has_support() && m_config.support_material_contact_distance.value == 0 ? stBottom : stBottomBridge);
+    std::vector<Flat> below(m_layers.size());
+    tbb::parallel_for(size_t(0), m_layers.size(), [&](size_t k) { below[k] = Flat(m_layers[k]->lslices); });
+    for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
+        std::vector<Flat> own(m_layers.size());
+        tbb::parallel_for(size_t(0), m_layers.size(), [&](size_t k) { own[k] = Flat(m_layers[k]->m_regions[region_id]->slices().surfaces); });
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, to_do), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t k = range.begin(); k < range.end(); ++k) {
+                m_print->throw_if_canceled();
+                LayerRegion    *layerm = m_layers[k]->m_regions[region_id];
+                const FastShape me = own[k].shape();
+                FastShape       up{}, down{}, down_own{};
+                const bool      has_up = k + 1 < m_layers.size(), has_down = k > 0;
+                if (has_up) up = (interface_shells ? own : below)[k + 1].shape();
+                if (has_down) { down = below[k - 1].shape(); down_own = own[k - 1].shape(); }
+                FastSurfacesHeld *made = fast_kinds(&me, has_up ? &up : nullptr, has_down ? &down : nullptr, has_down && interface_shells ? &down_own : nullptr,
+                                                    layerm->flow(frExternalPerimeter).scaled_width() / 10.f, bottom_kind);
+                layerm->m_slices.surfaces = surfaces(made, layerm->m_slices.surfaces);
+            }
+        });
+        m_print->throw_if_canceled();
+        if (spiral_vase) {
+            if (num_layers > 1) m_layers[num_layers - 1]->m_regions[region_id]->m_slices.set_type(stTop);
+            for (size_t k = num_layers; k < m_layers.size(); ++k) m_layers[k]->m_regions[region_id]->m_slices.set_type(stInternal);
+        }
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, m_layers.size()), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t k = range.begin(); k < range.end(); ++k) {
+                m_print->throw_if_canceled();
+                m_layers[k]->m_regions[region_id]->slices_to_fill_surfaces_clipped();
+            }
+        });
+        m_print->throw_if_canceled();
+    }
+#ifdef COMPARE
+    const auto now = get();
+    size_t     i = 0;
+    for (Layer *l : m_layers) for (LayerRegion *r : l->m_regions) { r->m_slices.surfaces = before.list[i++]; r->m_fill_surfaces.surfaces = before.list[i++]; }
+    old_detect_surfaces_type();
+    check("detect_surfaces_type", get(), now);
+#endif
+    m_typed_slices = true;
+}
+
+void PrintObject::discover_vertical_shells()
+{
+    const bool   spiral_vase = this->print()->config().spiral_vase.value;
+    const size_t num_layers  = spiral_vase ? std::min(size_t(this->printing_region(0).config().bottom_solid_layers), m_layers.size()) : m_layers.size();
+    const size_t num_regions = this->num_printing_regions();
+    // Of each layer the tops and bottoms of all regions together, unless their shells are to be apart
+    const bool   all = num_regions > 1 && !m_config.interface_shells.value;
+    std::vector<uint32_t>  wanted;
+    std::vector<FastSolid> solid;
+    for (size_t r = 0; r < num_regions; ++r) {
+        const PrintRegionConfig &c = this->printing_region(r).config();
+        const auto               way = c.ensure_vertical_shell_thickness.value;
+        if (way != EnsureVerticalShellThickness::Enabled && way != EnsureVerticalShellThickness::Partial) continue;
+        wanted.push_back(uint32_t(r));
+        solid.push_back({c.top_solid_layers.value, c.bottom_solid_layers.value, c.top_solid_min_thickness, c.bottom_solid_min_thickness, way == EnsureVerticalShellThickness::Partial});
+    }
+    if (wanted.empty()) return;
+#ifdef COMPARE
+    const auto get = [this] { AllSurfaces all; for (const Layer *l : m_layers) for (const LayerRegion *r : l->m_regions) all.list.push_back(r->m_fill_surfaces.surfaces); return all; };
+    const auto before = get();
+#endif
+    struct Own { Flat slices, fill, inside; };
+    std::vector<Flat>       slices(m_layers.size());
+    std::vector<FastLevel>  levels(m_layers.size());
+    std::vector<Own>        own(num_layers * num_regions);
+    std::vector<FastRegion> regions(own.size());
+    tbb::parallel_for(size_t(0), m_layers.size(), [&](size_t k) {
+        const Layer &layer = *m_layers[k];
+        slices[k] = Flat(layer.lslices);
+        levels[k] = {layer.print_z, layer.bottom_z(), slices[k].shape()};
+        if (k >= num_layers) return;
+        for (size_t r = 0; r < num_regions; ++r) {
+            const LayerRegion &m = *layer.m_regions[r];
+            Own               &o = own[k * num_regions + r];
+            o.slices = Flat(m.slices().surfaces);
+            o.fill   = Flat(m.fill_expolygons());
+            o.inside = Flat(m.fill_surfaces().filter_by_types({stInternal, stInternalVoid, stInternalSolid}));
+            const Flow outer = m.flow(frExternalPerimeter), inner = m.flow(frPerimeter);
+            unsigned   perimeters = 0;
+            for (const Surface &s : m.slices()) perimeters = std::max<unsigned>(perimeters, s.extra_perimeters);
+            perimeters += m.region().config().perimeters.value;
+            float walls = 0.f, narrowest = FLT_MAX;
+            if (perimeters > 0) {
+                walls     = 0.5f * float(outer.scaled_width() + outer.scaled_spacing()) + (float(perimeters) - 1.f) * inner.scaled_spacing();
+                narrowest = float(std::min(outer.scaled_spacing(), inner.scaled_spacing()));
+            }
+            regions[k * num_regions + r] = {o.slices.shape(), o.fill.shape(), o.inside.shape(), int32_t(m.flow(frSolidInfill).scaled_spacing()), float(outer.scaled_spacing()), walls, narrowest};
+        }
+    });
+    m_print->throw_if_canceled();
+    FastShells *made = fast_shells(levels.data(), levels.size(), regions.data(), num_regions, num_layers, all, wanted.data(), solid.data(), wanted.size());
+    for (size_t w = 0; w < wanted.size(); ++w)
+        tbb::parallel_for(size_t(0), num_layers, [&](size_t k) {
+            FastShape s[3];
+            for (size_t i = 0; i < 3; ++i) if (!fast_shell(made, w, k, i, &s[i])) return;
+            SurfaceCollection &to = m_layers[k]->m_regions[wanted[w]]->m_fill_surfaces;
+            to.keep_types({stTop, stBottom, stBottomBridge});
+            to.append(islands(s[0]), stInternal);
+            to.append(islands(s[1]), stInternalVoid);
+            to.append(islands(s[2]), stInternalSolid);
+        });
+    fast_shells_free(made);
+    m_print->throw_if_canceled();
+#ifdef COMPARE
+    const auto now = get();
+    size_t     i = 0;
+    for (Layer *l : m_layers) for (LayerRegion *r : l->m_regions) r->m_fill_surfaces.surfaces = before.list[i++];
+    old_discover_vertical_shells();
+    check("discover_vertical_shells", get(), now);
+#endif
+}
+
+// ---- What is done to the inside of layers
+
+struct Stack {
+    FastStack *all;
+    size_t     count;
+    explicit Stack(const std::vector<const Surfaces *> &list) : count(list.size())
+    {
+        std::vector<Flat>                  flat(count);
+        std::vector<std::vector<FastMore>> more(count);
+        std::vector<FastShape>             shapes(count);
+        std::vector<const FastMore *>      first(count);
+        tbb::parallel_for(size_t(0), count, [&](size_t k) {
+            flat[k] = Flat(*list[k]);
+            for (const Surface &s : *list[k]) more[k].push_back({s.thickness, s.bridge_angle, s.thickness_layers, s.extra_perimeters});
+            shapes[k] = flat[k].shape();
+            first[k]  = more[k].data();
+        });
+        all = fast_stack(shapes.data(), first.data(), count);
+    }
+    Stack(const Stack &) = delete;
+    ~Stack() { fast_stack_free(all); }
+    void get(size_t k, Surfaces &to) const
+    {
+        const FastMore *more;
+        const FastShape s    = fast_stack_at(all, k, &more);
+        ExPolygons      list = islands(s);
+        to.clear();
+        for (size_t i = 0; i < list.size(); ++i) {
+            to.emplace_back(SurfaceType(s.kinds[i]), std::move(list[i]));
+            Surface &t = to.back();
+            t.thickness = more[i].thickness; t.bridge_angle = more[i].bridge_angle; t.thickness_layers = more[i].layers; t.extra_perimeters = more[i].extra_perimeters;
+        }
+    }
+};
+static std::vector<const Surfaces *> each(const LayerPtrs &layers, size_t region, bool slices)
+{
+    std::vector<const Surfaces *> out;
+    for (const Layer *l : layers) out.push_back(slices ? &l->regions()[region]->slices().surfaces : &l->regions()[region]->fill_surfaces().surfaces);
+    return out;
+}
+static std::vector<FastPlace> places(const LayerPtrs &layers, size_t region)
+{
+    std::vector<FastPlace> out;
+    for (const Layer *l : layers) {
+        const LayerRegion &m = *l->regions()[region];
+        const auto         p = m.region().config().fill_pattern.value;
+        const float        w = m.flow(frSolidInfill).scaled_width();
+        const bool         wide = p == ipRectilinear || p == ipMonotonic || p == ipGrid || p == ipLine || p == ipHoneycomb;
+        out.push_back({l->print_z, l->bottom_z(), l->height, l->id() == 0, float(m.flow(frExternalPerimeter).scaled_width()), w,
+                       0.5f * m.flow(frPerimeter).scaled_width() + (wide ? 1.5f : 0.5f) * m.flow(frSolidInfill).scaled_width(), m.infill_area_threshold()});
+    }
+    return out;
+}
+#ifdef COMPARE
+// Has the C++ do the same again, from what there was before
+#define COMPARE_FILL(name) \
+    struct Compare { \
+        LayerPtrs &layers; std::function<void()> old; AllSurfaces before = get(); \
+        AllSurfaces get() const { AllSurfaces all; for (const Layer *l : layers) for (const LayerRegion *r : l->regions()) all.list.push_back(r->fill_surfaces().surfaces); return all; } \
+        ~Compare() \
+        { \
+            const auto now = get(); \
+            size_t     i = 0; \
+            for (Layer *l : layers) for (LayerRegion *r : l->regions()) const_cast<Surfaces &>(r->fill_surfaces().surfaces) = before.list[i++]; \
+            old(); \
+            check(#name, get(), now); \
+        } \
+    } compare{m_layers, [this] { old_##name(); }};
+#else
+#define COMPARE_FILL(name)
+#endif
+
+void PrintObject::discover_horizontal_shells()
+{
+    COMPARE_FILL(discover_horizontal_shells)
+    for (size_t r = 0; r < this->num_printing_regions(); ++r) {
+        m_print->throw_if_canceled();
+        const PrintRegionConfig &c = this->printing_region(r).config();
+        const int  every  = c.fill_density.value > 0 ? c.solid_infill_every_layers.value : 0;
+        const bool shells = c.ensure_vertical_shell_thickness.value == EnsureVerticalShellThickness::Disabled;
+        if (every <= 0 && !shells) continue;
+        const FastHorizontal how{every, c.fill_density == 100 || every == 1 ? stInternalSolid : stInternalBridge, shells, c.top_solid_layers.value, c.bottom_solid_layers.value,
+                                 c.fill_density.value == 0, c.top_solid_min_thickness.value, c.bottom_solid_min_thickness.value};
+        const Stack all(each(m_layers, r, false)), slices(each(m_layers, r, true));
+        const std::vector<FastPlace> levels = places(m_layers, r);
+        fast_horizontal(all.all, slices.all, levels.data(), &how);
+        for (size_t k = 0; k < m_layers.size(); ++k) all.get(k, m_layers[k]->m_regions[r]->m_fill_surfaces.surfaces);
+    }
+}
+
+void PrintObject::combine_infill()
+{
+    COMPARE_FILL(combine_infill)
+    for (size_t r = 0; r < this->num_printing_regions(); ++r) {
+        m_print->throw_if_canceled();
+        const PrintRegionConfig &c    = this->printing_region(r).config();
+        const bool               any  = c.automatic_infill_combination;
+        const int                most = c.infill_every_layers.value;
+        if ((!any && most < 2) || c.fill_density == 0. || m_layers.empty()) continue;
+        const auto  &nozzles = this->print()->config().nozzle_diameter;
+        const double nozzle  = std::min(nozzles.get_at(c.infill_extruder.value - 1), nozzles.get_at(c.solid_infill_extruder.value - 1));
+        const Stack  all(each(m_layers, r, false));
+        const std::vector<FastPlace> levels = places(m_layers, r);
+        fast_combine(all.all, levels.data(), any ? std::min(c.automatic_infill_combination_max_layer_height.get_abs_value(nozzle), nozzle) : nozzle, any ? 0 : size_t(most));
+        for (size_t k = 0; k < m_layers.size(); ++k) all.get(k, m_layers[k]->m_regions[r]->m_fill_surfaces.surfaces);
+    }
+}
+
+namespace PrepareInfill {
+#ifdef COMPARE
+void old_separate_infill_above_bridges(const SurfaceRefs &surfaces, double expand_offset);
+#endif
+void separate_infill_above_bridges(const SurfaceRefs &surfaces, const double expand_offset)
+{
+    std::vector<const Surfaces *> list;
+    std::vector<size_t>           count;
+    bool                          bridges = false;
+    for (const SurfaceRefsByRegion &layer : surfaces) {
+        count.push_back(layer.size());
+        for (const SurfaceCollectionRef &s : layer) { list.push_back(&s.get().surfaces); bridges |= s.get().has(stBottomBridge); }
+    }
+    if (!bridges) return;
+#ifdef COMPARE
+    AllSurfaces before, old, now;
+    for (const Surfaces *s : list) before.list.push_back(*s);
+#endif
+    const Stack all(list);
+    fast_above_bridges(all.all, count.data(), count.size(), scale_(expand_offset));
+    size_t k = 0;
+    for (const SurfaceRefsByRegion &layer : surfaces) for (const SurfaceCollectionRef &s : layer) all.get(k++, s.get().surfaces);
+#ifdef COMPARE
+    for (k = 0; k < list.size(); ++k) { now.list.push_back(*list[k]); const_cast<Surfaces &>(*list[k]) = before.list[k]; }
+    old_separate_infill_above_bridges(surfaces, expand_offset);
+    for (const Surfaces *s : list) old.list.push_back(*s);
+    check("separate_infill_above_bridges", old, now);
+#endif
+}
+} // namespace PrepareInfill
 
 } // namespace Slic3r

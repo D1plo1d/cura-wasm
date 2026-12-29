@@ -4,11 +4,12 @@ use crate::clipper::{round32, Clipper, Fill, Kind, Op, Outlines, Pt};
 use crate::math::{acos, atan2, cos, sin, tan};
 use std::f64::consts::PI;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[repr(C)]
 pub enum Corner {
     Square,
     Round,
+    #[default]
     Miter,
 }
 

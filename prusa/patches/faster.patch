@@ -1223,6 +1223,42 @@ index 057105f..91099f7 100644
  using CGAL_Point   = impl::K::Point_2;
  
  inline CGAL_Point to_cgal_point(const VD::vertex_type *pt) { return {pt->x(), pt->y()}; }
+diff --git a/src/libslic3r/LayerRegion.cpp b/src/libslic3r/LayerRegion.cpp
+index 00e8951..19b2fbf 100644
+--- a/src/libslic3r/LayerRegion.cpp
++++ b/src/libslic3r/LayerRegion.cpp
+@@ -70,7 +70,8 @@ Flow LayerRegion::bridging_flow(FlowRole role, bool force_thick_bridges) const
+ }
+ 
+ // Fill in layerm->fill_surfaces by trimming the layerm->slices by layerm->fill_expolygons.
+-void LayerRegion::slices_to_fill_surfaces_clipped()
++#ifdef COMPARE // It is in Rust: see prusa/src/in_rust.cpp.
++void LayerRegion::old_slices_to_fill_surfaces_clipped()
+ {
+     // Collect polygons per surface type.
+     std::array<std::vector<const Surface*>, size_t(stCount)> by_surface;
+@@ -84,6 +85,7 @@ void LayerRegion::slices_to_fill_surfaces_clipped()
+             m_fill_surfaces.append(intersection_ex(this_surfaces, this->fill_expolygons()), SurfaceType(surface_type));
+     }
+ }
++#endif
+ 
+ // Produce perimeter extrusions, gap fill extrusions and fill polygons for input slices.
+ void LayerRegion::make_perimeters(
+diff --git a/src/libslic3r/LayerRegion.hpp b/src/libslic3r/LayerRegion.hpp
+index 30e9f18..5771086 100644
+--- a/src/libslic3r/LayerRegion.hpp
++++ b/src/libslic3r/LayerRegion.hpp
+@@ -117,6 +117,9 @@ public:
+     Flow    bridging_flow(FlowRole role, bool force_thick_bridges = false) const;
+ 
+     void    slices_to_fill_surfaces_clipped();
++#ifdef COMPARE
++    void    old_slices_to_fill_surfaces_clipped();
++#endif
+     void    prepare_fill_surfaces();
+     // Produce perimeter extrusions, gap fill extrusions and fill polygons for input slices.
+     void    make_perimeters(
 diff --git a/src/libslic3r/PerimeterGenerator.cpp b/src/libslic3r/PerimeterGenerator.cpp
 index 0adc99e..69806cc 100644
 --- a/src/libslic3r/PerimeterGenerator.cpp
@@ -1267,10 +1303,38 @@ index 0adc99e..69806cc 100644
  
      // create one more offset to be used as boundary for fill
 diff --git a/src/libslic3r/PrintObject.cpp b/src/libslic3r/PrintObject.cpp
-index 9aa02e6..a3c03e0 100644
+index 9aa02e6..1bc66e2 100644
 --- a/src/libslic3r/PrintObject.cpp
 +++ b/src/libslic3r/PrintObject.cpp
-@@ -1687,16 +1687,23 @@ void PrintObject::discover_vertical_shells()
+@@ -1021,7 +1021,8 @@ void PrintObject::cleanup()
+ // stBottom       - Part of a region, which is not supported by the same region, but it is supported either by another region, or by a soluble interface layer.
+ // stInternal     - Part of a region, which is supported by the same region type.
+ // If a part of a region is of stBottom and stTop, the stBottom wins.
+-void PrintObject::detect_surfaces_type()
++#ifdef COMPARE // It is in Rust: see prusa/src/in_rust.cpp.
++void PrintObject::old_detect_surfaces_type()
+ {
+     BOOST_LOG_TRIVIAL(info) << "Detecting solid surfaces..." << log_memory_info();
+ 
+@@ -1221,6 +1222,7 @@ void PrintObject::detect_surfaces_type()
+     // Mark the object to have the region slices classified (typed, which also means they are split based on whether they are supported, bridging, top layers etc.)
+     m_typed_slices = true;
+ }
++#endif
+ 
+ void PrintObject::process_external_surfaces()
+ {
+@@ -1315,7 +1317,8 @@ void PrintObject::process_external_surfaces()
+     }
+ } // void PrintObject::process_external_surfaces()
+ 
+-void PrintObject::discover_vertical_shells()
++#ifdef COMPARE // It is in Rust: see prusa/src/in_rust.cpp.
++void PrintObject::old_discover_vertical_shells()
+ {
+     BOOST_LOG_TRIVIAL(info) << "Discovering vertical shells..." << log_memory_info();
+ 
+@@ -1687,16 +1690,23 @@ void PrintObject::discover_vertical_shells()
                              // Finally expand the infill a bit to remove tiny gaps between solid infill and the other regions.
                              narrow_sparse_infill_region_radius - tiny_overlap_radius, ClipperLib::jtSquare);
  
@@ -1304,7 +1368,7 @@ index 9aa02e6..a3c03e0 100644
  
                          // The regularization operation may cause scattered tiny drops on the smooth parts of the model, filter them out
                          // If the region checks both following conditions, it is removed:
-@@ -1710,10 +1717,10 @@ void PrintObject::discover_vertical_shells()
+@@ -1710,10 +1720,10 @@ void PrintObject::discover_vertical_shells()
                                                                  &object_volume](const ExPolygon &p) {
                                                                     return (p.area() < min_perimeter_infill_spacing * scaled(1.5) ||
                                                                             (p.area() < min_perimeter_infill_spacing * scaled(8.0) &&
@@ -1318,3 +1382,44 @@ index 9aa02e6..a3c03e0 100644
                                                                 }),
                                                  regularized_shell.end());
                      }
+@@ -1765,6 +1775,7 @@ void PrintObject::discover_vertical_shells()
+ #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
+     } // for each region
+ } // void PrintObject::discover_vertical_shells()
++#endif
+ 
+ // #define DEBUG_BRIDGE_OVER_INFILL
+ #ifdef DEBUG_BRIDGE_OVER_INFILL
+@@ -2905,7 +2916,8 @@ bool PrintObject::update_layer_height_profile(const ModelObject &model_object, c
+ //     }
+ // } // void PrintObject::clip_fill_surfaces()
+ 
+-void PrintObject::discover_horizontal_shells()
++#ifdef COMPARE // It is in Rust: see prusa/src/in_rust.cpp.
++void PrintObject::old_discover_horizontal_shells()
+ {
+     BOOST_LOG_TRIVIAL(trace) << "discover_horizontal_shells()";
+ 
+@@ -3106,11 +3118,13 @@ void PrintObject::discover_horizontal_shells()
+     } // for each region
+ #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
+ } // void PrintObject::discover_horizontal_shells()
++#endif
+ 
+ // combine fill surfaces across layers to honor the "infill every N layers" option
+ // Idempotence of this method is guaranteed by the fact that we don't remove things from
+ // fill_surfaces but we only turn them into VOID surfaces, thus preserving the boundaries.
+-void PrintObject::combine_infill()
++#ifdef COMPARE // It is in Rust: see prusa/src/in_rust.cpp.
++void PrintObject::old_combine_infill()
+ {
+     // Work on each region separately.
+     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
+@@ -3226,6 +3240,7 @@ void PrintObject::combine_infill()
+         }
+     }
+ } // void PrintObject::combine_infill()
++#endif
+ 
+ void PrintObject::_generate_support_material()
+ {

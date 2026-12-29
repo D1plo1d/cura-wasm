@@ -19,4 +19,37 @@ FastLayers *fast_slice(const FastMesh *mesh, const float *zs, size_t count, cons
 FastLayers *fast_slabs(const FastMesh *mesh, const float *zs, size_t count, const double (*place)[3][4], int32_t top, int32_t bottom);
 FastLayer   fast_layer(const FastLayers *all, size_t k);
 void        fast_layers_free(FastLayers *all);
+
+// Islands with holes, points one after the other. `holes` and `kinds` can be missing; there is one of the latter for each island.
+struct FastShape { const FastPoint *points; const uint32_t *ends; const uint8_t *holes, *kinds; size_t count, islands; };
+struct FastSurfacesHeld;
+// `from`: which surface each is a copy of, or -1
+struct FastSurfaces { FastShape shape; const int32_t *from; };
+// See crates/prusa-fast/src/surfaces.rs and ffi.rs for these. Shapes that are not there are null.
+FastSurfacesHeld *fast_kinds(const FastShape *own, const FastShape *above, const FastShape *below, const FastShape *below_own, float opening, uint8_t bottom);
+FastSurfacesHeld *fast_within(const FastShape *own, const FastShape *fill);
+FastSurfaces      fast_surfaces(const FastSurfacesHeld *s);
+void              fast_surfaces_free(FastSurfacesHeld *s);
+struct FastRegion { FastShape slices, fill, inside; int32_t solid_spacing; float reach, walls, narrowest; };
+struct FastLevel { double print_z, bottom_z; FastShape slices; };
+struct FastSolid { int32_t top_layers, bottom_layers; double top_thickness, bottom_thickness; int32_t partial; };
+struct FastShells;
+FastShells *fast_shells(const FastLevel *levels, size_t level_count, const FastRegion *regions, size_t region_count, size_t count, int32_t all, const uint32_t *wanted, const FastSolid *solid, size_t wanted_count);
+int32_t     fast_shell(const FastShells *s, size_t wanted, size_t layer, size_t what, FastShape *to);
+void        fast_shells_free(FastShells *s);
+
+// Surfaces of several layers with all that is known of them: see crates/prusa-fast/src/inside.rs.
+struct FastMore { double thickness, bridge_angle; uint16_t layers, extra_perimeters; };
+struct FastPlace { double print_z, bottom_z, height; int32_t first; float outer_width, solid_width, clearance; double least; };
+struct FastHorizontal { int32_t every, every_kind, shells, top_layers, bottom_layers, hollow; double top_thickness, bottom_thickness; };
+struct FastStack;
+FastStack *fast_stack(const FastShape *shapes, const FastMore *const *more, size_t count);
+FastShape  fast_stack_at(const FastStack *s, size_t k, const FastMore **more);
+void       fast_stack_free(FastStack *s);
+void       fast_horizontal(FastStack *all, const FastStack *slices, const FastPlace *levels, const FastHorizontal *how);
+void       fast_combine(FastStack *all, const FastPlace *levels, double most, size_t layers);
+void       fast_above_bridges(FastStack *all, const size_t *regions, size_t count, float by);
+
+// Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
+void fast_memo(size_t most);
 }

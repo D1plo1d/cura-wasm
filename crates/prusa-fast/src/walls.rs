@@ -44,6 +44,10 @@ pub struct Tools {
     pub clipper: Clipper,
     pub room: Room,
     pub out: Outlines,
+    /// How outlines grow around corners
+    pub corner: Corner,
+    /// Whether sharp corners may reach out 5 times as far, and not only 3
+    pub far: bool,
     last: Option<Last>,
 }
 
@@ -107,9 +111,16 @@ impl Tools {
                 continue;
             }
             let forward = !turn || clipper::area(p) >= 0.0;
-            let line = [offset::Line { corner: Corner::Miter, end: End::Polygon, points: path.len() as u32 }];
+            let line = [offset::Line { corner: self.corner, end: End::Polygon, points: path.len() as u32 }];
             let delta = if forward { delta } else { -delta } as f64;
-            let of = Offset { points: &path, lines: &line, lowest: Some(0), delta, miter: 3.0, arc: 0.0 };
+            let of = Offset {
+                points: &path,
+                lines: &line,
+                lowest: Some(0),
+                delta,
+                miter: if self.far { 5.0 } else { 3.0 },
+                arc: 0.0,
+            };
             self.clipper.clear();
             of.execute(false, &mut self.clipper, &mut self.room, &mut self.out);
             for (_, p) in self.out.iter() {

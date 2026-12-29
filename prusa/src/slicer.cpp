@@ -1,4 +1,5 @@
 #include <memo.h>
+#include "fast_more.h"
 #include "slicer.hpp"
 
 #include <algorithm>
@@ -265,7 +266,7 @@ json Slicer::slice(const json &job)
         for (bool next = false; at < tasks.size() && !next; ++at) {
             // 2: the first of some, 1: one more of them, 0: one of its own kind
             tell();
-            if (group[at] == 2) memo::store.open(MOST_KEPT); else if (group[at] == 0) memo::store.close();
+            if (group[at] == 2) { memo::store.open(MOST_KEPT); fast_memo(MOST_KEPT / 2); } else if (group[at] == 0) { memo::store.close(); fast_memo(0); }
             const size_t i = line[at];
             Task &t = tasks[i];
             try {
@@ -297,6 +298,7 @@ json Slicer::slice(const json &job)
     from(0);
     tell();
     memo::store.close();
+    fast_memo(0);
     memo::lasting.close();
 
     json files = json::array();
