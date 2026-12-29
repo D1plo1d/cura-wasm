@@ -4,3 +4,4 @@ std::vector<ColorPolygons> old_slice_mesh(const indexed_triangle_set_with_color 
 Polygons                   old_slice_mesh(const indexed_triangle_set &, float, const MeshSlicingParams &);
 std::vector<ExPolygons>    old_slice_mesh_ex(const indexed_triangle_set &, const std::vector<float> &, const MeshSlicingParamsEx &, std::function<void()>);
 void                       old_slice_mesh_slabs(const indexed_triangle_set &, const std::vector<float> &, const Transform3d &, std::vector<Polygons> *, std::vector<Polygons> *, std::function<void()>);
+ExPolygons                 old_elephant_foot_compensation(const ExPolygons &, const Flow &, double);

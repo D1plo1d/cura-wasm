@@ -6,6 +6,8 @@ pub mod beading;
 pub mod clipper;
 pub mod deep;
 pub mod diagram;
+pub mod edges;
+pub mod elephant;
 pub mod external;
 mod ffi;
 mod geo;

@@ -7,7 +7,7 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 | 1 | Clipper: cutting and offsetting outlines | 3,600 | Done |
 | 2 | Arachne walls, and the Voronoi diagrams under them | 5,000 | Done, but for outlines that need turning (left to the C++) |
 | 3 | From the mesh to layers (`TriangleMeshSlicer`) | 2,100 | Done: `slices.rs` |
-| 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | |
+| 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | Begun: elephant's foot (`elephant.rs`), with the grid of edges that others need too (`edges.rs`) |
 | 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `Feature`) | 5,000 | |
 | 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Begun: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`), how tops, bottoms and bridges grow into what is around them, and which way bridges go (`grow.rs`, `external.rs`). Not yet: solid infill as a bridge over sparse infill, which needs infill first |
 | 7 | Infill | 8,700 | |

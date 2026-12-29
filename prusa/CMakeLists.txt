@@ -73,11 +73,12 @@ set(NOT "/(SLA[A-Za-z]*|Slices[A-Z][A-Za-z]*|OpenVDBUtils|Emboss|CutSurface|CutU
 list(FILTER CORE EXCLUDE REGEX "${NOT}")
 # What is in Rust as a whole: src/in_rust.cpp stands for these files. -DCOMPARE=ON has both and compares them.
 option(COMPARE "Compares what the parts in Rust give with the C++ that they stand for" OFF)
-set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorithm/RegionExpansion.cpp)
+set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorithm/RegionExpansion.cpp ${L}/ElephantFootCompensation.cpp)
 if(COMPARE)
     add_compile_definitions(COMPARE)
     set_source_files_properties(${L}/TriangleMeshSlicer.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "slice_mesh=old_slice_mesh;slice_mesh_ex=old_slice_mesh_ex;slice_mesh_slabs=old_slice_mesh_slabs;project_mesh=old_project_mesh")
     set_source_files_properties(${L}/InfillAboveBridges.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "separate_infill_above_bridges=old_separate_infill_above_bridges")
+    set_source_files_properties(${L}/ElephantFootCompensation.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "elephant_foot_compensation=old_elephant_foot_compensation")
 else()
     list(REMOVE_ITEM CORE ${IN_RUST})
 endif()

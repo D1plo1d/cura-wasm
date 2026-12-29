@@ -86,7 +86,11 @@ impl Tools {
     /// `clipper_union` with islands for a result
     pub fn union_tree(&mut self, s: &Shape, fill: Fill) -> Islands {
         self.start(s, &Shape::default());
-        self.clipper.execute_tree(Op::Union, fill, fill, &mut self.out);
+        self.tree(Op::Union, fill)
+    }
+    /// What is in the clipper already, as islands
+    pub fn tree(&mut self, op: Op, fill: Fill) -> Islands {
+        self.clipper.execute_tree(op, fill, fill, &mut self.out);
         Islands::of(&self.out, -1)
     }
     /// `_clipper_ex`

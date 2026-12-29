@@ -3,6 +3,7 @@
 use crate::arachne::Junction;
 use crate::beading::Strategy;
 use crate::clipper::{Clipper, Fill, Head, Kind, Op, Pt};
+use crate::elephant;
 use crate::external;
 use crate::inside::{self, More};
 use crate::offset::{Line, Offset};
@@ -398,6 +399,14 @@ pub unsafe extern "C" fn fast_kinds(
 #[no_mangle]
 pub unsafe extern "C" fn fast_within(own: *const FastShape, fill: *const FastShape) -> *mut Arc<Surfaces> {
     Box::into_raw(Box::new(surfaces::within(&(*own).surfaces(), &(*fill).islands().shape)))
+}
+/// Islands without kinds
+///
+/// # Safety
+/// `s` has to be as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_elephant(s: *const FastShape, width: f64, by: f64) -> *mut Arc<Surfaces> {
+    Box::into_raw(Box::new(elephant::compensate(&(*s).islands(), width, by)))
 }
 /// # Safety
 /// `s` has to be from one of the functions above.
