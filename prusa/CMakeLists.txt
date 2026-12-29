@@ -31,7 +31,7 @@ option(THREADS "Several cores, for WebAssembly" ON)
 if(EMSCRIPTEN)
     # The original's numbers come from SSE2 code, sums of vectors above all, so this does the same steps.
     # WebAssembly has no other rounding than to the nearest; the exact geometry then makes its intervals wider.
-    add_compile_options(-msimd128 -msse2 -fwasm-exceptions -DCGAL_ALWAYS_ROUND_TO_NEAREST -DAS_GCC_ORDERS=1)
+    add_compile_options(-msimd128 -msse2 -fwasm-exceptions -DCGAL_ALWAYS_ROUND_TO_NEAREST -DAS_GCC_ORDERS=2)
     # -O3 here would have Emscripten rename the imports, which its optimiser of that age crashes at with functions this large.
     add_link_options(-fwasm-exceptions -O2)
     if(THREADS)
