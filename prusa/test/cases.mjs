@@ -120,7 +120,7 @@ export function random(seed, data) {
         resolution: () => d.of([0, 0.05]), arc_fitting: () => d.of(["disabled", "emit_center"]), slicing_mode: () => d.of(["regular", "even_odd", "close_holes"]), slice_closing_radius: () => d.of([0.049, 0.2]),
         enable_dynamic_overhang_speeds: () => yes(0.6), gcode_comments: () => yes(0.5), gcode_label_objects: () => d.of(["disabled", "octoprint", "firmware"]), dont_support_bridges: () => yes(0.5),
         only_one_perimeter_first_layer: () => yes(0.5), top_one_perimeter_type: () => d.of(["none", "top", "topmost"]), interface_shells: () => yes(0.5), ensure_vertical_shell_thickness: () => d.of(["disabled", "partial", "enabled"]),
-        scarf_seam_placement: () => d.of(["nowhere", "countours", "everywhere"]), max_volumetric_speed: () => d.of([0, 6]), complete_objects: () => yes(0.2), automatic_infill_combination: () => yes(0.4),
+        scarf_seam_placement: () => d.of(["nowhere", "contours", "everywhere"]), max_volumetric_speed: () => d.of([0, 6]), complete_objects: () => yes(0.2), automatic_infill_combination: () => yes(0.4),
         perimeter_speed: () => d.of([30, 60, 150]), small_perimeter_speed: () => d.of(["15", "50%"]), infill_acceleration: () => d.of([0, 900]), interlocking_beam: () => yes(0.3), support_tree_branch_diameter: () => d.of([1.5, 3]),
     };
     const changes = Object.fromEntries(Object.entries(some).filter(() => d.odds(0.22)).map(([k, f]) => [k, String(f())]));

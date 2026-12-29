@@ -76,8 +76,10 @@ std::vector<std::string> Setup::materials() const
 {
     std::vector<std::string> out;
     std::set<size_t>         not_these;
-    if (const json &no = variant()["not"]; no.is_object() && no.contains(quality))
-        for (const json &k : no[quality]) not_these.insert(k.get<size_t>());
+    // Few printers have such a list.
+    const json &v = variant();
+    if (const auto no = v.find("not"); no != v.end() && no->contains(quality))
+        for (const json &k : (*no)[quality]) not_these.insert(k.get<size_t>());
     for (const json &k : variant()["filaments"])
         if (!not_these.count(k.get<size_t>())) out.push_back(printer["filaments"].at(k.get<size_t>())["name"]);
     return out;
@@ -173,7 +175,8 @@ DynamicPrintConfig Setup::config(bool with_changes, int without) const
     for (const char *key : {"compatible_prints", "compatible_prints_condition", "compatible_printers", "compatible_printers_condition", "inherits"})
         out.erase(key);
     for (const char *key : {"perimeter_extruder", "infill_extruder", "solid_infill_extruder", "support_material_extruder", "support_material_interface_extruder"})
-        if (auto *o = out.option<ConfigOptionInt>(key)) o->value = std::clamp(o->value, 0, int(count));
+        // A few makers have 0 where there has to be a number. For supports it stands for whichever is in use.
+        if (auto *o = out.option<ConfigOptionInt>(key)) o->value = std::clamp(o->value, key[0] == 's' && key[1] == 'u' ? 0 : 1, int(count));
     out.option<ConfigOptionString>("print_settings_id", true)->value    = quality;
     out.option<ConfigOptionStrings>("filament_settings_id", true)->values = names;
     out.option<ConfigOptionString>("printer_settings_id", true)->value  = variant()["name"];

@@ -185,7 +185,7 @@ void Slicer::summary(json &to, const Setup &setup, const DynamicPrintConfig &con
     const BoundingBoxf bed(config.option<ConfigOptionPoints>("bed_shape")->values);
     const auto        &shape = config.option<ConfigOptionPoints>("bed_shape")->values;
     to.update({{"time", made.time}, {"layers", made.layers}, {"filament", made.filament}, {"times", made.times}, {"filaments", made.filaments},
-               {"grams", made.grams}, {"grams_each", made.grams_each}, {"bytes", made.gcode.size()}, {"warnings", made.warnings},
+               {"grams", made.grams}, {"grams_each", made.grams_each}, {"bytes", made.gcode.size()}, {"ending", made.text.empty() ? "gcode" : "bgcode"}, {"warnings", made.warnings},
                {"layer_height", config.opt_float("layer_height")},
                {"bed", {{"size", {bed.size().x(), bed.size().y(), config.opt_float("max_print_height")}}, {"belt", nullptr}, {"round", shape.size() > 8}}}});
 }

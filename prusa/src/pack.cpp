@@ -7,6 +7,8 @@
 #include <map>
 #include <set>
 
+#include <boost/algorithm/string/case_conv.hpp>
+
 #include "libslic3r/PresetBundle.hpp"
 #include "setup.hpp"
 
@@ -103,15 +105,20 @@ void pack(const std::string &from, const std::string &to)
                         if (!is_compatible_with_print(all.filaments.get_preset_with_vendor_profile(*s), all.prints.get_preset_with_vendor_profile(*w), here))
                             no[w->name].push_back(filaments[s->name]);
                 if (!no.empty()) v["not"] = std::move(no);
-                const auto usual = [](const std::vector<const Preset *> &all, std::string name) {
+                const auto usual = [](const std::vector<const Preset *> &all, std::string name, std::vector<std::string> or_else = {}) {
                     // Some makers have it in quotes.
                     if (name.size() > 1 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
                     for (const Preset *p : all) if (p->name == name) return p->name;
+                    // The named one may not fit this nozzle, but mostly one of the same name does, for another printer or nozzle.
+                    or_else.insert(or_else.begin(), trimmed(name, ""));
+                    for (const std::string &other : or_else)
+                        for (const Preset *p : all)
+                            if (!other.empty() && trimmed(p->name, "") == other) return p->name;
                     return all.front()->name;
                 };
                 v["print"] = usual(ways, p.config.opt_string("default_print_profile"));
                 const auto *f = p.config.option<ConfigOptionStrings>("default_filament_profile");
-                v["filament"] = usual(stuffs, f && !f->values.empty() ? f->values.front() : "");
+                v["filament"] = usual(stuffs, f && !f->values.empty() ? f->values.front() : "", {"Prusament PLA", "Generic PLA", "PLA"});
                 printer["variants"].push_back(std::move(v));
                 ++variants;
             }
@@ -122,9 +129,13 @@ void pack(const std::string &from, const std::string &to)
             const std::string id = printer["id"];
             if (!ids.insert(id).second) throw std::runtime_error("Two printers are called " + id);
             std::ofstream(to + "/printers/" + id + ".json") << printer.dump();
-            list.push_back({{"id", id}, {"name", model.name}, {"manufacturer", vendor.name}});
+            list.push_back({{"id", id}, {"name", model.name}, {"maker", vendor.name}});
         }
     }
+    std::sort(list.begin(), list.end(), [](const json &a, const json &b) {
+        const auto key = [](const json &p) { return std::make_pair(boost::to_lower_copy(p["maker"].get<std::string>()), boost::to_lower_copy(p["name"].get<std::string>())); };
+        return key(a) < key(b);
+    });
     std::ofstream(to + "/printers.json") << list.dump();
     std::cout << list.size() << " printers with " << variants << " nozzles\n";
 }

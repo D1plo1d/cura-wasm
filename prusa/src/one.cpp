@@ -2,9 +2,12 @@
 
 #include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <stdexcept>
 
 #include <boost/algorithm/string/predicate.hpp>
+
+#include <LibBGCode/convert/convert.hpp>
 
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/CustomGCode.hpp"
@@ -33,6 +36,25 @@ static std::string own_path(const std::string &end)
 {
     static std::atomic<unsigned> count{0};
     return "/tmp/prusa-" + std::to_string(count++) + end;
+}
+
+// Packed G-code as lines, as a print queue feeds them to a printer
+static std::string as_text(const std::string &packed)
+{
+    const std::string from = own_path(".bgcode"), to = own_path(".gcode");
+    std::string       text;
+    FILE             *a = std::fopen(from.c_str(), "wb");
+    if (a) { std::fwrite(packed.data(), 1, packed.size(), a); std::fclose(a); }
+    a = std::fopen(from.c_str(), "rb");
+    if (FILE *b = std::fopen(to.c_str(), "wb"); a && b) {
+        const bool fine = bgcode::convert::from_binary_to_ascii(*a, *b, true) == bgcode::core::EResult::Success;
+        std::fclose(b);
+        if (fine) text = read_file(to);
+    }
+    if (a) std::fclose(a);
+    std::remove(from.c_str());
+    std::remove(to.c_str());
+    return text;
 }
 
 std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t size)
@@ -187,7 +209,12 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
     Made made;
     const Pointfs     &bed = config.option<ConfigOptionPoints>("bed_shape")->values;
     const BuildVolume  room(bed, config.opt_float("max_print_height"));
-    model.update_print_volume_state(room);
+    {
+        // It also notes the models' beds in a list that there is only one of.
+        static std::mutex           lock;
+        std::lock_guard<std::mutex> l(lock);
+        model.update_print_volume_state(room);
+    }
     for (const ModelObject *o : model.objects)
         for (const ModelInstance *i : o->instances)
             if (i->print_volume_state != ModelInstancePVS_Inside)
@@ -218,7 +245,18 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
     made.gcode = read_file(path);
     std::remove(path.c_str());
 
+    if (made.gcode.compare(0, 4, "GCDE") == 0) made.text = as_text(made.gcode);
+
     const PrintStatistics &all = print.print_statistics();
+    // What each nozzle takes, as volumes
+    const auto &wide = config.option<ConfigOptionFloats>("filament_diameter")->values, &heavy = config.option<ConfigOptionFloats>("filament_density")->values;
+    made.filaments.assign(wide.size(), 0.);
+    made.grams_each.assign(wide.size(), 0.);
+    for (const auto &[k, volume] : result.print_statistics.volumes_per_extruder)
+        if (k < wide.size() && wide[k] > 0) {
+            made.filaments[k]  = volume / (0.25 * PI * wide[k] * wide[k]);
+            made.grams_each[k] = volume * heavy[std::min(k, heavy.size() - 1)] * 0.001;
+        }
     made.time     = result.print_statistics.modes[0].time;
     made.filament = all.total_used_filament;
     made.grams    = all.total_weight;

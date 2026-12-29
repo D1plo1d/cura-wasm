@@ -1,7 +1,7 @@
 // Holds our G-code against that of PrusaSlicer itself, byte by byte:
 //   node prusa/test/exact.mjs <original prusa-slicer> <printers> <folder> [--ours program ..] [--steady program] [--random from-to] [--only text]
 // The clock stands still for all of them (faketime), as the G-code says when it was made. A few things come out differently
-// each time in the original. `--steady` is the original with only prusa/patches/same-each-time.patch, to compare those too.
+// each time in the original, most of them only with several threads, so it has one here. `--steady` is the original with only prusa/patches/same-each-time.patch, to compare those too.
 // Each print goes to the original as a project file, and to each program of ours. ORIGINAL= is where the original's files are
 // kept, to take them from there the next time. OUT=file.md gets a table.
 import { execFile } from "node:child_process";
@@ -60,7 +60,7 @@ for (const [i, [name, one]] of list.entries()) {
         const theirs = join(at, `${kind}.gcode`), key = kept && join(kept, `${name0}.${kind}`);
         if (key && existsSync(key)) { await copyFile(key, theirs); return [await body(key), ""]; }
         if (key && existsSync(`${key}.no`)) return [null, await readFile(`${key}.no`, "utf8")];
-        const said = (await run(program, ["-g", "--dont-arrange", "-o", theirs, project])).said.split("\n").slice(-4).join(" ").slice(0, 300), a = await body(theirs);
+        const said = (await run(program, ["-g", "--threads", "1", "--dont-arrange", "-o", theirs, project])).said.split("\n").slice(-4).join(" ").slice(0, 300), a = await body(theirs);
         if (key) await (a ? writeFile(key, a) : writeFile(`${key}.no`, said));
         return [a, said];
     };
