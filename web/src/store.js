@@ -1,58 +1,55 @@
-// What is remembered on this device: the printer, what was chosen for it, and changed settings.
+// What is remembered on this device: the printers, what was chosen for each, and changed settings.
 // In a private window nothing can be kept, and nothing needs to be.
 
 // Each slicer has printers and settings of its own, and so what is remembered is apart too.
-const CHOICE = "slicer";
-let slicer = "cura";
-try { slicer = localStorage.getItem(CHOICE) || slicer; } catch { /* As it is */ }
-slicer = new URLSearchParams(location.search).get("slicer") || slicer;
-if (!["cura", "prusa"].includes(slicer)) slicer = "cura";
-const empty = { printer: "", choices: {}, changes: {}, nozzles: {}, recent: [], others: [], each: false };
-let state;
-function load() {
-    try { state = { ...empty, ...JSON.parse(localStorage.getItem(slicer)) }; } catch { state = { ...empty }; }
-}
-load();
+const CHOICE = "slicer", OTHERS = "others", SLICERS = ["cura", "prusa"];
+const kept = (key) => { try { return localStorage.getItem(key); } catch { return null; /* As it is */ } };
+const read = (key) => { try { return JSON.parse(kept(key)); } catch { return null; } };
+const keep = (key, value) => { try { localStorage.setItem(key, value); } catch { /* See above. */ } };
+
+let slicer = new URLSearchParams(location.search).get("slicer") || kept(CHOICE);
+if (!SLICERS.includes(slicer)) slicer = "cura";
+const empty = () => ({ printer: "", choices: {}, changes: {}, nozzles: {}, recent: [], others: [], each: false });
+const states = Object.fromEntries(SLICERS.map((s) => [s, { ...empty(), ...read(s) }]));
+let state = states[slicer];
+// They used to be of one slicer only.
+let others = read(OTHERS) || state.others.map((id) => ({ slicer, id }));
+others = others.filter((o) => SLICERS.includes(o?.slicer));
+const save = () => keep(slicer, JSON.stringify(state));
 
 export const store = {
+    /** The one of the printer that is shown */
     get slicer() { return slicer; },
     set slicer(s) {
         const { each } = state;
         slicer = s;
-        load();
+        state = states[s];
         state.each = each;
-        try { localStorage.setItem(CHOICE, s); } catch { /* See below. */ }
+        keep(CHOICE, s);
     },
     get printer() { return state.printer; },
     set printer(id) {
         state.printer = id;
         state.recent = [id, ...state.recent.filter((r) => r !== id)].slice(0, 5);
-        keep();
+        save();
     },
-    get recent() { return state.recent; },
+    recent: (s) => states[s].recent,
     get choice() { return state.choices[state.printer] || {}; },
-    set choice(c) { state.choices[state.printer] = c; keep(); },
+    set choice(c) { state.choices[state.printer] = c; save(); },
     get changes() { return state.changes[state.printer] || {}; },
-    set changes(c) { state.changes[state.printer] = c; keep(); },
+    set changes(c) { state.changes[state.printer] = c; save(); },
     /** Of each nozzle after the first `{ variant, material, own }`, and `own`, its changed settings, of that too */
     get nozzles() { return state.nozzles[state.printer] || []; },
-    set nozzles(n) { state.nozzles[state.printer] = n; keep(); },
-    /** Everything that was chosen for any printer, as the slicer takes it */
-    setup(id) {
-        const { quality, ...first } = state.choices[id] || {}, more = state.nozzles[id] || [];
-        return {
-            quality, changes: state.changes[id] || {}, own: more.map((n) => n.own || {}),
-            // Without a list it is not said how many are in use.
-            nozzles: more.map(({ variant, material }, k) => (k ? { variant, material } : first)), first,
-        };
+    set nozzles(n) { state.nozzles[state.printer] = n; save(); },
+    /** Everything that was chosen for any printer of slicer `s`, and `printer`, which one was last shown there */
+    of(s, id) {
+        const { printer, choices, changes, nozzles } = states[s];
+        return { printer, choice: choices[id] || {}, changes: changes[id] || {}, nozzles: nozzles[id] || [] };
     },
-    /** Printers that get files too, by id */
-    get others() { return state.others; },
-    set others(o) { state.others = o; keep(); },
+    /** Printers that get files too, of any slicer: `[{ slicer, id }]` */
+    get others() { return others; },
+    set others(o) { others = o; keep(OTHERS, JSON.stringify(o)); },
     /** Whether each model gets a file of its own */
     get each() { return state.each; },
-    set each(e) { state.each = e; keep(); },
+    set each(e) { state.each = e; save(); },
 };
-function keep() {
-    try { localStorage.setItem(slicer, JSON.stringify(state)); } catch { /* See above. */ }
-}

@@ -19,7 +19,7 @@ It is made of three well-known things, so it can be read without the code in thi
 
 The fields always come in this order. So 22 bytes say how large the index is, and the index says how large each block is. A printer never has to read a block that it does not need.
 
-The print is cut into **parts** of some layers each, so that no printer has more than about 256 kB of G-code in one (a single layer can be larger). Each part has a block of strokes that several printers draw, and a block for each printer. Either can be missing.
+The print is cut into **parts** of some layers each, so that no printer has more than about 256 kB of G-code in one (a single layer can be larger). Layers are found by `;LAYER:` and a number, or by `;LAYER_CHANGE` as PrusaSlicer has it. Each part has a block of strokes that several printers draw, and a block for each printer. Either can be missing.
 
 ## Reading one printer's file
 
@@ -39,6 +39,7 @@ Any part can be read without the ones before it, as `state` says where the print
 Numbers are kept as Cura writes them: places in microns, speeds in tenths of a millimetre per minute, the extruder in hundred-thousandths of a millimetre. They are written without zeros at the end.
 
 - **The order of a line** is always `G0` or `G1`, then `F`, `X`, `Y`, `Z`, `E`, as far as they are there.
+- **PrusaSlicer writes lines in another way**, with the speed last and no zero before the point. Most of its lines are kept as text for now, so its files are larger in here than Cura's.
 - **A drawn line's extrusion is not stored.** It is `flow / area * length`: `flow` in mm³ per mm, `area` that of the nozzle (`areas` of the file), and `length` the square root of the squares of the way in millimetres. All of it in 64-bit floating point, in this order. It is added to the extruder's number; that, or in relative mode the difference to the number before, is written with five decimals. `corrections` adds to it where the original was another number.
 - **Lines of text can change the state:** `G92 E0` sets the extruder's number to 0, `M82` and `M83` say whether its numbers are absolute, `T` and a number select the nozzle.
 - One oddity of Cura's is kept: places between -0.999 and -0.1 have no zero before the point, and 0 is `0.00`. See `text.rs`.

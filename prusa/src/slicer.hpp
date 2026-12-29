@@ -21,6 +21,8 @@ struct Picture {
 };
 // Makes a model with no long lines in it, and a picture that has room for each of its triangles.
 std::shared_ptr<Shape> paintable(const Shape &from, Picture &picture);
+// A model of triangles, three corners each
+std::shared_ptr<Shape> joined(const std::vector<Slic3r::Vec3f> &corners, const std::string &name, const std::string &path);
 // The same shape with what is on the picture as paint on its triangles
 std::shared_ptr<Shape> painted(const Shape &shape, const Picture &picture, int own, int nozzles);
 
@@ -36,6 +38,8 @@ public:
     // By name, with everything as JSON. Throws what went wrong.
     json                       call(const std::string &name, const json &args);
     unsigned                   add(const std::string &name, const char *data, size_t size);
+    // One that another slicer has made paintable, with `count` corners and where each is on the picture
+    unsigned                   add_painted(const std::string &name, const float *corners, size_t count, const float *places, size_t width, size_t height);
     std::vector<float>         triangles(unsigned id) const;
     std::vector<float>         places(unsigned id) const;
     void                       paint(unsigned id, const unsigned char *data, size_t size);

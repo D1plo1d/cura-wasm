@@ -13,7 +13,6 @@
 #include "libslic3r/CustomGCode.hpp"
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/OBJ.hpp"
-#include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Print.hpp"
 
 namespace prusa {
@@ -57,6 +56,13 @@ static std::string as_text(const std::string &packed)
     return text;
 }
 
+void Shape::put(const std::string &name, const std::string &path, TriangleMesh &&mesh)
+{
+    corners = mesh.its.vertices;
+    model   = std::make_shared<Model>();
+    model->add_object(name.c_str(), path.c_str(), std::move(mesh));
+}
+
 std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t size)
 {
     auto       shape = std::make_shared<Shape>();
@@ -70,23 +76,23 @@ std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t si
     if (!f || std::fwrite(data, 1, size, f) != size)
         throw std::runtime_error("There is not enough room for this model.");
     std::fclose(f);
-    shape->model = std::make_shared<Model>();
-    bool ok = false;
+    TriangleMesh mesh;
+    bool         ok = false;
     try {
-        if (end[1] == 's') ok = load_stl(path.c_str(), shape->model.get(), name.c_str());
-        if (end[1] == 'o') ok = load_obj(path.c_str(), shape->model.get(), name.c_str());
+        if (end[1] == 's') ok = mesh.ReadSTLFile(path.c_str());
+        if (end[1] == 'o') ok = load_obj(path.c_str(), &mesh);
         if (end[1] == '3') {
             Model              all;
             DynamicPrintConfig config;
             load_project(path, all, config);
-            TriangleMesh mesh;
             for (const ModelObject *o : all.objects) mesh.merge(o->mesh());
-            ok = !mesh.empty() && shape->model->add_object(name.c_str(), "", std::move(mesh));
+            ok = true;
         }
     } catch (const std::exception &) { ok = false; }
     std::remove(path.c_str());
-    if (!ok || shape->model->objects.size() != 1)
+    if (!ok || mesh.empty())
         throw std::runtime_error(name + " could not be read.");
+    shape->put(name, end[1] == '3' ? "" : path, std::move(mesh));
     ModelObject &o = *shape->model->objects.front();
     o.input_file   = name;
     return shape;

@@ -32,11 +32,8 @@ static int   longest(const Corners &t)
 
 std::shared_ptr<Shape> paintable(const Shape &from, Picture &picture)
 {
-    const ModelVolume   &v  = from.volume();
-    const Vec3f          by = v.get_offset().cast<float>();
     std::vector<Corners> todo, all;
-    for (const auto &t : v.mesh().its.indices)
-        todo.push_back({Vec3f(v.mesh().its.vertices[t[0]] + by), Vec3f(v.mesh().its.vertices[t[1]] + by), Vec3f(v.mesh().its.vertices[t[2]] + by)});
+    for (const auto &t : from.volume().mesh().its.indices) todo.push_back({from.corners[t[0]], from.corners[t[1]], from.corners[t[2]]});
     std::reverse(todo.begin(), todo.end());
     while (!todo.empty()) {
         const Corners t = todo.back();
@@ -98,14 +95,22 @@ std::shared_ptr<Shape> paintable(const Shape &from, Picture &picture)
         break;
     }
 
-    // Together again: corners at the same place are one.
+    std::vector<Vec3f> corners;
+    corners.reserve(all.size() * 3);
+    for (const Corners &t : all) corners.insert(corners.end(), t.begin(), t.end());
+    return joined(corners, from.object().name, from.object().input_file);
+}
+
+std::shared_ptr<Shape> joined(const std::vector<Vec3f> &corners, const std::string &name, const std::string &path)
+{
+    // Corners at the same place are one.
     indexed_triangle_set its;
     struct Hash { size_t operator()(const std::array<uint32_t, 3> &k) const { return k[0] * 73856093u ^ k[1] * 19349663u ^ k[2] * 83492791u; } };
     std::unordered_map<std::array<uint32_t, 3>, int, Hash> known;
-    for (const Corners &t : all) {
+    for (size_t i = 0; i + 2 < corners.size(); i += 3) {
         stl_triangle_vertex_indices f;
         for (int k = 0; k < 3; ++k) {
-            const Vec3f             p = t[k] + Vec3f::Zero(); // -0 is 0
+            const Vec3f             p = corners[i + k] + Vec3f::Zero(); // -0 is 0
             std::array<uint32_t, 3> key;
             std::memcpy(key.data(), p.data(), 12);
             const auto [it, added] = known.emplace(key, int(its.vertices.size()));
@@ -114,9 +119,8 @@ std::shared_ptr<Shape> paintable(const Shape &from, Picture &picture)
         }
         its.indices.push_back(f);
     }
-    auto shape   = std::make_shared<Shape>();
-    shape->model = std::make_shared<Model>();
-    shape->model->add_object(from.object().name.c_str(), from.object().input_file.c_str(), TriangleMesh(std::move(its)));
+    auto shape = std::make_shared<Shape>();
+    shape->put(name, path, TriangleMesh(std::move(its)));
     return shape;
 }
 
@@ -176,6 +180,7 @@ std::shared_ptr<Shape> painted(const Shape &shape, const Picture &picture, int o
 {
     auto out   = std::make_shared<Shape>();
     out->model = shape.model;
+    out->corners = shape.corners;
     unsigned used = 0;
     for (unsigned char d : picture.dots) used |= d;
     const size_t count = shape.volume().mesh().its.indices.size();

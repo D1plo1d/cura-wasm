@@ -607,6 +607,13 @@ impl Slicer {
         let name = t.name.clone();
         Ok(self.put(Thing { model: Model { corners }, name, paint: Some(paint) }))
     }
+    /// One that another slicer has made paintable: its corners, three numbers each, and where each is on the picture
+    pub fn add_painted(&mut self, name: &str, corners: &[f32], places: &[f32], width: usize, height: usize) -> u32 {
+        let corners = corners.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let at = places.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+        let paint = Painted { at, width, height, data: vec![0; width * height] };
+        self.put(Thing { model: Model { corners }, name: name.into(), paint: Some(paint) })
+    }
     /// How wide and high its picture is
     pub fn picture_size(&self, id: u32) -> Vec<u32> {
         let p = self.things.get(&id).and_then(|t| t.paint.as_ref());
@@ -642,30 +649,48 @@ impl Slicer {
     pub fn path_layers(&self, file: usize) -> Vec<u32> {
         self.made.get(file).map_or(vec![], |m| m.out.path_layers.clone())
     }
+    /// The files of a print, `[{ file, name, about }]`, for a `.printpack` with those of another slicer in it. It also
+    /// needs the G-code, `flow` and `areas` of each.
+    pub fn parts(&self, group: usize) -> String {
+        let all = self.about(group).into_iter();
+        json!(all.map(|(k, [name, about])| json!({ "file": k, "name": name, "about": about })).collect::<Vec<_>>())
+            .to_string()
+    }
+    /// Pairs of a place in the G-code and how much flows from there: see `gcode_pack::File`
+    pub fn flow(&self, file: usize) -> Vec<f64> {
+        self.made.get(file).map_or(vec![], |m| m.out.flow.iter().flat_map(|f| [f.0 as f64, f.1]).collect())
+    }
+    pub fn areas(&self, file: usize) -> Vec<f64> {
+        self.made.get(file).map_or(vec![], |m| m.out.areas.clone())
+    }
     /// One small file with the G-code of a print for all printers: see `gcode-pack`
     pub fn bundle(&self, group: usize) -> Vec<u8> {
-        let made: Vec<&Made> = self.made.iter().filter(|m| m.group == group).collect();
-        let texts: Vec<[String; 2]> = made
+        let texts = self.about(group);
+        let files: Vec<gcode_pack::File> = texts
             .iter()
-            .map(|m| {
-                let s = &self.setups[m.setup];
-                let nozzles: Vec<Json> =
-                    s.plan.nozzles.iter().map(|c| json!({ "variant": c.variant, "material": c.material })).collect();
-                let about = json!({ "printer": s.printer.json["id"], "print": self.names[group],
-                    "quality": s.plan.quality, "nozzles": nozzles, "time": m.out.time.round(),
-                    "filament": m.out.filament.round() });
-                [s.printer.json["name"].as_str().unwrap_or("").to_string(), about.to_string()]
-            })
-            .collect();
-        let files: Vec<gcode_pack::File> = made
-            .iter()
-            .zip(&texts)
-            .map(|(m, [name, about])| {
-                let o = &m.out;
+            .map(|(k, [name, about])| {
+                let o = &self.made[*k].out;
                 gcode_pack::File { name, about, gcode: &o.gcode, flow: &o.flow, areas: &o.areas }
             })
             .collect();
         gcode_pack::pack(&files)
+    }
+}
+
+impl Slicer {
+    /// Which files a print has, and of each the printer's name and what a `.printpack` says about it
+    fn about(&self, group: usize) -> Vec<(usize, [String; 2])> {
+        let made = self.made.iter().enumerate().filter(|(_, m)| m.group == group);
+        made.map(|(k, m)| {
+            let s = &self.setups[m.setup];
+            let nozzles: Vec<Json> =
+                s.plan.nozzles.iter().map(|c| json!({ "variant": c.variant, "material": c.material })).collect();
+            let about = json!({ "printer": s.printer.json["id"], "print": self.names[group],
+                    "quality": s.plan.quality, "nozzles": nozzles, "time": m.out.time.round(),
+                    "filament": m.out.filament.round(), "slicer": "Cura" });
+            (k, [s.printer.json["name"].as_str().unwrap_or("").to_string(), about.to_string()])
+        })
+        .collect()
     }
 }
 

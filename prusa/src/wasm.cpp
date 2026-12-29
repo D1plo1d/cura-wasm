@@ -36,6 +36,10 @@ EMSCRIPTEN_KEEPALIVE const char *prusa_add(const char *name, const char *data, s
 {
     return answer([&] { return s_slicer.add(name, data, size); });
 }
+EMSCRIPTEN_KEEPALIVE const char *prusa_add_painted(const char *name, const float *corners, size_t count, const float *places, size_t width, size_t height)
+{
+    return answer([&] { return s_slicer.add_painted(name, corners, count, places, width, height); });
+}
 EMSCRIPTEN_KEEPALIVE const char *prusa_picture(unsigned id, const unsigned char *data, size_t size)
 {
     return answer([&] { s_slicer.paint(id, data, size); return nlohmann::json(); });
