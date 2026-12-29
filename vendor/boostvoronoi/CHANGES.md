@@ -11,8 +11,9 @@ builder by Andrii Sydorchuk, under the Boost Software License 1.0 (see LICENSE).
 - `frexp` and `ldexp` take a short way for ordinary numbers.
 - Examples, benchmarks, optional features and most of the test data are left out.
 - `Builder::whole` builds diagrams the way CuraEngine has Boost build them: vertices are
-  cut to whole units, an edge between two that fall on the same unit is left out, and a check that throws away wrong
-  point-point-segment events is off, since Boost lacks it.
+  cut to whole units, and an edge between two that fall on the same unit is left out.
+- A check that throws away wrong point-point-segment events is gone, since Boost lacks it. `tests/pps_problem.rs` has
+  seven diagrams with such events, and what Boost gives for them.
 - Circle events wait in a heap like that of GNU's `std::priority_queue`, so that events at the very same spot come up
   in the same order.
 - A circle event is worked out only as well as it has to be (`How`). First with ordinary floating point and a bound of
