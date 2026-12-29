@@ -4,7 +4,7 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 
 | | Piece | C++ lines | State |
 |---|---|---|---|
-| 1 | Clipper: cutting and offsetting outlines | 3,600 | Done |
+| 1 | Clipper: cutting and offsetting outlines | 3,600 | Done: the original is no longer compiled, but to compare with |
 | 2 | Arachne walls, and the Voronoi diagrams under them | 5,000 | Done, but for outlines that need turning (left to the C++) |
 | 3 | From the mesh to layers (`TriangleMeshSlicer`) | 2,100 | Done: `slices.rs` |
 | 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | Begun: elephant's foot (`elephant.rs`), with the grid of edges that others need too (`edges.rs`) |

@@ -50,7 +50,7 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR}/gen ${P}/src ${L})
 include_directories(SYSTEM ${D}/boost/inc ${D}/eigen ${D}/cereal/include ${D}/json/include ${D}/qhull/src ${D}/heatshrink/inc ${D}/zlib ${CMAKE_CURRENT_BINARY_DIR}/zlib
     ${D}/bgcode/src ${D}/bgcode/src/LibBGCode ${D}/nanosvg/inc
     ${U}/admesh ${U}/agg ${U}/ankerl ${U}/fast_float ${U}/glu-libtess/include ${U}/int128 ${U}/libigl ${U}/libnest2d/include ${U}/localesutils ${U}/miniz
-    ${U}/prusa_fdm_mixer ${U}/qoi ${U}/semver ${U}/tcbspan ${U}/stb_image ${P}/src/clipper ${P}/src/libseqarrange/include ${D}/cgal/inc)
+    ${U}/prusa_fdm_mixer ${U}/qoi ${U}/semver ${U}/tcbspan ${U}/stb_image ${P}/src/libseqarrange/include ${D}/cgal/inc)
 if(EMSCRIPTEN)
     include_directories(BEFORE shim/wasm)
 endif()
@@ -60,7 +60,7 @@ file(GLOB LIBS ${D}/qhull/src/libqhull_r/*.c ${D}/qhull/src/libqhullcpp/*.cpp ${
     ${D}/boost/libs/filesystem/src/*.cpp ${D}/boost/libs/nowide/src/*.cpp
     ${D}/boost/libs/thread/src/pthread/thread.cpp ${D}/boost/libs/thread/src/pthread/once.cpp ${D}/boost/libs/thread/src/future.cpp ${D}/boost/libs/chrono/src/chrono.cpp
     ${U}/admesh/admesh/*.cpp ${U}/glu-libtess/src/*.c ${U}/localesutils/*.cpp ${U}/miniz/miniz.c ${U}/prusa_fdm_mixer/*.cpp ${U}/qoi/*.c ${U}/semver/semver.c
-    ${P}/src/clipper/*.cpp)
+    shim/clipper/clipper_z.cpp)
 list(FILTER LIBS EXCLUDE REGEX "(xmltok_|qt-qhull|usermem_r-cpp|priorityq-heap|/gz[a-z]*\\.c$)")
 add_library(libs STATIC ${LIBS} shim/tbb.cpp)
 target_compile_definitions(libs PRIVATE BOOST_FILESYSTEM_SOURCE BOOST_NOWIDE_SOURCE BOOST_THREAD_SOURCE BOOST_THREAD_BUILD_LIB=1 Z_HAVE_UNISTD_H "LibBGCode_VERSION=\"0.2.0\"")
@@ -83,6 +83,10 @@ else()
     list(REMOVE_ITEM CORE ${IN_RUST})
 endif()
 add_library(core STATIC ${CORE} src/in_rust.cpp)
+if(COMPARE)
+    target_sources(core PRIVATE src/clipper_old.cpp)
+    set_source_files_properties(src/clipper_old.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "OLD_CLIPPER=\"${P}/src/clipper/clipper.cpp\"")
+endif()
 target_precompile_headers(core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${L}/pchheader.hpp>")
 
 file(GLOB EXPAT ${D}/expat/expat/lib/xml*.c)

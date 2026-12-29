@@ -10,6 +10,7 @@ This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/
 | `prusa/patches/faster.patch`, `patches/boost` | Calls to the parts in Rust, and the same results sooner: what nothing asks for is left out, and results that come up again are looked up |
 | `crates/prusa-fast` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them, and `prusa/src/in_rust.cpp` stands for files that are Rust as a whole |
 | `prusa/shim/tbb*` | One pool of threads for all prints in place of oneTBB |
+| `prusa/shim/clipper` | Clipper's names for C++, with the work done in Rust |
 | `prusa/shim/memo.h` | Where results are kept, under all that goes into them |
 | `prusa/shim/wasm` | GCC's sorting, hash tables and random numbers, whose order ends up in the G-code |
 | `prusa/libm` | glibc's sine, power and so on, taken from its source: other libraries differ in the last digit, and a corner then goes to another micron |
@@ -21,11 +22,13 @@ All of it is to become Rust, one piece after the other: [rust.md](rust.md) has t
 
 | | |
 |---|---|
-| `clipper.rs`, `offset.rs` | Clipper: cutting, joining and offsetting outlines. The version that also carries heights along (`ClipperLib_Z`) is still C++ |
+| `clipper.rs`, `offset.rs` | Clipper: cutting, joining and offsetting outlines. `prusa/shim/clipper` gives the C++ that is left what it used to get from the original |
 | `diagram.rs`, `vendor/boostvoronoi` | The Voronoi diagram of an outline, and whether it is sound. PrusaSlicer turns an outline a little and tries again where it is not; that is left to the C++ |
 | `arachne.rs`, `beading.rs`, `walls.rs` | From an outline to its walls: PrusaSlicer's `WallToolPaths` |
 | `slices.rs` | From a mesh to the outlines of its layers: `TriangleMeshSlicer` |
 | `surfaces.rs`, `inside.rs` | Which parts of a layer are tops, bottoms and inside, and what has to be solid |
+| `grow.rs`, `external.rs` | How tops, bottoms and bridges grow into what is around them, and which way bridges go |
+| `elephant.rs`, `edges.rs` | The first layer made smaller where it is pressed onto the bed |
 | `memo.rs` | Keeps results for shapes that come up again |
 | `ops.rs` | `ClipperUtils`: joining, cutting and growing islands with holes in them |
 | `par.rs` | Work for all cores, on the threads that C++ has |

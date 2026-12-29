@@ -260,7 +260,7 @@ impl Tools {
         }
         // Heights say what a point is from: first the boundaries from 1 on, and then the sources.
         let mut c = Clipper::<i32>::new();
-        c.fill = Some(note_heights);
+        c.fill = Some(Box::new(note_heights));
         let add = |c: &mut Clipper<i32>, p: &[Pt], z: i32, kind: Kind| {
             let mut p: Vec<Pz> = p.iter().map(|p| p.at(z)).collect();
             if kind == Kind::Subject {
