@@ -217,3 +217,13 @@ pub unsafe extern "C" fn fast_walls(points: *const Pt, ends: *const u32, count: 
         }
     })
 }
+
+/// True if some point in the outlines, the first around all others, is for sure farther than `d` from all of them
+///
+/// # Safety
+/// As `fast_walls`
+#[no_mangle]
+pub unsafe extern "C" fn fast_deeper(points: *const Pt, ends: *const u32, count: usize, d: f64) -> i32 {
+    let ends = list(ends, count);
+    crate::deep::deeper(list(points, ends.last().map_or(0, |e| *e as usize)), ends, d) as i32
+}

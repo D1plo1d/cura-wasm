@@ -941,3 +941,98 @@ index 057105f..91099f7 100644
  using CGAL_Point   = impl::K::Point_2;
  
  inline CGAL_Point to_cgal_point(const VD::vertex_type *pt) { return {pt->x(), pt->y()}; }
+diff --git a/src/libslic3r/PerimeterGenerator.cpp b/src/libslic3r/PerimeterGenerator.cpp
+index 0adc99e..69806cc 100644
+--- a/src/libslic3r/PerimeterGenerator.cpp
++++ b/src/libslic3r/PerimeterGenerator.cpp
+@@ -53,6 +53,8 @@
+ #include "Utils.hpp"
+ #endif
+ 
++#include "fast_more.h"
++
+ namespace Slic3r {
+ 
+ ExtrusionMultiPath PerimeterGenerator::thick_polyline_to_multi_path(const ThickPolyline &thick_polyline, ExtrusionRole role, const Flow &flow, const float tolerance, const float merge_tolerance, const std::optional<uint32_t> &perimeter_index)
+@@ -987,6 +989,20 @@ std::tuple<std::vector<ExtrusionPaths>, Polygons> generate_extra_perimeters_over
+ 
+ // Thanks, Cura developers, for implementing an algorithm for generating perimeters with variable width (Arachne) that is based on the paper
+ // "A framework for adaptive width control of dense contour-parallel toolpaths in fused deposition modeling"
++// Whether something is left for sure if the areas get smaller by d. Mostly that can be seen without making them smaller.
++static bool surely_deeper(const ExPolygons &areas, const double d)
++{
++    return std::any_of(areas.begin(), areas.end(), [d](const ExPolygon &area) {
++        Points                points = area.contour.points;
++        std::vector<uint32_t> ends{uint32_t(points.size())};
++        for (const Polygon &hole : area.holes) {
++            append(points, hole.points);
++            ends.emplace_back(uint32_t(points.size()));
++        }
++        return fast_deeper(reinterpret_cast<const FastPoint *>(points.data()), ends.data(), ends.size(), d) != 0;
++    });
++}
++
+ void PerimeterGenerator::process_arachne(
+     // Inputs:
+     const Parameters           &params,
+@@ -1127,7 +1143,7 @@ void PerimeterGenerator::process_arachne(
+         out_loops.append(extrusion_coll);
+ 
+     const coord_t spacing = (perimeters.size() == 1) ? ext_perimeter_spacing2 : perimeter_spacing;
+-    if (offset_ex(infill_contour, -float(spacing / 2.)).empty())
++    if (! surely_deeper(infill_contour, spacing / 2.) && offset_ex(infill_contour, -float(spacing / 2.)).empty())
+         infill_contour.clear(); // Infill region is too small, so let's filter it out.
+ 
+     // create one more offset to be used as boundary for fill
+diff --git a/src/libslic3r/PrintObject.cpp b/src/libslic3r/PrintObject.cpp
+index 9aa02e6..a3c03e0 100644
+--- a/src/libslic3r/PrintObject.cpp
++++ b/src/libslic3r/PrintObject.cpp
+@@ -1687,16 +1687,23 @@ void PrintObject::discover_vertical_shells()
+                             // Finally expand the infill a bit to remove tiny gaps between solid infill and the other regions.
+                             narrow_sparse_infill_region_radius - tiny_overlap_radius, ClipperLib::jtSquare);
+ 
+-                        Polygons object_volume;
+-                        Polygons internal_volume;
+-                        {
+-                            Polygons shrinked_bottom_slice = idx_layer > 0 ? to_polygons(m_layers[idx_layer - 1]->lslices) : Polygons{};
+-                            Polygons shrinked_upper_slice  = (idx_layer + 1) < m_layers.size() ?
+-                                                                 to_polygons(m_layers[idx_layer + 1]->lslices) :
+-                                                                 Polygons{};
+-                            object_volume = intersection(shrinked_bottom_slice, shrinked_upper_slice);
+-                            internal_volume = closing(polygonsInternal, float(SCALED_EPSILON));
+-                        }
++                        // Worked out only for small parts, as nothing asks for them otherwise, and they take long
++                        std::optional<Polygons> object_volume_, internal_volume_;
++                        const auto object_volume = [&]() -> const Polygons& {
++                            if (! object_volume_) {
++                                Polygons shrinked_bottom_slice = idx_layer > 0 ? to_polygons(m_layers[idx_layer - 1]->lslices) : Polygons{};
++                                Polygons shrinked_upper_slice  = (idx_layer + 1) < m_layers.size() ?
++                                                                     to_polygons(m_layers[idx_layer + 1]->lslices) :
++                                                                     Polygons{};
++                                object_volume_ = intersection(shrinked_bottom_slice, shrinked_upper_slice);
++                            }
++                            return *object_volume_;
++                        };
++                        const auto internal_volume = [&]() -> const Polygons& {
++                            if (! internal_volume_)
++                                internal_volume_ = closing(polygonsInternal, float(SCALED_EPSILON));
++                            return *internal_volume_;
++                        };
+ 
+                         // The regularization operation may cause scattered tiny drops on the smooth parts of the model, filter them out
+                         // If the region checks both following conditions, it is removed:
+@@ -1710,10 +1717,10 @@ void PrintObject::discover_vertical_shells()
+                                                                 &object_volume](const ExPolygon &p) {
+                                                                    return (p.area() < min_perimeter_infill_spacing * scaled(1.5) ||
+                                                                            (p.area() < min_perimeter_infill_spacing * scaled(8.0) &&
+-                                                                            diff(to_polygons(p), object_volume).empty())) &&
+-                                                                          diff(internal_volume,
++                                                                            diff(to_polygons(p), object_volume()).empty())) &&
++                                                                          diff(internal_volume(),
+                                                                                expand(to_polygons(p), min_perimeter_infill_spacing))
+-                                                                                  .size() >= internal_volume.size();
++                                                                                  .size() >= internal_volume().size();
+                                                                }),
+                                                 regularized_shell.end());
+                     }

@@ -4,6 +4,7 @@
 pub mod arachne;
 pub mod beading;
 pub mod clipper;
+pub mod deep;
 pub mod diagram;
 mod ffi;
 mod geo;
