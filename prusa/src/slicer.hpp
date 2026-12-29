@@ -30,6 +30,9 @@ public:
     static std::atomic<float>    progress;
     static std::atomic<unsigned> stop;
 
+    // For tests: sees each print before it is made
+    std::function<void(size_t, Slic3r::Model &, const DynamicPrintConfig &)> watch;
+
     // By name, with everything as JSON. Throws what went wrong.
     json                       call(const std::string &name, const json &args);
     unsigned                   add(const std::string &name, const char *data, size_t size);

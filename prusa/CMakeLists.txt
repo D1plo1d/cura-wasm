@@ -31,7 +31,7 @@ option(THREADS "Several cores, for WebAssembly" ON)
 if(EMSCRIPTEN)
     # The original's numbers come from SSE2 code, sums of vectors above all, so this does the same steps.
     # WebAssembly has no other rounding than to the nearest; the exact geometry then makes its intervals wider.
-    add_compile_options(-msimd128 -msse2 -fwasm-exceptions -DCGAL_ALWAYS_ROUND_TO_NEAREST)
+    add_compile_options(-msimd128 -msse2 -fwasm-exceptions -DCGAL_ALWAYS_ROUND_TO_NEAREST -DAS_GCC_ORDERS=1)
     # -O3 here would have Emscripten rename the imports, which its optimiser of that age crashes at with functions this large.
     add_link_options(-fwasm-exceptions -O2)
     if(THREADS)
@@ -51,24 +51,28 @@ if(EMSCRIPTEN)
     include_directories(BEFORE shim/wasm)
 endif()
 
-file(GLOB LIBS ${D}/qhull/src/libqhull_r/*.c ${D}/qhull/src/libqhullcpp/*.cpp ${D}/zlib/*.c ${D}/heatshrink/heatshrink_*.c
+file(GLOB LIBS ${D}/qhull/src/libqhull_r/*.c ${D}/qhull/src/libqhullcpp/*.cpp ${D}/zlib/*.c ${D}/heatshrink/heatshrink_*.c ${D}/expat/expat/lib/xml*.c
     ${D}/bgcode/src/LibBGCode/core/*.cpp ${D}/bgcode/src/LibBGCode/binarize/*.cpp ${D}/bgcode/src/LibBGCode/convert/*.cpp
     ${D}/boost/libs/filesystem/src/*.cpp ${D}/boost/libs/nowide/src/*.cpp
     ${D}/boost/libs/thread/src/pthread/thread.cpp ${D}/boost/libs/thread/src/pthread/once.cpp ${D}/boost/libs/thread/src/future.cpp ${D}/boost/libs/chrono/src/chrono.cpp
     ${U}/admesh/admesh/*.cpp ${U}/glu-libtess/src/*.c ${U}/localesutils/*.cpp ${U}/miniz/miniz.c ${U}/prusa_fdm_mixer/*.cpp ${U}/qoi/*.c ${U}/semver/semver.c
     ${P}/src/clipper/*.cpp)
-list(FILTER LIBS EXCLUDE REGEX "(qt-qhull|usermem_r-cpp|priorityq-heap|/gz[a-z]*\\.c$)")
+list(FILTER LIBS EXCLUDE REGEX "(xmltok_|qt-qhull|usermem_r-cpp|priorityq-heap|/gz[a-z]*\\.c$)")
 add_library(libs STATIC ${LIBS} shim/tbb.cpp)
 target_compile_definitions(libs PRIVATE BOOST_FILESYSTEM_SOURCE BOOST_NOWIDE_SOURCE BOOST_THREAD_SOURCE BOOST_THREAD_BUILD_LIB=1 Z_HAVE_UNISTD_H "LibBGCode_VERSION=\"0.2.0\"")
 
 file(GLOB CORE ${L}/*.cpp ${L}/Arachne/*.cpp ${L}/Arachne/*/*.cpp ${L}/Algorithm/*.cpp ${L}/Algorithm/*/*.cpp ${L}/Fill/*.cpp
-    ${L}/Fill/Lightning/*.cpp ${L}/GCode/*.cpp ${L}/Geometry/*.cpp ${L}/Support/*.cpp ${L}/Feature/*/*.cpp ${L}/Format/STL.cpp ${L}/Format/OBJ.cpp ${L}/Format/objparser.cpp
+    ${L}/Fill/Lightning/*.cpp ${L}/GCode/*.cpp ${L}/Geometry/*.cpp ${L}/Support/*.cpp ${L}/Feature/*/*.cpp ${L}/Format/STL.cpp ${L}/Format/OBJ.cpp ${L}/Format/objparser.cpp ${L}/Format/3mf.cpp
     ${L}/Utils/*.cpp)
 # What only the window, resin printers or other file formats need
 set(NOT "/(SLA[A-Za-z]*|Slices[A-Z][A-Za-z]*|OpenVDBUtils|Emboss|CutSurface|CutUtils|MeshBoolean|BlacklistedLibraryCheck|PNGReadWrite|Platform|NSVGUtils|Zipper|TryCatchSignalSEH|ExtrusionSimulator|Measure|QuadricEdgeCollapse|Triangulation|pchheader|GCodeSender|ArrangeHelper|FileReader|PostProcessor|DirectoriesUtils)\\.cpp$")
 list(FILTER CORE EXCLUDE REGEX "${NOT}")
 add_library(core STATIC ${CORE})
 target_precompile_headers(core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${L}/pchheader.hpp>")
+
+file(GLOB EXPAT ${D}/expat/expat/lib/xml*.c)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gen/expat_config.h CONTENT "#define XML_DTD 1\n#define XML_NS 1\n#define XML_GE 1\n#define XML_CONTEXT_BYTES 1024\n#define XML_POOR_ENTROPY 1\n#define BYTEORDER 1234\n")
+set_source_files_properties(${L}/Format/3mf.cpp ${EXPAT} PROPERTIES INCLUDE_DIRECTORIES ${D}/expat/expat/lib)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gen/pages.inc ${CMAKE_CURRENT_BINARY_DIR}/gen/rules.inc DEPENDS pages.py
@@ -81,6 +85,18 @@ if(EMSCRIPTEN)
     # For tests: `node prusa-cli.js`, with the files of the computer
     target_link_options(prusa-cli PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sINITIAL_MEMORY=256MB -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=2MB
         -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 -sPTHREAD_POOL_SIZE=9 -sMALLOC=mimalloc -sENVIRONMENT=node,worker --profiling-funcs)
+    # For the page: web/src/prusa.glue.js goes in front of it, and that makes the memory and has the page make the threads.
+    if(THREADS)
+        set(NAME prusa)
+        set(MORE -sIMPORTED_MEMORY=1 -sPTHREAD_POOL_SIZE=0 -sPTHREAD_POOL_SIZE_STRICT=0)
+    else()
+        set(NAME prusa_single)
+    endif()
+    add_executable(${NAME} src/wasm.cpp)
+    target_link_libraries(${NAME} own core own libs)
+    target_link_options(${NAME} PRIVATE --no-entry -sMODULARIZE=1 -sEXPORT_NAME=prusa_module -sENVIRONMENT=worker -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB
+        -sINITIAL_MEMORY=32MB -sSTACK_SIZE=8MB -sWASMFS=1 -sFILESYSTEM=1 -sMALLOC=mimalloc -sEXPORTED_RUNTIME_METHODS=wasmMemory,stringToNewUTF8,UTF8ToString
+        -sEXPORTED_FUNCTIONS=_malloc,_free -sINCOMING_MODULE_JS_API=instantiateWasm,wasmMemory,print,printErr,locateFile ${MORE})
 else()
     target_link_libraries(prusa-cli Threads::Threads)
 endif()

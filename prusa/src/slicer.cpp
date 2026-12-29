@@ -227,6 +227,7 @@ json Slicer::slice(const json &job)
             const Ready &r = all[t.setup];
             Model        model;
             fill(model, m_setups[t.setup], r, turns[t.turn]);
+            if (watch) watch(i, model, r.config);
             t.made = prusa::slice(model, r.config, [&](float p) {
                 far[i] = p;
                 further(std::accumulate(far.begin(), far.end(), 0.f, [](float a, const std::atomic<float> &b) { return a + b.load(); }) / float(far.size()));

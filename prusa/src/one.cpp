@@ -7,6 +7,8 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 #include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/CustomGCode.hpp"
+#include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/OBJ.hpp"
 #include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Print.hpp"
@@ -36,16 +38,30 @@ static std::string own_path(const std::string &end)
 std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t size)
 {
     auto       shape = std::make_shared<Shape>();
-    const bool obj   = boost::iends_with(name, ".obj");
-    if (!obj && !boost::iends_with(name, ".stl"))
-        throw std::runtime_error("Only STL and OBJ files can be read.");
-    const std::string path = own_path(obj ? ".obj" : ".stl");
+    const char *end = nullptr;
+    for (const char *e : {".stl", ".obj", ".3mf"})
+        if (boost::iends_with(name, e)) end = e;
+    if (!end)
+        throw std::runtime_error("Only STL, OBJ and 3MF files can be read.");
+    const std::string path = own_path(end);
     FILE             *f    = std::fopen(path.c_str(), "wb");
     if (!f || std::fwrite(data, 1, size, f) != size)
         throw std::runtime_error("There is not enough room for this model.");
     std::fclose(f);
     shape->model = std::make_shared<Model>();
-    const bool ok = obj ? load_obj(path.c_str(), shape->model.get(), name.c_str()) : load_stl(path.c_str(), shape->model.get(), name.c_str());
+    bool ok = false;
+    try {
+        if (end[1] == 's') ok = load_stl(path.c_str(), shape->model.get(), name.c_str());
+        if (end[1] == 'o') ok = load_obj(path.c_str(), shape->model.get(), name.c_str());
+        if (end[1] == '3') {
+            Model              all;
+            DynamicPrintConfig config;
+            load_project(path, all, config);
+            TriangleMesh mesh;
+            for (const ModelObject *o : all.objects) mesh.merge(o->mesh());
+            ok = !mesh.empty() && shape->model->add_object(name.c_str(), "", std::move(mesh));
+        }
+    } catch (const std::exception &) { ok = false; }
     std::remove(path.c_str());
     if (!ok || shape->model->objects.size() != 1)
         throw std::runtime_error(name + " could not be read.");
@@ -86,6 +102,26 @@ void add_object(Model &to, const std::vector<const Part *> &parts)
         }
     }
     object->invalidate_bounding_box();
+}
+
+void save_project(const std::string &path, Model &model, const DynamicPrintConfig &config)
+{
+    if (!store_3mf(path.c_str(), &model, &config, false))
+        throw std::runtime_error(path + " could not be written.");
+}
+
+void load_project(const std::string &path, Model &model, DynamicPrintConfig &config)
+{
+    ConfigSubstitutionContext way(ForwardCompatibilitySubstitutionRule::EnableSilent);
+    boost::optional<Semver>   made_by;
+    if (!load_3mf(path.c_str(), config, way, &model, false, made_by) || model.objects.empty())
+        throw std::runtime_error(path + " could not be read.");
+    for (ModelObject *o : model.objects) o->input_file = path;
+    model.add_default_instances();
+    for (CustomGCode::Info &info : model.get_custom_gcode_per_print_z_vector()) {
+        CustomGCode::update_custom_gcode_per_print_z_from_config(info, &config);
+        CustomGCode::check_mode_for_custom_gcode_per_print_z(info);
+    }
 }
 
 void finish(DynamicPrintConfig &config)

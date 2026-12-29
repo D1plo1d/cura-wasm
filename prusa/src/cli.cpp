@@ -7,7 +7,10 @@
 #include <iterator>
 #include <thread>
 
+#include <boost/algorithm/string/predicate.hpp>
+
 #include "one.hpp"
+#include "slicer.hpp"
 #include "setup.hpp"
 #include "tbb/all.h"
 
@@ -18,6 +21,30 @@ static std::string read(const std::string &path)
     std::ifstream f(path, std::ios::binary);
     if (!f) throw std::runtime_error("There is no " + path);
     return {std::istreambuf_iterator<char>(f), {}};
+}
+
+// Paints a model by where its dots are, in one of two ways
+static void paint(prusa::Slicer &slicer, const nlohmann::json &made, bool colours)
+{
+    const unsigned     id = made["id"];
+    const size_t       w = made["width"], h = made["height"];
+    const auto         corners = slicer.triangles(id), places = slicer.places(id);
+    std::vector<unsigned char> dots(w * h);
+    for (size_t t = 0; t < places.size() / 6; ++t) {
+        const float *p = &places[t * 6], *c = &corners[t * 9];
+        const auto   u = [&](int k) { return double(p[k * 2]) * w; };
+        const auto   v = [&](int k) { return double(p[k * 2 + 1]) * h; };
+        const double area = (u(1) - u(0)) * (v(2) - v(0)) - (u(2) - u(0)) * (v(1) - v(0));
+        for (int y = int(std::min({v(0), v(1), v(2)})); y <= std::max({v(0), v(1), v(2)}) && y < int(h); ++y)
+            for (int x = int(std::min({u(0), u(1), u(2)})); x <= std::max({u(0), u(1), u(2)}) && x < int(w); ++x) {
+                const double b = ((x + .5 - u(0)) * (v(2) - v(0)) - (u(2) - u(0)) * (y + .5 - v(0))) / area;
+                const double d = ((u(1) - u(0)) * (y + .5 - v(0)) - (x + .5 - u(0)) * (v(1) - v(0))) / area;
+                if (b < -.01 || d < -.01 || b + d > 1.01) continue;
+                const auto at = [&](int k) { return c[k] + b * (c[3 + k] - c[k]) + d * (c[6 + k] - c[k]); };
+                dots[y * w + x] = colours ? (at(2) > 12 + at(0) / 3 ? 2 : 1) << 4 : (at(0) > 2 ? 1 : at(0) < -4 ? 2 : 0) | (at(1) > 3 ? 1 : at(1) < -6 ? 2 : 0) << 2;
+            }
+    }
+    slicer.paint(id, dots.data(), dots.size());
 }
 
 int main(int argc, char **argv)
@@ -38,8 +65,13 @@ try {
     const std::string what = argc > 1 ? argv[1] : "";
     try {
         if (what == "slice" && plain.size() >= 3) {
-            DynamicPrintConfig config;
-            config.load_from_ini(plain[0], ForwardCompatibilitySubstitutionRule::EnableSilent);
+            // The settings of a project, unless others are given: "-" stands for none.
+            const bool         project = boost::iends_with(plain[2], ".3mf");
+            DynamicPrintConfig config, given;
+            Model              model;
+            if (project) prusa::load_project(plain[2], model, config);
+            if (plain[0] != "-") given.load_from_ini(plain[0], ForwardCompatibilitySubstitutionRule::EnableSilent);
+            config += given;
             for (const std::string &s : set) {
                 const size_t eq = s.find('=');
                 config.set_deserialize_strict(s.substr(0, eq), s.substr(eq + 1));
@@ -47,25 +79,66 @@ try {
             prusa::finish(config);
             const BoundingBoxf bed(config.option<ConfigOptionPoints>("bed_shape")->values);
             const auto         start = std::chrono::steady_clock::now();
-            Model              model;
-            for (size_t i = 2; i < plain.size(); ++i) {
+            for (size_t i = 2; i < plain.size() && !project; ++i) {
                 const std::string data = read(plain[i]);
                 prusa::Part       part;
                 part.name  = plain[i].substr(plain[i].rfind('/') + 1);
                 part.shape = prusa::load(part.name, data.data(), data.size());
                 prusa::add_object(model, {&part});
             }
-            // As the original does with --center and --dont-arrange
-            model.center_instances_around_point(bed.center());
-            for (ModelObject *o : model.objects) {
-                const double low = o->instance_bounding_box(0, false).min.z();
-                o->instances.front()->set_offset(Z, o->instances.front()->get_offset(Z) - low);
+            if (!project) {
+                // As the original does with --center and --dont-arrange
+                model.center_instances_around_point(bed.center());
+                for (ModelObject *o : model.objects) {
+                    const double low = o->instance_bounding_box(0, false).min.z();
+                    o->instances.front()->set_offset(Z, o->instances.front()->get_offset(Z) - low);
+                }
             }
             const prusa::Made made = prusa::slice(model, config, [](float) { return true; });
             const double      took = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             std::ofstream(plain[1], std::ios::binary) << made.gcode;
             std::printf("%.3f s, %zu layers, %.0f s to print, %.0f mm, %zu bytes\n", took, made.layers, made.time, made.filament, made.gcode.size());
             for (const auto &w : made.warnings) std::printf("! %s\n", w.c_str());
+        } else if (what == "run" && plain.size() == 2) {
+            // What the page does: a list of calls, `[name, arguments]`. A `file` is read, for a model, a printer or a picture.
+            // Then each file as G-code and as a project, and the first print as a `.printpack`'s parts.
+            prusa::Slicer slicer;
+            const std::string to = plain[1] + "/";
+            slicer.watch = [&](size_t i, Model &model, const DynamicPrintConfig &config) { prusa::save_project(to + std::to_string(i) + ".3mf", model, config); };
+            nlohmann::json made;
+            for (const auto &c : nlohmann::json::parse(read(plain[0]))) {
+                const std::string name = c[0];
+                nlohmann::json    a    = c.size() > 1 ? c[1] : nlohmann::json();
+                if (name == "add") {
+                    const std::string data = read(a["file"]);
+                    slicer.add(a["name"], data.data(), data.size());
+                    continue;
+                }
+                if (name == "paint") {
+                    paint(slicer, made, a["with"] == "colours");
+                    continue;
+                }
+                if (name == "picture") {
+                    const std::string data = read(a["file"]);
+                    slicer.paint(a["id"], reinterpret_cast<const unsigned char *>(data.data()), data.size());
+                    continue;
+                }
+                if (name == "printer" && a.contains("file")) a = nlohmann::json::parse(read(a["file"]));
+                if (name == "others")
+                    for (auto &o : a)
+                        if (o.contains("file")) o["printer"] = nlohmann::json::parse(read(o["file"]));
+                const auto start = std::chrono::steady_clock::now();
+                const nlohmann::json r = slicer.call(name, a);
+                if (name == "paintable") made = r;
+                if (name == "slice") {
+                    for (const auto &f : r["files"]) {
+                        if (f.contains("error")) { std::printf("%s: %s\n", f["printer_name"].get<std::string>().c_str(), f["error"].get<std::string>().c_str()); continue; }
+                        std::ofstream(to + std::to_string(f["file"].get<size_t>()) + ".gcode", std::ios::binary) << slicer.made(f["file"]).gcode;
+                    }
+                    std::printf("%.3f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+                }
+                std::ofstream(to + name + ".json") << r.dump(1);
+            }
         } else if (what == "pack" && plain.size() == 2) {
             prusa::pack(plain[0], plain[1]);
         } else if (what == "resolve" && plain.size() >= 2) {
@@ -82,7 +155,7 @@ try {
             prusa::finish(config);
             config.save(plain[1]);
         } else {
-            std::puts("prusa-cli pack resources/profiles to\nprusa-cli resolve printer.json settings.ini [nozzle [quality [filament ..]]]\nprusa-cli slice settings.ini out.gcode model.stl .. [-s key=value] [-j threads]");
+            std::puts("prusa-cli pack resources/profiles to\nprusa-cli resolve printer.json settings.ini [nozzle [quality [filament ..]]]\nprusa-cli run calls.json to\nprusa-cli slice settings.ini out.gcode model.stl .. [-s key=value] [-j threads]");
         }
     } catch (...) { done(); throw; }
     done();

@@ -3,22 +3,33 @@
 /** Threads need memory that is shared between workers, which browsers only allow on isolated pages. */
 export const canThread = () => self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function";
 
+/** What there is to slice with: the names of the files that build.sh makes, and how many of its threads are the slicer's
+ *  worker itself */
+const SLICERS = {
+    cura: { several: "cura", one: "cura_single", self: 0 },
+    prusa: { several: "prusa", one: "prusa_single", self: 1, extra: "pack_web.wasm" },
+};
+
 export class Engine {
-    #worker; #calls = new Map(); #next = 1; #threads = []; #progress; #stop; #memory;
+    #kind; #worker; #calls = new Map(); #next = 1; #threads = []; #progress; #stop; #memory;
     /** Set once the slicer has crashed or was ended; only a new one can go on. */
     dead = false;
     /** How many threads slice, once `start` is done */
     threads = 1;
 
+    /** `slicer`: "cura" or "prusa" */
+    constructor(slicer = "cura") { this.#kind = SLICERS[slicer]; }
+
     /** `threads`: how many to use, or 0 for as many as the device has cores */
     async start(threads = 0) {
         const cores = navigator.hardwareConcurrency || 4;
         this.threads = canThread() ? Math.max(1, Math.min(threads || cores, 32)) : 1;
-        const name = this.threads > 1 ? "cura" : "cura_single", at = (file) => new URL(file, import.meta.url);
+        const kind = this.#kind, name = this.threads > 1 ? kind.several : kind.one, at = (file) => new URL(file, import.meta.url);
         // The page loads the module, and the workers' scripts import nothing: behind a service worker, which is what
         // makes some hosts' pages isolated, Safari keeps workers from loading anything themselves.
-        const load = () => fetch(at(`${name}_bg.wasm`));
-        const module = await WebAssembly.compileStreaming(load()).catch(async () => WebAssembly.compile(await (await load()).arrayBuffer()));
+        const load = (file = `${name}_bg.wasm`) => fetch(at(file));
+        const compiled = (file) => WebAssembly.compileStreaming(load(file)).catch(async () => WebAssembly.compile(await (await load(file)).arrayBuffer()));
+        const [module, extra] = await Promise.all([compiled(), kind.extra && compiled(kind.extra)]);
         // Safari's compiler goes on improving a module while it runs, and now and then crashes the page when several
         // workers share one. With a copy each it does not, but the first slice takes longer.
         const apart = this.threads > 1 && /^Apple/.test(navigator.vendor);
@@ -26,12 +37,14 @@ export class Engine {
         this.#worker = new Worker(at(`${name}.worker.js`));
         this.#worker.onmessage = ({ data }) => this.#answer(data);
         this.#worker.onerror = (e) => this.#fail(e.message || "The slicer could not start.");
-        const { memory, progress, stop } = await this.call("load", { threaded: this.threads > 1, module });
+        const { memory, progress, stop } = await this.call("load", { threaded: this.threads > 1, module, extra });
         if (this.threads > 1) {
             // The workers are made here and not by the slicer's own worker, which Safari cannot do
             // behind a service worker.
-            await Promise.all(Array.from({ length: this.threads }, () => new Promise((ok, no) => {
-                const t = new Worker(at("cura.thread.js"));
+            const more = this.threads - kind.self, ports = [];
+            await Promise.all(Array.from({ length: more }, () => new Promise((ok, no) => {
+                // The name tells Emscripten's modules what they are.
+                const t = new Worker(at(`${name}.thread.js`), { name: "em-pthread" }), { port1, port2 } = new MessageChannel();
                 t.onmessage = ok;
                 t.onerror = (e) => {
                     const why = e.message || "A thread could not start.";
@@ -39,13 +52,14 @@ export class Engine {
                     // Whoever waits for this thread would wait for ever.
                     this.#fail(why);
                 };
-                t.postMessage({ module: own, memory });
+                if (kind.self) ports.push(port2);
+                t.postMessage({ module: own, memory, port: port1 }, [port1]);
                 this.#threads.push(t);
             })));
             this.#memory = memory;
             this.#progress = new Float32Array(memory.buffer, progress, 1);
             this.#stop = new Uint32Array(memory.buffer, stop, 1);
-            await this.call("threads", this.threads);
+            await this.call("threads", { n: more, ports }, ports);
         }
         return this;
     }

@@ -3,10 +3,10 @@
 let wasm, slicer;
 
 /** Shared memory has to say how large it may ever get, and phones refuse to promise much. */
-function sharedMemory() {
+function sharedMemory(initial) {
     for (const pages of [65536, 32768, 16384, 12288, 8192]) {
         try {
-            return new WebAssembly.Memory({ initial: 64, maximum: pages, shared: true });
+            return new WebAssembly.Memory({ initial, maximum: pages, shared: true });
         } catch { /* Try a smaller one. */ }
     }
     throw new Error("There is not enough memory.");
@@ -14,17 +14,17 @@ function sharedMemory() {
 
 const calls = {
     /** `module` comes compiled from the page. The slicer's glue is in front of this script: see build.sh. */
-    async load({ threaded, module }) {
+    async load({ threaded, module, extra }) {
         wasm = wasm_bindgen;
         if (!threaded) {
-            await wasm({ module_or_path: module });
+            await wasm({ module_or_path: module, extra });
             return {};
         }
-        const memory = sharedMemory();
-        await wasm({ module_or_path: module, memory });
+        const memory = sharedMemory(wasm.pages || 64);
+        await wasm({ module_or_path: module, memory, extra });
         return { memory, progress: wasm.Slicer.progress_address(), stop: wasm.Slicer.stop_address() };
     },
-    threads(n) { wasm.start_threads(n); },
+    threads({ n, ports }) { wasm.take?.(ports); wasm.start_threads(n); },
     open({ base, materials }) { slicer = new wasm.Slicer(base, materials); },
     printer(json) { slicer.set_printer(json); },
     /** How many nozzles of the printer are in use */

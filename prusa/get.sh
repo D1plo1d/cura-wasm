@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fetches PrusaSlicer and the libraries its engine needs into target/prusa, and applies ../prusa/patches.
-# The versions and checksums of the libraries are the ones PrusaSlicer pins in its own deps/.
+# The versions of the libraries are the ones that PrusaSlicer pins in its own deps, except for expat, which is newer.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 TO=${1:-$HERE/../target/prusa}
@@ -31,6 +31,7 @@ one bgcode 68f82acf1855227d0db8b2af847638dfba0973dab6f568ce879bbb418b732266 http
 one heatshrink 2e2db2366bdf36cb450f0b3229467cbc6ea81a8c690723e4227b0b46f92584fe https://github.com/atomicobject/heatshrink/archive/refs/tags/v0.4.1.zip
 one zlib 72af66d44fcc14c22013b46b814d5d2514673dda3d115e64b690c1ad636e7b17 https://github.com/madler/zlib/releases/download/v1.3.1/zlib131.zip
 one json 34660b5e9a407195d55e8da705ed26cc6d175ce5a6b1fb957e701fb4d5b04022 https://github.com/nlohmann/json/archive/refs/tags/v3.12.0.zip
+one expat 7819229589933a60c0f0dac60c784097c42a90b7e2915f7a63fc93390b84919c https://github.com/libexpat/libexpat/archive/refs/tags/R_2_7_1.zip
 one nanosvg e859938fbaee4b351bd8a8b3d3c7a75b40c36885ce00b73faa1ce0b98aa0ad34 https://github.com/fltk/nanosvg/archive/abcd277ea45e9098bed752cf9c6875b533c0892f.zip
 mkdir -p dep/heatshrink/inc && ln -sfn .. dep/heatshrink/inc/heatshrink
 mkdir -p dep/nanosvg/inc && ln -sfn ../src dep/nanosvg/inc/nanosvg

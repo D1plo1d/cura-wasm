@@ -54,10 +54,14 @@ void add_object(Slic3r::Model &to, const std::vector<const Part *> &parts);
 // `progress` is told how far it is, from 0 to 1, and says whether to go on. Throws what went wrong as text.
 Made slice(Slic3r::Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool preview = true);
 
-// Reads an STL, OBJ or 3MF file.
+// Reads an STL, OBJ or 3MF file. Everything that is in it becomes one model.
 std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t size);
 
 // What the settings have to be for the engine after all of them were put together: `finalize_print_config` of its command line
 void finish(DynamicPrintConfig &config);
+
+// Files as PrusaSlicer writes them, with the settings in them. For tests, and to go on in PrusaSlicer.
+void save_project(const std::string &path, Slic3r::Model &model, const DynamicPrintConfig &config);
+void load_project(const std::string &path, Slic3r::Model &model, DynamicPrintConfig &config);
 
 } // namespace prusa
