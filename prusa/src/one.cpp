@@ -1,0 +1,196 @@
+#include "one.hpp"
+
+#include <atomic>
+#include <cstdio>
+#include <stdexcept>
+
+#include <boost/algorithm/string/predicate.hpp>
+
+#include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/Format/OBJ.hpp"
+#include "libslic3r/Format/STL.hpp"
+#include "libslic3r/Print.hpp"
+
+namespace prusa {
+using namespace Slic3r;
+
+static std::string read_file(const std::string &path)
+{
+    std::string text;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        text.resize(std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        text.resize(std::fread(text.data(), 1, text.size(), f));
+        std::fclose(f);
+    }
+    return text;
+}
+
+static std::string own_path(const std::string &end)
+{
+    static std::atomic<unsigned> count{0};
+    return "/tmp/prusa-" + std::to_string(count++) + end;
+}
+
+std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t size)
+{
+    auto       shape = std::make_shared<Shape>();
+    const bool obj   = boost::iends_with(name, ".obj");
+    if (!obj && !boost::iends_with(name, ".stl"))
+        throw std::runtime_error("Only STL and OBJ files can be read.");
+    const std::string path = own_path(obj ? ".obj" : ".stl");
+    FILE             *f    = std::fopen(path.c_str(), "wb");
+    if (!f || std::fwrite(data, 1, size, f) != size)
+        throw std::runtime_error("There is not enough room for this model.");
+    std::fclose(f);
+    shape->model = std::make_shared<Model>();
+    const bool ok = obj ? load_obj(path.c_str(), shape->model.get(), name.c_str()) : load_stl(path.c_str(), shape->model.get(), name.c_str());
+    std::remove(path.c_str());
+    if (!ok || shape->model->objects.size() != 1)
+        throw std::runtime_error(name + " could not be read.");
+    ModelObject &o = *shape->model->objects.front();
+    o.input_file   = name;
+    return shape;
+}
+
+void add_object(Model &to, const std::vector<const Part *> &parts)
+{
+    const Part  &first  = *parts.front();
+    ModelObject *object = to.add_object(first.shape->object());
+    object->name        = first.name;
+    ModelInstance *instance = object->add_instance();
+    instance->set_transformation(Geometry::Transformation(first.place));
+    // What stands on the bed as a part of its own keeps the settings of the whole object.
+    for (const auto &[key, value] : first.own)
+        object->config.set_deserialize_strict(key, value);
+    const Transform3d back = first.place.inverse();
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const Part  &p = *parts[i];
+        ModelVolume *v = i == 0 ? object->volumes.front() : object->add_volume(p.shape->volume(), p.type);
+        v->name        = p.name;
+        if (i > 0) {
+            v->set_transformation(Geometry::Transformation(back * p.place * p.shape->volume().get_matrix()));
+            for (const auto &[key, value] : p.own)
+                v->config.set_deserialize_strict(key, value);
+        } else {
+            FacetsAnnotation *to_paint[] = {&v->supported_facets, &v->seam_facets, &v->mm_segmentation_facets};
+            for (size_t k = 0; k < 3; ++k) {
+                const auto &from = p.shape->paint[k];
+                to_paint[k]->reserve(int(from.size()));
+                for (size_t t = 0; t < from.size(); ++t)
+                    if (!from[t].empty())
+                        to_paint[k]->set_triangle_from_string(int(t), from[t]);
+                to_paint[k]->shrink_to_fit();
+            }
+        }
+    }
+    object->invalidate_bounding_box();
+}
+
+void finish(DynamicPrintConfig &config)
+{
+    config.normalize_fdm();
+    config.option<ConfigOptionEnum<PrinterTechnology>>("printer_technology", true)->value = ptFFF;
+    FullPrintConfig all;
+    all.apply(config, true);
+    config.apply(all, true);
+    if (const std::string wrong = config.validate(); !wrong.empty())
+        throw std::runtime_error(wrong);
+}
+
+// The app's kinds of lines: see LINES in web/src/view.js
+static unsigned kind(GCodeProcessorResult::MoveVertex const &m)
+{
+    if (m.type == EMoveType::Travel)
+        return 8;
+    if (m.type != EMoveType::Extrude)
+        return 9;
+    switch (m.extrusion_role) {
+    case GCodeExtrusionRole::ExternalPerimeter:
+    case GCodeExtrusionRole::OverhangPerimeter: return 1;
+    case GCodeExtrusionRole::Perimeter:
+    case GCodeExtrusionRole::GapFill: return 2;
+    case GCodeExtrusionRole::SolidInfill:
+    case GCodeExtrusionRole::TopSolidInfill:
+    case GCodeExtrusionRole::Ironing:
+    case GCodeExtrusionRole::BridgeInfill: return 3;
+    case GCodeExtrusionRole::InternalInfill: return 6;
+    case GCodeExtrusionRole::SupportMaterial: return 7;
+    case GCodeExtrusionRole::SupportMaterialInterface: return 10;
+    case GCodeExtrusionRole::WipeTower: return 11;
+    default: return 5;
+    }
+}
+
+static void preview(Made &made, const GCodeProcessorResult &result, const Vec2d &middle)
+{
+    made.path.reserve(result.moves.size() * 4);
+    size_t layer = 0;
+    made.path_layers.push_back(0);
+    float at = 0;
+    for (const auto &m : result.moves) {
+        const unsigned k = kind(m);
+        const float    t = m.time[0];
+        made.times[k] += std::max(0.f, t);
+        at += t;
+        // The layers begin with the first line that is part of the print.
+        for (; layer < m.layer_id; ++layer)
+            made.path_layers.push_back(unsigned(made.path.size() / 4));
+        const unsigned width = std::min(4095u, unsigned(std::lround(m.width * 100))), speed = std::min(4095u, unsigned(std::lround(m.feedrate)));
+        const unsigned bits  = k | (m.type == EMoveType::Extrude ? width : 0) << 8 | speed << 20;
+        float          as;
+        std::memcpy(&as, &bits, 4);
+        made.path.insert(made.path.end(), {float(m.position.x() - middle.x()), float(m.position.y() - middle.y()), m.position.z(), as});
+    }
+    made.path_layers.push_back(unsigned(made.path.size() / 4));
+}
+
+Made slice(Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool with_preview)
+{
+    Made made;
+    const Pointfs     &bed = config.option<ConfigOptionPoints>("bed_shape")->values;
+    const BuildVolume  room(bed, config.opt_float("max_print_height"));
+    model.update_print_volume_state(room);
+    for (const ModelObject *o : model.objects)
+        for (const ModelInstance *i : o->instances)
+            if (i->print_volume_state != ModelInstancePVS_Inside)
+                throw std::runtime_error(o->name + " is too large for this printer.");
+
+    Print print;
+    print.set_status_callback([&](const PrintBase::SlicingStatus &s) {
+        if (!progress(s.percent < 0 ? 0.f : s.percent / 100.f))
+            print.cancel();
+    });
+    for (ModelObject *o : model.objects)
+        print.auto_assign_extruders(o);
+    print.apply(model, config);
+    if (const std::string wrong = print.validate(&made.warnings); !wrong.empty())
+        throw std::runtime_error(wrong);
+    if (print.empty())
+        throw std::runtime_error("Nothing to print.");
+
+    GCodeProcessorResult result;
+    const std::string    path = own_path(".gcode");
+    try {
+        print.process();
+        print.export_gcode(path, &result, [](const ThumbnailsParams &) { return ThumbnailsList(); });
+    } catch (const CanceledException &) {
+        std::remove(path.c_str());
+        throw std::runtime_error("Stopped.");
+    }
+    made.gcode = read_file(path);
+    std::remove(path.c_str());
+
+    const PrintStatistics &all = print.print_statistics();
+    made.time     = result.print_statistics.modes[0].time;
+    made.filament = all.total_used_filament;
+    made.grams    = all.total_weight;
+    for (const auto &object : print.objects())
+        made.layers = std::max(made.layers, object->layer_count());
+    if (with_preview)
+        preview(made, result, room.bed_center());
+    return made;
+}
+
+} // namespace prusa
