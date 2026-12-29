@@ -173,7 +173,7 @@ impl Skeleton {
             }
             // What is outside of what fits is outside of the outline too.
             let fit = |v: f64| v.clamp(-2147483647.0, 2147483647.0).round() as i32;
-            at.push(Pt { x: fit(v.x()), y: fit(v.y()) });
+            at.push(Pt::new(fit(v.x()), fit(v.y())));
         }
         let mut s = Skeleton { cells: cells.collect(), sides, edges, at };
         if s.edges.iter().any(|e| e.next == NONE || e.prev == NONE || e.cell == NONE) {

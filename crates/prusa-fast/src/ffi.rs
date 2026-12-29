@@ -3,6 +3,7 @@
 use crate::arachne::Junction;
 use crate::beading::Strategy;
 use crate::clipper::{Clipper, Fill, Head, Kind, Op, Pt};
+use crate::external;
 use crate::inside::{self, More};
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
@@ -190,7 +191,7 @@ pub unsafe extern "C" fn fast_walls(points: *const Pt, ends: *const u32, count: 
     let points = list(points, ends.last().map_or(0, |e| *e as usize));
     let outline = Shape { points: points.to_vec(), ends: ends.to_vec() };
     let dot = |r: i32| {
-        let mut six = [Pt { x: 0, y: 0 }; 6];
+        let mut six = [Pt::new(0, 0); 6];
         (s.dot)(r, six.as_mut_ptr());
         six
     };
@@ -573,4 +574,12 @@ pub unsafe extern "C" fn fast_combine(all: *mut Stack, levels: *const inside::Le
 #[no_mangle]
 pub unsafe extern "C" fn fast_above_bridges(all: *mut Stack, regions: *const usize, count: usize, by: f32) {
     inside::above_bridges(&mut *all, list(regions, count), by);
+}
+/// # Safety
+/// As `fast_horizontal`
+#[no_mangle]
+pub unsafe extern "C" fn fast_external(all: *mut Stack, lines: *const external::Lines) {
+    let all = &mut *all;
+    let lines = list(lines, all.len());
+    external::external(all, lines);
 }

@@ -1412,7 +1412,7 @@ impl Graph<'_> {
             if self.out.len() <= k / 2 {
                 self.out.resize_with(k / 2 + 1, Vec::new);
             }
-            let at = |c: Pt| Pt { x: n.p.x.wrapping_add(c.x), y: n.p.y.wrapping_add(c.y) };
+            let at = |c: Pt| Pt::new(n.p.x.wrapping_add(c.x), n.p.y.wrapping_add(c.y));
             let j = (self.s.dot)(w / 8).iter().map(|&c| Junction { p: at(c), w, inset }).collect();
             self.out[k / 2].push(Line { inset, odd: true, closed: false, j });
         }
@@ -1561,8 +1561,8 @@ impl<'a> Cut<'a> {
         let (cos, sin) = (ux / f, uy / f);
         let place = |x: C, y: C| {
             let (x, y) = (x as i32 as f64, y as i32 as f64);
-            let turned = Pt { x: whole32((cos * x - sin * y).round()), y: whole32((cos * y + sin * x).round()) };
-            Pt { x: turned.x.wrapping_add(foot.x), y: turned.y.wrapping_add(foot.y) }
+            let turned = Pt::new(whole32((cos * x - sin * y).round()), whole32((cos * y + sin * x).round()));
+            Pt::new(turned.x.wrapping_add(foot.x), turned.y.wrapping_add(foot.y))
         };
         let mark = whole64(self.side * d as f64);
         let h = mark * mark / (2 * d) + d / 2;
@@ -1604,7 +1604,7 @@ impl<'a> Cut<'a> {
         let lr = sub(r, l);
         let d = lr.len();
         out.push(s);
-        let middle = Pt { x: l.x.wrapping_add(r.x) / 2, y: l.y.wrapping_add(r.y) / 2 };
+        let middle = Pt::new(l.x.wrapping_add(r.x) / 2, l.y.wrapping_add(r.y) / 2);
         let axis = lr.left();
         let len = axis.len();
         let x_of = |p: Pt| sub(p, middle).dot(axis) / len;

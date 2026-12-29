@@ -1224,7 +1224,7 @@ index 057105f..91099f7 100644
  
  inline CGAL_Point to_cgal_point(const VD::vertex_type *pt) { return {pt->x(), pt->y()}; }
 diff --git a/src/libslic3r/LayerRegion.cpp b/src/libslic3r/LayerRegion.cpp
-index 00e8951..19b2fbf 100644
+index 00e8951..8fc13aa 100644
 --- a/src/libslic3r/LayerRegion.cpp
 +++ b/src/libslic3r/LayerRegion.cpp
 @@ -70,7 +70,8 @@ Flow LayerRegion::bridging_flow(FlowRole role, bool force_thick_bridges) const
@@ -1245,6 +1245,22 @@ index 00e8951..19b2fbf 100644
  
  // Produce perimeter extrusions, gap fill extrusions and fill polygons for input slices.
  void LayerRegion::make_perimeters(
+@@ -170,6 +172,7 @@ void LayerRegion::make_perimeters(
+     }
+ }
+ 
++#ifdef COMPARE // It is in Rust: see prusa/src/in_rust.cpp.
+ #if 1
+ 
+ // Extract surfaces of given type from surfaces, extract fill (layer) thickness of one of the surfaces.
+@@ -860,6 +863,7 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
+ #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
+ }
+ #endif
++#endif
+ 
+ void LayerRegion::prepare_fill_surfaces()
+ {
 diff --git a/src/libslic3r/LayerRegion.hpp b/src/libslic3r/LayerRegion.hpp
 index 30e9f18..5771086 100644
 --- a/src/libslic3r/LayerRegion.hpp
@@ -1303,7 +1319,7 @@ index 0adc99e..69806cc 100644
  
      // create one more offset to be used as boundary for fill
 diff --git a/src/libslic3r/PrintObject.cpp b/src/libslic3r/PrintObject.cpp
-index 9aa02e6..1bc66e2 100644
+index 9aa02e6..3cca466 100644
 --- a/src/libslic3r/PrintObject.cpp
 +++ b/src/libslic3r/PrintObject.cpp
 @@ -1021,7 +1021,8 @@ void PrintObject::cleanup()
@@ -1316,17 +1332,23 @@ index 9aa02e6..1bc66e2 100644
  {
      BOOST_LOG_TRIVIAL(info) << "Detecting solid surfaces..." << log_memory_info();
  
-@@ -1221,6 +1222,7 @@ void PrintObject::detect_surfaces_type()
+@@ -1221,8 +1222,10 @@ void PrintObject::detect_surfaces_type()
      // Mark the object to have the region slices classified (typed, which also means they are split based on whether they are supported, bridging, top layers etc.)
      m_typed_slices = true;
  }
 +#endif
  
- void PrintObject::process_external_surfaces()
+-void PrintObject::process_external_surfaces()
++#ifdef COMPARE // It is in Rust: see prusa/src/in_rust.cpp.
++void PrintObject::old_process_external_surfaces()
  {
-@@ -1315,7 +1317,8 @@ void PrintObject::process_external_surfaces()
+     BOOST_LOG_TRIVIAL(info) << "Processing external surfaces..." << log_memory_info();
+ 
+@@ -1314,8 +1317,10 @@ void PrintObject::process_external_surfaces()
+                 fill.bridge_angle = -1;
      }
  } // void PrintObject::process_external_surfaces()
++#endif
  
 -void PrintObject::discover_vertical_shells()
 +#ifdef COMPARE // It is in Rust: see prusa/src/in_rust.cpp.
@@ -1334,7 +1356,7 @@ index 9aa02e6..1bc66e2 100644
  {
      BOOST_LOG_TRIVIAL(info) << "Discovering vertical shells..." << log_memory_info();
  
-@@ -1687,16 +1690,23 @@ void PrintObject::discover_vertical_shells()
+@@ -1687,16 +1692,23 @@ void PrintObject::discover_vertical_shells()
                              // Finally expand the infill a bit to remove tiny gaps between solid infill and the other regions.
                              narrow_sparse_infill_region_radius - tiny_overlap_radius, ClipperLib::jtSquare);
  
@@ -1368,7 +1390,7 @@ index 9aa02e6..1bc66e2 100644
  
                          // The regularization operation may cause scattered tiny drops on the smooth parts of the model, filter them out
                          // If the region checks both following conditions, it is removed:
-@@ -1710,10 +1720,10 @@ void PrintObject::discover_vertical_shells()
+@@ -1710,10 +1722,10 @@ void PrintObject::discover_vertical_shells()
                                                                  &object_volume](const ExPolygon &p) {
                                                                     return (p.area() < min_perimeter_infill_spacing * scaled(1.5) ||
                                                                             (p.area() < min_perimeter_infill_spacing * scaled(8.0) &&
@@ -1382,7 +1404,7 @@ index 9aa02e6..1bc66e2 100644
                                                                 }),
                                                  regularized_shell.end());
                      }
-@@ -1765,6 +1775,7 @@ void PrintObject::discover_vertical_shells()
+@@ -1765,6 +1777,7 @@ void PrintObject::discover_vertical_shells()
  #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
      } // for each region
  } // void PrintObject::discover_vertical_shells()
@@ -1390,7 +1412,7 @@ index 9aa02e6..1bc66e2 100644
  
  // #define DEBUG_BRIDGE_OVER_INFILL
  #ifdef DEBUG_BRIDGE_OVER_INFILL
-@@ -2905,7 +2916,8 @@ bool PrintObject::update_layer_height_profile(const ModelObject &model_object, c
+@@ -2905,7 +2918,8 @@ bool PrintObject::update_layer_height_profile(const ModelObject &model_object, c
  //     }
  // } // void PrintObject::clip_fill_surfaces()
  
@@ -1400,7 +1422,7 @@ index 9aa02e6..1bc66e2 100644
  {
      BOOST_LOG_TRIVIAL(trace) << "discover_horizontal_shells()";
  
-@@ -3106,11 +3118,13 @@ void PrintObject::discover_horizontal_shells()
+@@ -3106,11 +3120,13 @@ void PrintObject::discover_horizontal_shells()
      } // for each region
  #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
  } // void PrintObject::discover_horizontal_shells()
@@ -1415,7 +1437,7 @@ index 9aa02e6..1bc66e2 100644
  {
      // Work on each region separately.
      for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
-@@ -3226,6 +3240,7 @@ void PrintObject::combine_infill()
+@@ -3226,6 +3242,7 @@ void PrintObject::combine_infill()
          }
      }
  } // void PrintObject::combine_infill()

@@ -48,6 +48,9 @@ FastShape  fast_stack_at(const FastStack *s, size_t k, const FastMore **more);
 void       fast_stack_free(FastStack *s);
 void       fast_horizontal(FastStack *all, const FastStack *slices, const FastPlace *levels, const FastHorizontal *how);
 void       fast_combine(FastStack *all, const FastPlace *levels, double most, size_t layers);
+// `solid_spacing` and the others are in nanometres, `angle` in degrees. See crates/prusa-fast/src/external.rs.
+struct FastLines { int32_t outer_width, outer_spacing, inner_spacing, solid_spacing, walls; double angle; };
+void       fast_external(FastStack *all, const FastLines *lines);
 void       fast_above_bridges(FastStack *all, const size_t *regions, size_t count, float by);
 
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.

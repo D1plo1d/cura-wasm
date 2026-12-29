@@ -48,6 +48,7 @@ pub struct Tools {
     pub corner: Corner,
     /// Whether sharp corners may reach out 5 times as far, and not only 3
     pub far: bool,
+    path: Vec<Pt>,
     last: Option<Last>,
 }
 
@@ -82,51 +83,54 @@ const DEVIATION: C = 25_000;
 const AREA_DEVIATION: C = 2_000_000;
 
 impl Tools {
+    /// What `ClipperOffset` makes of one line or outline, in `out`. `shortest`: points nearer than that count as one.
+    pub fn widen(&mut self, p: &[Pt], corner: Corner, end: End, delta: f64, arc: f64, shortest: f64) {
+        self.out.clear();
+        // `ClipperOffset::AddPath`
+        let least = shortest * shortest;
+        let near = |a: Pt, b: Pt| {
+            let (x, y) = ((a.x.wrapping_sub(b.x)) as f64, (a.y.wrapping_sub(b.y)) as f64);
+            x * x + y * y < least
+        };
+        let Some(&first) = p.first() else { return };
+        let mut n = p.len();
+        while n > 1 && matches!(end, End::Polygon | End::Line) && near(p[n - 1], first) {
+            n -= 1;
+        }
+        let mut path = std::mem::take(&mut self.path);
+        path.clear();
+        path.push(first);
+        for &q in &p[1..n] {
+            if !near(q, path[path.len() - 1]) {
+                path.push(q);
+            }
+        }
+        if path.len() >= 3 || end != End::Polygon {
+            let of = Offset {
+                points: &path,
+                lines: &[offset::Line { corner, end, points: path.len() as u32 }],
+                lowest: (end == End::Polygon).then_some(0),
+                delta,
+                miter: if self.far { 5.0 } else { 3.0 },
+                arc,
+            };
+            self.clipper.clear();
+            of.execute(false, &mut self.clipper, &mut self.room, &mut self.out);
+        }
+        self.path = path;
+    }
     /// `raw_offset`, which goes through the outlines one by one. `turn`: whether those that go backwards shrink where others
     /// grow
     pub fn each_offset(&mut self, s: &Shape, delta: f32, turn: bool) -> Shape {
         let mut all = Shape::default();
         let shortest = (delta as f64 * 0.005).abs();
-        let shortest = shortest * shortest;
-        let mut path: Vec<Pt> = vec![];
         for p in s.iter() {
-            // `ClipperOffset::AddPath`
-            let near = |a: Pt, b: Pt| {
-                let (x, y) = ((a.x.wrapping_sub(b.x)) as f64, (a.y.wrapping_sub(b.y)) as f64);
-                x * x + y * y < shortest
-            };
-            let Some(&first) = p.first() else { continue };
-            let mut n = p.len();
-            while n > 1 && near(p[n - 1], first) {
-                n -= 1;
-            }
-            path.clear();
-            path.push(first);
-            for &q in &p[1..n] {
-                if !near(q, path[path.len() - 1]) {
-                    path.push(q);
-                }
-            }
-            if path.len() < 3 {
-                continue;
-            }
             let forward = !turn || clipper::area(p) >= 0.0;
-            let line = [offset::Line { corner: self.corner, end: End::Polygon, points: path.len() as u32 }];
-            let delta = if forward { delta } else { -delta } as f64;
-            let of = Offset {
-                points: &path,
-                lines: &line,
-                lowest: Some(0),
-                delta,
-                miter: if self.far { 5.0 } else { 3.0 },
-                arc: 0.0,
-            };
-            self.clipper.clear();
-            of.execute(false, &mut self.clipper, &mut self.room, &mut self.out);
+            self.widen(p, self.corner, End::Polygon, if forward { delta } else { -delta } as f64, 0.0, shortest);
             for (_, p) in self.out.iter() {
+                let at = all.points.len();
                 all.push(p);
                 if !forward {
-                    let at = all.points.len() - p.len();
                     all.points[at..].reverse();
                 }
             }
@@ -149,7 +153,7 @@ impl Tools {
             c.add_path(p, Kind::Subject, true);
         });
         let [l, t, r, b] = c.bounds();
-        let at = |x: i32, y: i32| Pt { x, y };
+        let at = |x: i32, y: i32| Pt::new(x, y);
         let outer = [at(l - 10, b + 10), at(r + 10, b + 10), at(r + 10, t - 10), at(l - 10, t - 10)];
         c.add_path(&outer, Kind::Subject, true);
         c.reverse = true;
@@ -729,7 +733,7 @@ mod tests {
     fn walls(outline: &[&[(i32, i32)]], count: i32) -> (Vec<Vec<Line>>, Shape) {
         let mut s = Shape::default();
         for p in outline {
-            s.push(&p.iter().map(|&(x, y)| Pt { x: x * 1000, y: y * 1000 }).collect::<Vec<_>>());
+            s.push(&p.iter().map(|&(x, y)| Pt::new(x * 1000, y * 1000)).collect::<Vec<_>>());
         }
         let beads = Strategy {
             outer: 407_000,

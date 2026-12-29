@@ -16,7 +16,7 @@ pub struct More {
     pub layers: u16,
     pub extra_perimeters: u16,
 }
-const PLAIN: More = More { thickness: -1.0, bridge_angle: -1.0, layers: 1, extra_perimeters: 0 };
+pub const PLAIN: More = More { thickness: -1.0, bridge_angle: -1.0, layers: 1, extra_perimeters: 0 };
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Surfaces {
@@ -25,13 +25,21 @@ pub struct Surfaces {
     pub more: Vec<More>,
 }
 impl Surfaces {
-    fn add(&mut self, s: &Islands, kind: u8, more: More) {
+    pub fn bytes(&self) -> usize {
+        crate::memo::size_of_shape(&self.islands.shape) + self.kinds.len() * 25
+    }
+    pub fn append(&mut self, o: &Surfaces) {
+        self.islands.append(&o.islands);
+        self.kinds.extend(&o.kinds);
+        self.more.extend(&o.more);
+    }
+    pub fn add(&mut self, s: &Islands, kind: u8, more: More) {
         self.islands.append(s);
         let n = s.each().count();
         self.kinds.extend(std::iter::repeat_n(kind, n));
         self.more.extend(std::iter::repeat_n(more, n));
     }
-    fn some(&self, take: impl Fn(u8, &More) -> bool) -> Surfaces {
+    pub fn some(&self, take: impl Fn(u8, &More) -> bool) -> Surfaces {
         let mut out = Surfaces::default();
         for (n, r) in self.islands.each().enumerate() {
             if take(self.kinds[n], &self.more[n]) {
@@ -43,7 +51,7 @@ impl Surfaces {
         out
     }
     /// The outlines of those of some kinds
-    fn of(&self, kinds: &[u8]) -> Shape {
+    pub fn of(&self, kinds: &[u8]) -> Shape {
         self.some(|k, _| kinds.contains(&k)).islands.shape
     }
 }

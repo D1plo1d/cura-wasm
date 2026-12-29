@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn frame() {
-        let ring = |l: i32, h: i32| [(l, l), (h, l), (h, h), (l, h)].map(|(x, y)| Pt { x, y });
+        let ring = |l: i32, h: i32| [(l, l), (h, l), (h, h), (l, h)].map(|(x, y)| Pt::new(x, y));
         let mut p = ring(0, 1_000_000).to_vec();
         assert!(deeper(&p, &[4], 400_000.0));
         assert!(!deeper(&p, &[4], 500_000.0));

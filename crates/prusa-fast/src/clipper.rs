@@ -13,11 +13,51 @@ use std::collections::BinaryHeap;
 /// Products and sums of coordinates
 pub type C = i64;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+/// What a point carries along: nothing, or a number which Clipper calls its height, and which says where it is from.
+pub trait Height: Copy + PartialEq + Default + std::fmt::Debug + 'static {
+    const ANY: bool;
+}
+impl Height for () {
+    const ANY: bool = false;
+}
+impl Height for i32 {
+    const ANY: bool = true;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
-pub struct Pt {
+pub struct Point<Z> {
     pub x: i32,
     pub y: i32,
+    pub z: Z,
+}
+/// Clipper does not look at heights here.
+impl<Z> PartialEq for Point<Z> {
+    #[inline(always)]
+    fn eq(&self, o: &Point<Z>) -> bool {
+        self.x == o.x && self.y == o.y
+    }
+}
+impl<Z> Eq for Point<Z> {}
+pub type Pt = Point<()>;
+/// A point with a height
+pub type Pz = Point<i32>;
+
+impl<Z: Default> Point<Z> {
+    #[inline(always)]
+    pub fn new(x: i32, y: i32) -> Point<Z> {
+        Point { x, y, z: Z::default() }
+    }
+}
+impl Pz {
+    pub fn flat(self) -> Pt {
+        Pt::new(self.x, self.y)
+    }
+}
+impl Pt {
+    pub fn at(self, z: i32) -> Pz {
+        Pz { x: self.x, y: self.y, z }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,10 +94,10 @@ const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 
 #[derive(Clone, Copy)]
-struct Edge {
-    bot: Pt,
-    curr: Pt,
-    top: Pt,
+struct Edge<Z> {
+    bot: Point<Z>,
+    curr: Point<Z>,
+    top: Point<Z>,
     dx: f64,
     kind: Kind,
     side: u8,
@@ -82,15 +122,15 @@ struct Minimum {
 }
 
 #[derive(Clone, Copy)]
-struct Cross {
+struct Cross<Z> {
     a: Id,
     b: Id,
-    p: Pt,
+    p: Point<Z>,
 }
 
 #[derive(Clone, Copy)]
-struct OutPt {
-    p: Pt,
+struct OutPt<Z> {
+    p: Point<Z>,
     idx: u32,
     next: Id,
     prev: Id,
@@ -108,16 +148,16 @@ struct OutRec {
 }
 
 #[derive(Clone, Copy)]
-struct Joint {
+struct Joint<Z> {
     a: Id,
     b: Id,
-    off: Pt,
+    off: Point<Z>,
 }
 
 /// Outlines one after the other, as C++ gets them
 #[derive(Clone, Debug, Default)]
-pub struct Outlines {
-    pub points: Vec<Pt>,
+pub struct Outlines<Z = ()> {
+    pub points: Vec<Point<Z>>,
     pub heads: Vec<Head>,
 }
 
@@ -130,13 +170,13 @@ pub struct Head {
     pub points: u32,
 }
 
-impl Outlines {
+impl<Z> Outlines<Z> {
     pub fn clear(&mut self) {
         self.points.clear();
         self.heads.clear();
     }
     /// Each with its points
-    pub fn iter(&self) -> impl Iterator<Item = (Head, &[Pt])> {
+    pub fn iter(&self) -> impl Iterator<Item = (Head, &[Point<Z>])> {
         let mut at = 0;
         self.heads.iter().map(move |h| {
             at += h.points as usize;
@@ -159,7 +199,7 @@ struct Hot {
 }
 impl Hot {
     #[inline(always)]
-    fn new(id: Id, d: &Edge, x: i32) -> Hot {
+    fn new<Z>(id: Id, d: &Edge<Z>, x: i32) -> Hot {
         Hot { bot_x: d.bot.x as f64, bot_y: d.bot.y as f64, dx: d.dx, x: x as f64, top_y: d.top.y, id }
     }
 }
@@ -225,8 +265,8 @@ struct Look {
 struct Failed;
 type Res<T> = Result<T, Failed>;
 
-pub struct Clipper {
-    e: Vec<Edge>,
+pub struct Clipper<Z = ()> {
+    e: Vec<Edge<Z>>,
     minima: Vec<Minimum>,
     current: usize,
     open: bool,
@@ -235,11 +275,11 @@ pub struct Clipper {
     next: i32,
     active: Id,
     sorted: Id,
-    p: Vec<OutPt>,
+    p: Vec<OutPt<Z>>,
     rec: Vec<OutRec>,
-    joins: Vec<Joint>,
-    ghosts: Vec<Joint>,
-    crosses: Vec<Cross>,
+    joins: Vec<Joint<Z>>,
+    ghosts: Vec<Joint<Z>>,
+    crosses: Vec<Cross<Z>>,
     maxima: Vec<i32>,
     /// The height the sweep is at
     now: i32,
@@ -253,6 +293,23 @@ pub struct Clipper {
     pub strict: bool,
     pub collinear: bool,
     tree: bool,
+    /// Gives a new point its height, from the ends of the two edges that cross there. It can note things in `met`.
+    pub fill: Option<FillHeight<Z>>,
+    pub met: Vec<[Z; 2]>,
+}
+pub type FillHeight<Z> = fn(&mut Vec<[Z; 2]>, [Point<Z>; 4], &mut Point<Z>);
+
+/// `ClipperZIntersectionVisitor`: a point between two heights gets the number of an entry with them, from -1 down.
+pub fn note_heights(met: &mut Vec<[i32; 2]>, ends: [Pz; 4], at: &mut Pz) {
+    let mut z = ends.map(|p| p.z);
+    z.sort_unstable();
+    match z.iter().find(|&&b| b != z[0]) {
+        None => at.z = z[0],
+        Some(&b) => {
+            met.push([z[0], b]);
+            at.z = -(met.len() as i32);
+        }
+    }
 }
 
 #[inline(always)]
@@ -285,15 +342,15 @@ pub fn round32(v: f64) -> i32 {
 }
 
 #[inline(always)]
-fn slopes3(a: Pt, b: Pt, c: Pt) -> bool {
+fn slopes3<Z: Height>(a: Point<Z>, b: Point<Z>, c: Point<Z>) -> bool {
     (a.y as C - b.y as C) * (b.x as C - c.x as C) == (a.x as C - b.x as C) * (b.y as C - c.y as C)
 }
 #[inline(always)]
-fn slopes4(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
+fn slopes4<Z: Height>(a: Point<Z>, b: Point<Z>, c: Point<Z>, d: Point<Z>) -> bool {
     (a.y as C - b.y as C) * (c.x as C - d.x as C) == (a.x as C - b.x as C) * (c.y as C - d.y as C)
 }
 #[inline]
-fn between(a: Pt, b: Pt, c: Pt) -> bool {
+fn between<Z: Height>(a: Point<Z>, b: Point<Z>, c: Point<Z>) -> bool {
     if a == c || a == b || c == b {
         false
     } else if a.x != c.x {
@@ -312,7 +369,7 @@ fn overlap(mut a: i32, mut b: i32, mut c: i32, mut d: i32) -> bool {
     a < d && c < b
 }
 #[inline]
-fn slope(a: Pt, b: Pt) -> f64 {
+fn slope<Z: Height>(a: Point<Z>, b: Point<Z>) -> f64 {
     if a.y == b.y {
         HORIZONTAL
     } else {
@@ -320,7 +377,7 @@ fn slope(a: Pt, b: Pt) -> f64 {
     }
 }
 
-impl Edge {
+impl<Z: Height> Edge<Z> {
     #[inline(always)]
     fn horizontal(&self) -> bool {
         self.dx == HORIZONTAL
@@ -337,11 +394,12 @@ impl Edge {
     #[inline(always)]
     fn flip(&mut self) {
         std::mem::swap(&mut self.top.x, &mut self.bot.x);
+        std::mem::swap(&mut self.top.z, &mut self.bot.z);
     }
 }
 
 /// Twice as precise as needed, but the sum must come out as in the original.
-pub fn area(p: &[Pt]) -> f64 {
+pub fn area<Z: Height>(p: &[Point<Z>]) -> f64 {
     if p.len() < 3 {
         return 0.0;
     }
@@ -355,7 +413,7 @@ pub fn area(p: &[Pt]) -> f64 {
 }
 
 /// 0 outside, 1 inside, -1 on the line.
-pub fn point_in(at: Pt, path: &[Pt]) -> i32 {
+pub fn point_in<Z: Height>(at: Point<Z>, path: &[Point<Z>]) -> i32 {
     let n = path.len();
     if n < 3 {
         return 0;
@@ -374,7 +432,7 @@ pub fn point_in(at: Pt, path: &[Pt]) -> i32 {
 
 /// Counts a side for `point_in`. Says whether the point is on it.
 #[inline(always)]
-pub fn step(p: Pt, a: Pt, b: Pt, r: &mut i32) -> bool {
+pub fn step<Z: Height>(p: Point<Z>, a: Point<Z>, b: Point<Z>, r: &mut i32) -> bool {
     if b.y == p.y && (b.x == p.x || (a.y == p.y && ((b.x > p.x) == (a.x < p.x)))) {
         return true;
     }
@@ -394,7 +452,7 @@ pub fn step(p: Pt, a: Pt, b: Pt, r: &mut i32) -> bool {
     false
 }
 
-impl Default for Clipper {
+impl<Z: Height> Default for Clipper<Z> {
     fn default() -> Self {
         Clipper::new()
     }
@@ -416,8 +474,8 @@ macro_rules! rec {
     };
 }
 
-impl Clipper {
-    pub fn new() -> Clipper {
+impl<Z: Height> Clipper<Z> {
+    pub fn new() -> Clipper<Z> {
         Clipper {
             e: vec![],
             minima: vec![],
@@ -443,6 +501,8 @@ impl Clipper {
             strict: false,
             collinear: false,
             tree: false,
+            fill: None,
+            met: vec![],
         }
     }
     pub fn clear(&mut self) {
@@ -542,7 +602,7 @@ impl Clipper {
         ahead(self, r)
     }
 
-    pub fn add_path(&mut self, pg: &[Pt], kind: Kind, closed: bool) -> bool {
+    pub fn add_path(&mut self, pg: &[Point<Z>], kind: Kind, closed: bool) -> bool {
         if pg.is_empty() {
             return false;
         }
@@ -593,9 +653,9 @@ impl Clipper {
         self.e.extend(pg[..=hi].iter().enumerate().map(|(i, &p)| {
             let i = i as Id;
             Edge {
-                bot: Pt::default(),
+                bot: Point::default(),
                 curr: p,
-                top: Pt::default(),
+                top: Point::default(),
                 dx: 0.0,
                 kind: Kind::Subject,
                 side: 0,
@@ -710,7 +770,7 @@ impl Clipper {
     }
 
     /// Whether Clipper would take all points of an outline as they are
-    fn clean(&self, p: &[Pt]) -> bool {
+    fn clean(&self, p: &[Point<Z>]) -> bool {
         let (mut a, mut b) = (p[p.len() - 2], p[p.len() - 1]);
         for &c in p {
             if b == c || (slopes3(a, b, c) && (!self.collinear || !between(a, b, c))) {
@@ -817,8 +877,8 @@ impl Clipper {
         self.line.hot.clear();
         self.line.stale = false;
         self.next = i32::MIN;
-        // Open lines have level edges that stay, and strictly simple outlines look at every edge.
-        self.eager = self.open || self.strict;
+        // Open lines have level edges that stay, and strictly simple outlines and heights look at every edge.
+        self.eager = self.open || self.strict || Z::ANY;
         // The original takes them from the end.
         sort(&mut self.minima, |a, b| a.y < b.y);
         self.minima.reverse();
@@ -862,7 +922,7 @@ impl Clipper {
     }
 
     /// Whether it worked
-    pub fn execute(&mut self, op: Op, subject: Fill, clip: Fill, out: &mut Outlines) -> bool {
+    pub fn execute(&mut self, op: Op, subject: Fill, clip: Fill, out: &mut Outlines<Z>) -> bool {
         out.clear();
         self.tree = false;
         if !self.run(op, subject, clip) {
@@ -882,7 +942,7 @@ impl Clipper {
         true
     }
 
-    pub fn execute_tree(&mut self, op: Op, subject: Fill, clip: Fill, out: &mut Outlines) -> bool {
+    pub fn execute_tree(&mut self, op: Op, subject: Fill, clip: Fill, out: &mut Outlines<Z>) -> bool {
         out.clear();
         self.tree = true;
         if !self.run(op, subject, clip) {
@@ -911,7 +971,7 @@ impl Clipper {
     }
 
     /// Adds the points of an outline to `out`, and counts them.
-    fn contour(&self, start: Id, out: &mut Outlines) -> usize {
+    fn contour(&self, start: Id, out: &mut Outlines<Z>) -> usize {
         let from = out.points.len();
         let mut i = start;
         loop {
@@ -1001,12 +1061,12 @@ impl Clipper {
 
     /// Where an edge is at the height of the sweep
     #[inline]
-    fn curr(&self, i: Id) -> Pt {
+    fn curr(&self, i: Id) -> Point<Z> {
         let d = &e!(self, i);
         if self.eager || d.horizontal() {
             d.curr
         } else {
-            Pt { x: d.top_x(self.now), y: self.now }
+            Point::new(d.top_x(self.now), self.now)
         }
     }
 
@@ -1072,7 +1132,7 @@ impl Clipper {
                     e!(self, a.id).curr.y = before;
                     let mut p = meet(&e!(self, a.id), &e!(self, b.id));
                     if p.y < y {
-                        p = Pt { x: e!(self, a.id).top_x(y), y };
+                        p = Point::new(e!(self, a.id).top_x(y), y);
                     }
                     // Whether they can be done in the order of their height is seen from where they were before.
                     for (i, k) in [(a.id, k - 1), (b.id, k)] {
@@ -1388,7 +1448,7 @@ impl Clipper {
             return;
         }
         let new = e!(self, i);
-        let before = |a: &Edge| {
+        let before = |a: &Edge<Z>| {
             if new.curr.x == a.curr.x {
                 if new.top.y > a.top.y {
                     new.top.x < a.top_x(new.top.y)
@@ -1511,7 +1571,7 @@ impl Clipper {
                 }
                 let mut k = e!(self, l).next_ael;
                 while k != NIL && k != r {
-                    self.cross(r, k, e!(self, l).curr);
+                    e!(self, l).curr = self.cross(r, k, e!(self, l).curr);
                     k = e!(self, k).next_ael;
                 }
             }
@@ -1666,7 +1726,22 @@ impl Clipper {
         }
     }
 
-    fn local_min(&mut self, a: Id, b: Id, at: Pt) -> Id {
+    /// `SetZ`
+    #[inline(always)]
+    fn set_z(&mut self, at: &mut Point<Z>, a: Id, b: Id) {
+        if !Z::ANY || at.z != Z::default() {
+            return;
+        }
+        let Some(fill) = self.fill else { return };
+        let (a, b) = (&e!(self, a), &e!(self, b));
+        let ends = [a.bot, a.top, b.bot, b.top];
+        match ends.iter().find(|&p| p == at) {
+            Some(p) => at.z = p.z,
+            None => fill(&mut self.met, ends, at),
+        }
+    }
+
+    fn local_min(&mut self, a: Id, b: Id, at: Point<Z>) -> Id {
         let (i, o) = if e!(self, b).horizontal() || e!(self, a).dx > e!(self, b).dx { (a, b) } else { (b, a) };
         let r = self.add_pt(i, at);
         e!(self, o).out = e!(self, i).out;
@@ -1679,7 +1754,7 @@ impl Clipper {
             if q.out >= 0 && q.top.y < at.y && d.top.y < at.y {
                 let (x, y) = (q.top_x(at.y), d.top_x(at.y));
                 if x == y && d.delta != 0 && q.delta != 0 {
-                    let c = Pt { x, y: at.y };
+                    let c = Point::new(x, at.y);
                     if slopes4(c, q.top, c, d.top) {
                         let o = self.add_pt(prev, at);
                         self.joins.push(Joint { a: r, b: o, off: d.top });
@@ -1690,7 +1765,7 @@ impl Clipper {
         r
     }
 
-    fn local_max(&mut self, a: Id, b: Id, at: Pt) {
+    fn local_max(&mut self, a: Id, b: Id, at: Point<Z>) {
         self.add_pt(a, at);
         if e!(self, b).delta == 0 {
             self.add_pt(b, at);
@@ -1706,7 +1781,13 @@ impl Clipper {
         }
     }
 
-    fn cross(&mut self, a: Id, b: Id, at: Pt) {
+    /// Gives back the point, which may have a height now.
+    fn cross(&mut self, a: Id, b: Id, mut at: Point<Z>) -> Point<Z> {
+        self.set_z(&mut at, a, b);
+        self.cross_there(a, b, at);
+        at
+    }
+    fn cross_there(&mut self, a: Id, b: Id, at: Point<Z>) {
         let (mut x, mut y) = (e!(self, a), e!(self, b));
         let (ca, cb) = (x.out >= 0, y.out >= 0);
         if x.delta == 0 || y.delta == 0 {
@@ -1837,7 +1918,7 @@ impl Clipper {
         }
     }
 
-    fn add_pt(&mut self, i: Id, at: Pt) -> Id {
+    fn add_pt(&mut self, i: Id, at: Point<Z>) -> Id {
         let d = e!(self, i);
         let new = self.p.len() as Id;
         if d.out < 0 {
@@ -2103,7 +2184,7 @@ impl Clipper {
 
     fn horizontal(&mut self, mut i: Id) -> Res<()> {
         let open = e!(self, i).delta == 0;
-        let direction = |d: &Edge| {
+        let direction = |d: &Edge<Z>| {
             if d.bot.x < d.top.x {
                 (true, d.bot.x, d.top.x)
             } else {
@@ -2142,7 +2223,7 @@ impl Clipper {
                 let x = self.curr(k).x;
                 while top < tops.len() && (if right { tops[top] < x } else { tops[top] > x }) {
                     if e!(self, i).out >= 0 && !open {
-                        let at = Pt { x: tops[top], y: e!(self, i).bot.y };
+                        let at = Point::new(tops[top], e!(self, i).bot.y);
                         self.add_pt(i, at);
                     }
                     top += 1;
@@ -2155,7 +2236,13 @@ impl Clipper {
                     break;
                 }
                 if h.out >= 0 && !open {
-                    op1 = self.add_pt(i, self.curr(k));
+                    let mut at = self.curr(k);
+                    if Z::ANY {
+                        let (a, b) = if right { (i, k) } else { (k, i) };
+                        self.set_z(&mut at, a, b);
+                        e!(self, k).curr = at;
+                    }
+                    op1 = self.add_pt(i, at);
                     self.join_level(i, op1);
                     self.ghosts.push(Joint { a: op1, b: NIL, off: h.bot });
                 }
@@ -2167,7 +2254,7 @@ impl Clipper {
                     self.delete_ael(pair);
                     return Ok(());
                 }
-                let at = Pt { x, y: h.curr.y };
+                let at = Point::new(x, h.curr.y);
                 if right {
                     self.cross(i, k, at);
                 } else {
@@ -2272,7 +2359,7 @@ impl Clipper {
                 if e!(self, i).curr.x > e!(self, n).curr.x {
                     let mut p = meet(&e!(self, i), &e!(self, n));
                     if p.y < y {
-                        p = Pt { x: e!(self, i).top_x(y), y };
+                        p = Point::new(e!(self, i).top_x(y), y);
                     }
                     self.crosses.push(Cross { a: i, b: n, p });
                     self.swap_sel(i, n);
@@ -2294,7 +2381,7 @@ impl Clipper {
     fn order_places(&mut self) -> bool {
         sort(&mut self.crosses, |a, b| b.p.y < a.p.y);
         let place = |s: &Self, i: Id| e!(s, i).prev_sel;
-        let adjacent = |s: &Self, c: &Cross| place(s, c.a).abs_diff(place(s, c.b)) == 1;
+        let adjacent = |s: &Self, c: &Cross<Z>| place(s, c.a).abs_diff(place(s, c.b)) == 1;
         let n = self.crosses.len();
         let mut fine = true;
         for i in 0..n {
@@ -2323,7 +2410,7 @@ impl Clipper {
             i = d.next_ael;
         }
         sort(&mut self.crosses, |a, b| b.p.y < a.p.y);
-        let adjacent = |s: &Self, c: &Cross| e!(s, c.a).next_sel == c.b || e!(s, c.a).prev_sel == c.b;
+        let adjacent = |s: &Self, c: &Cross<Z>| e!(s, c.a).next_sel == c.b || e!(s, c.a).prev_sel == c.b;
         let n = self.crosses.len();
         for i in 0..n {
             if !adjacent(self, &self.crosses[i]) {
@@ -2340,7 +2427,7 @@ impl Clipper {
 
     fn maxima_at(&mut self, i: Id) -> Res<()> {
         let pair = self.maxima_pair_ex(i);
-        let top = e!(self, i).top;
+        let mut top = e!(self, i).top;
         if pair == NIL {
             if e!(self, i).out >= 0 {
                 self.add_pt(i, top);
@@ -2350,7 +2437,10 @@ impl Clipper {
         }
         let mut n = e!(self, i).next_ael;
         while n != NIL && n != pair {
-            self.cross(i, n, top);
+            top = self.cross(i, n, top);
+            if Z::ANY {
+                e!(self, i).top = top;
+            }
             self.swap_ael(i, n);
             n = e!(self, i).next_ael;
         }
@@ -2398,16 +2488,22 @@ impl Clipper {
                 }
                 self.add_sel(i);
             } else {
-                e!(self, i).curr = Pt { x: d.top_x(y), y };
+                let mut at = Point::new(d.top_x(y), y);
+                if Z::ANY {
+                    at.z = [d.top, d.bot].iter().find(|p| p.y == y).map_or(at.z, |p| p.z);
+                }
+                e!(self, i).curr = at;
             }
             if self.strict {
                 let d = e!(self, i);
                 if d.out >= 0 && d.delta != 0 && d.prev_ael != NIL {
                     let o = e!(self, d.prev_ael);
                     if o.out >= 0 && o.curr.x == d.curr.x && o.delta != 0 {
-                        let a = self.add_pt(d.prev_ael, d.curr);
-                        let b = self.add_pt(i, d.curr);
-                        self.joins.push(Joint { a, b, off: d.curr });
+                        let mut at = d.curr;
+                        self.set_z(&mut at, d.prev_ael, i);
+                        let a = self.add_pt(d.prev_ael, at);
+                        let b = self.add_pt(i, at);
+                        self.joins.push(Joint { a, b, off: at });
                     }
                 }
             }
@@ -2517,7 +2613,7 @@ impl Clipper {
         new
     }
 
-    fn join_level_at(&mut self, a: Id, a2: Id, b: Id, b2: Id, at: Pt, discard_left: bool) -> bool {
+    fn join_level_at(&mut self, a: Id, a2: Id, b: Id, b2: Id, at: Point<Z>, discard_left: bool) -> bool {
         let right = |s: &Self, i: Id, j: Id| p!(s, i).p.x <= p!(s, j).p.x;
         let (d1, d2) = (right(self, a, a2), right(self, b, b2));
         if d1 == d2 {
@@ -2561,7 +2657,7 @@ impl Clipper {
     }
 
     /// Splits both outlines at a shared point and crosses them over.
-    fn cross_over(&mut self, j: &mut Joint, a: Id, b: Id, reverse: bool) {
+    fn cross_over(&mut self, j: &mut Joint<Z>, a: Id, b: Id, reverse: bool) {
         let a2 = self.dup(a, !reverse);
         let b2 = self.dup(b, reverse);
         if reverse {
@@ -2579,7 +2675,7 @@ impl Clipper {
         j.b = a2;
     }
 
-    fn join_points(&mut self, j: &mut Joint, r1: Id, r2: Id) -> bool {
+    fn join_points(&mut self, j: &mut Joint<Z>, r1: Id, r2: Id) -> bool {
         let (mut a, mut b) = (j.a, j.b);
         let (pa, pb) = (p!(self, a).p, p!(self, b).p);
         let level = pa.y == j.off.y;
@@ -2635,7 +2731,7 @@ impl Clipper {
             if left >= right {
                 return false;
             }
-            let on = |p: Pt| p.x >= left && p.x <= right;
+            let on = |p: Point<Z>| p.x >= left && p.x <= right;
             let (at, discard) = if on(x1) {
                 (x1, x1.x > x2.x)
             } else if on(y1) {
@@ -2687,7 +2783,7 @@ impl Clipper {
             }
         }
     }
-    fn point_in_out(&self, at: Pt, start: Id) -> i32 {
+    fn point_in_out(&self, at: Point<Z>, start: Id) -> i32 {
         let mut r = 0;
         let mut i = start;
         loop {
@@ -2870,9 +2966,9 @@ impl Clipper {
 }
 
 /// `IntersectPoint`
-fn meet(a: &Edge, b: &Edge) -> Pt {
+fn meet<Z: Height>(a: &Edge<Z>, b: &Edge<Z>) -> Point<Z> {
     if a.dx == b.dx {
-        return Pt { x: a.top_x(a.curr.y), y: a.curr.y };
+        return Point::new(a.top_x(a.curr.y), a.curr.y);
     }
     let (ax, ay, bx, by) = (a.bot.x as f64, a.bot.y as f64, b.bot.x as f64, b.bot.y as f64);
     let (mut x, mut y);
@@ -2898,5 +2994,5 @@ fn meet(a: &Edge, b: &Edge) -> Pt {
         to = a.curr.y;
         x = if a.dx.abs() > b.dx.abs() { b.top_x(to) } else { a.top_x(to) };
     }
-    Pt { x, y: to }
+    Point::new(x, to)
 }

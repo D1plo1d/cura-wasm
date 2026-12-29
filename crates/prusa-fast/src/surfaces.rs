@@ -54,7 +54,7 @@ impl Surfaces {
 }
 
 thread_local!(static TOOLS: RefCell<Tools> = RefCell::default());
-fn with<T>(f: impl FnOnce(&mut Tools) -> T) -> T {
+pub(crate) fn with<T>(f: impl FnOnce(&mut Tools) -> T) -> T {
     TOOLS.with_borrow_mut(f)
 }
 fn join(a: &mut Shape, b: &Shape) {

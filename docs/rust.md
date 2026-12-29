@@ -4,12 +4,12 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 
 | | Piece | C++ lines | State |
 |---|---|---|---|
-| 1 | Clipper: cutting and offsetting outlines | 3,600 | Done, but for the version that carries heights along |
+| 1 | Clipper: cutting and offsetting outlines | 3,600 | Done |
 | 2 | Arachne walls, and the Voronoi diagrams under them | 5,000 | Done, but for outlines that need turning (left to the C++) |
 | 3 | From the mesh to layers (`TriangleMeshSlicer`) | 2,100 | Done: `slices.rs` |
 | 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | |
 | 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `Feature`) | 5,000 | |
-| 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Begun: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`). Not yet: bridges themselves |
+| 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Begun: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`), how tops, bottoms and bridges grow into what is around them, and which way bridges go (`grow.rs`, `external.rs`). Not yet: solid infill as a bridge over sparse infill, which needs infill first |
 | 7 | Infill | 8,700 | |
 | 8 | Supports: grid, snug, organic | 8,300 | |
 | 9 | Skirt, brim, wipe tower | 5,000 | |
@@ -33,7 +33,8 @@ As more is in Rust, whole stages call each other there, and the lists in between
 ## What it takes to be the same to the bit
 
 - **`std::sort`** of GNU's library leaves equals in an order of its own, and results depend on it. `boostvoronoi::utils::sort` does the same. Where no two are equal any sort will do, which is faster.
-- **`std::unordered_multimap`** gives equals last in, first out.
+- **`std::unordered_multimap`** gives equals last in, first out. One goes through a `std::unordered_map` in the order of its buckets (`external.rs`, `order`).
+- **Heights in Clipper:** its own `==` looks at x and y alone, while that of its callers looks at the height too.
 - **Eigen** adds up a turn and shift as `t + ((a + b) + c)`. A `dot` of three floats is `a + (b + c)`, one of three doubles `(a + b) + c`.
 - **Numbers too large** for an `int` become the lowest one, as on x86 (`geo::whole32`).
 - **Coordinates** are 32-bit nanometres and wrap around.

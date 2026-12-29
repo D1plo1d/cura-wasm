@@ -42,6 +42,12 @@ impl Islands {
     pub fn append(&mut self, o: &Islands) {
         o.shape.iter().zip(&o.hole).for_each(|(p, h)| self.push(p, *h));
     }
+    /// Some of its outlines
+    pub fn some(&self, r: std::ops::Range<usize>) -> Islands {
+        let mut out = Islands::default();
+        r.for_each(|k| out.push(self.shape.get(k), self.hole[k]));
+        out
+    }
     pub fn is_empty(&self) -> bool {
         self.hole.is_empty()
     }
@@ -78,7 +84,7 @@ impl Tools {
         }
     }
     /// `clipper_union` with islands for a result
-    fn union_tree(&mut self, s: &Shape, fill: Fill) -> Islands {
+    pub fn union_tree(&mut self, s: &Shape, fill: Fill) -> Islands {
         self.start(s, &Shape::default());
         self.clipper.execute_tree(Op::Union, fill, fill, &mut self.out);
         Islands::of(&self.out, -1)
@@ -145,7 +151,11 @@ impl Tools {
     /// `offset2_ex`
     pub fn offset2_ex(&mut self, s: &Islands, first: f32, then: f32) -> Islands {
         let s = self.offset_islands(s, first);
-        let raw = self.each_offset(&s, then, true);
+        self.shrink_ex(&s, then)
+    }
+    /// `offset_ex` of outlines
+    pub fn shrink_ex(&mut self, s: &Shape, then: f32) -> Islands {
+        let raw = self.each_offset(s, then, true);
         if then > 0.0 {
             return self.union_tree(&raw, Fill::NonZero);
         }

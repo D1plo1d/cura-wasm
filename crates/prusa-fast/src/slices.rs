@@ -104,10 +104,10 @@ enum Found {
 }
 
 fn round(v: V3) -> Pt {
-    Pt { x: whole32((v[0] + 0.5).floor() as f64), y: whole32((v[1] + 0.5).floor() as f64) }
+    Pt::new(whole32((v[0] + 0.5).floor() as f64), whole32((v[1] + 0.5).floor() as f64))
 }
 fn cut_off(v: V3) -> Pt {
-    Pt { x: whole32(v[0] as f64), y: whole32(v[1] as f64) }
+    Pt::new(whole32(v[0] as f64), whole32(v[1] as f64))
 }
 
 /// `slice_facet`
@@ -153,7 +153,7 @@ fn slice_face(z: f32, v: &[V3; 3], ids: Face, edges: Face, lowest: usize, color:
             } else if t >= 1.0 {
                 round(*b)
             } else {
-                Pt { x: at(0), y: at(1) }
+                Pt::new(at(0), at(1))
             };
             points[n] = (p, points[n].1, edges[k]);
             n += 1;
@@ -721,7 +721,7 @@ impl Loops {
         let Some(&mine) = o.colors.last().filter(|_| self.colored) else { return false };
         if mine != color {
             let p = o.points[o.points.len() - 1];
-            o.points.push(Pt { x: p.x.wrapping_add(to.x) / 2, y: p.y.wrapping_add(to.y) / 2 });
+            o.points.push(Pt::new(p.x.wrapping_add(to.x) / 2, p.y.wrapping_add(to.y) / 2));
             o.colors.push(mine);
         }
         o.colors.push(color);
@@ -859,7 +859,7 @@ impl Near {
     /// The nearest, and how far it is, squared
     fn find(&self, open: &[Open], p: Pt) -> Option<((u32, bool), f64)> {
         let half = 1 << (self.log2 - 1);
-        let (x, y) = self.cell(Pt { x: p.x.wrapping_add(half), y: p.y.wrapping_add(half) });
+        let (x, y) = self.cell(Pt::new(p.x.wrapping_add(half), p.y.wrapping_add(half)));
         let mut best: Option<((u32, bool), f64)> = None;
         for (x, y) in [(x - 1, y - 1), (x, y - 1), (x - 1, y), (x, y)] {
             // The last one that came is the first in a hash table of GNU's library.

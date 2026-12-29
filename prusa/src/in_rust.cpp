@@ -431,6 +431,27 @@ static std::vector<FastPlace> places(const LayerPtrs &layers, size_t region)
 #define COMPARE_FILL(name)
 #endif
 
+void PrintObject::process_external_surfaces()
+{
+    COMPARE_FILL(process_external_surfaces)
+    for (size_t r = 0; r < this->num_printing_regions(); ++r) {
+        m_print->throw_if_canceled();
+        const PrintRegionConfig &c = this->printing_region(r).config();
+        std::vector<FastLines>   lines;
+        for (const Layer *l : m_layers) {
+            const LayerRegion &m = *l->regions()[r];
+            const Flow         outer = m.flow(frExternalPerimeter);
+            lines.push_back({int32_t(outer.scaled_width()), int32_t(outer.scaled_spacing()), int32_t(m.flow(frPerimeter).scaled_spacing()), int32_t(m.flow(frSolidInfill).scaled_spacing()), c.perimeters.value, c.bridge_angle.value});
+        }
+        const Stack all(each(m_layers, r, false));
+        fast_external(all.all, lines.data());
+        tbb::parallel_for(size_t(0), m_layers.size(), [&](size_t k) { all.get(k, m_layers[k]->m_regions[r]->m_fill_surfaces.surfaces); });
+    }
+    if (this->has_raft() && !m_layers.empty())
+        for (LayerRegion *m : m_layers.front()->m_regions)
+            for (Surface &s : m->m_fill_surfaces) s.bridge_angle = -1;
+}
+
 void PrintObject::discover_horizontal_shells()
 {
     COMPARE_FILL(discover_horizontal_shells)
