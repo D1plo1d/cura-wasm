@@ -1,6 +1,6 @@
 //! From an outline to its walls: PrusaSlicer's `WallToolPaths::generate`.
 
-use crate::arachne::{self, Junction, Line};
+use crate::arachne::{self, Bones, Junction, Line};
 use crate::beading::Strategy;
 use crate::clipper::{self, Clipper, Fill, Kind, Op, Outlines, Pt};
 use crate::diagram::Skeleton;
@@ -9,7 +9,7 @@ use crate::math::atan2;
 use crate::offset::{self, Corner, End, Offset, Room};
 
 /// Outlines one after the other
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Shape {
     pub points: Vec<Pt>,
     pub ends: Vec<u32>,
@@ -44,6 +44,17 @@ pub struct Tools {
     pub clipper: Clipper,
     pub room: Room,
     pub out: Outlines,
+    last: Option<Last>,
+}
+
+/// The last outline and its skeleton. Often walls are made once with one line, to see whether anything is above, and then with
+/// all of them.
+struct Last {
+    outline: Shape,
+    small_area: f64,
+    angle: f32,
+    /// None if the outline has no area
+    made: Option<Option<Bones>>,
 }
 
 pub struct Settings {
@@ -161,10 +172,6 @@ impl Tools {
 
     /// `dot`: the corners of a dot of some radius
     pub fn walls(&mut self, outline: &Shape, s: &Settings, dot: &dyn Fn(i32) -> [Pt; 6]) -> Walls {
-        let mended = self.mend(outline, s.small_area);
-        if mended.iter().map(area).sum::<f64>() <= 0.0 {
-            return Walls::None;
-        }
         let settings = arachne::Settings {
             beads: &s.beads,
             step: 800_000,
@@ -173,7 +180,18 @@ impl Tools {
             propagation_dist: s.beads.transition_length,
             dot,
         };
-        let raw = Skeleton::new(mended.iter()).and_then(|d| arachne::walls(&d, &settings));
+        let angle = s.beads.transition_angle;
+        let known = |l: &Last| l.outline == *outline && l.small_area == s.small_area && l.angle == angle;
+        if !self.last.as_ref().is_some_and(known) {
+            let mended = self.mend(outline, s.small_area);
+            let made = (mended.iter().map(area).sum::<f64>() > 0.0)
+                .then(|| Skeleton::new(mended.iter()).and_then(|d| arachne::bones(&d, &settings)));
+            self.last = Some(Last { outline: outline.clone(), small_area: s.small_area, angle, made });
+        }
+        let raw = match &self.last.as_ref().unwrap().made {
+            None => return Walls::None,
+            Some(bones) => bones.as_ref().and_then(|b| arachne::walls(b, &settings)),
+        };
         let Some(raw) = raw else { return Walls::Odd };
         let mut lines = vec![];
         let mut inner = Shape::default();

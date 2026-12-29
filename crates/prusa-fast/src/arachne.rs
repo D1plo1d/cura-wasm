@@ -124,22 +124,46 @@ struct Graph<'a> {
     odd: Flag<bool>,
 }
 
-/// The walls inside an outline, from the outer one in. None if something is odd about it
-pub fn walls(d: &Skeleton, s: &Settings) -> Option<Vec<Vec<Line>>> {
-    let mut g = Graph {
-        n: vec![],
-        e: vec![],
-        s,
-        mids: vec![],
-        ends: vec![],
-        beadings: vec![],
-        junctions: vec![],
-        next_id: 0,
-        out: vec![],
-        built: (0, 0),
-        odd: Flag::new(false),
-    };
+/// The skeleton of an outline, before anything about lines went into it
+#[derive(Default)]
+pub struct Bones {
+    n: Vec<Node>,
+    e: Vec<Edge>,
+    built: (usize, usize),
+}
+
+impl<'a> Graph<'a> {
+    fn new(s: &'a Settings<'a>, bones: &Bones) -> Graph<'a> {
+        let room = |n: usize| n + n / 8;
+        let mut g = Graph {
+            n: Vec::with_capacity(room(bones.n.len())),
+            e: Vec::with_capacity(room(bones.e.len())),
+            s,
+            mids: vec![],
+            ends: vec![],
+            beadings: vec![],
+            junctions: vec![],
+            next_id: 0,
+            out: vec![],
+            built: bones.built,
+            odd: Flag::new(false),
+        };
+        g.n.extend_from_slice(&bones.n);
+        g.e.extend_from_slice(&bones.e);
+        g
+    }
+}
+
+/// None if something is odd about the outline
+pub fn bones(d: &Skeleton, s: &Settings) -> Option<Bones> {
+    let mut g = Graph::new(s, &Bones::default());
     g.construct(d)?;
+    Some(Bones { n: g.n, e: g.e, built: g.built })
+}
+
+/// The walls inside an outline, from the outer one in. None if something is odd about it
+pub fn walls(bones: &Bones, s: &Settings) -> Option<Vec<Vec<Line>>> {
+    let mut g = Graph::new(s, bones);
     g.mark_central();
     g.count_beads();
     g.fill_gaps_between_central();
