@@ -54,13 +54,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: cura-cli, path: target/release/cura-cli }
 
-  # PrusaSlicer's engine: its own C++, compiled for the browser and for tests
+  # PrusaSlicer's engine: its own C++ and the parts in Rust, compiled for the browser and for tests
   prusa:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST && rustup target add wasm32-unknown-unknown
+      - run: rustup toolchain install $RUST --profile minimal --component rust-src && rustup default $RUST && rustup target add wasm32-unknown-unknown
       - uses: actions/cache@v4
         with: { path: ~/.cache/ccache, key: "prusa-${{ github.run_id }}", restore-keys: prusa- }
       - name: Tools

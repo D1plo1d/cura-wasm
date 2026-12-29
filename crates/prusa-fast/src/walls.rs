@@ -705,3 +705,62 @@ fn thin_out(l: &mut Line) {
     }
     l.j = new;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn walls(outline: &[&[(i32, i32)]], count: i32) -> (Vec<Vec<Line>>, Shape) {
+        let mut s = Shape::default();
+        for p in outline {
+            s.push(&p.iter().map(|&(x, y)| Pt { x: x * 1000, y: y * 1000 }).collect::<Vec<_>>());
+        }
+        let beads = Strategy {
+            outer: 407_000,
+            inner: 407_000,
+            transition_length: 400_000,
+            distribution_radius: 1,
+            min_feature: 100_000,
+            min_bead: 340_000,
+            outer_inset: 0,
+            max: 2 * count,
+            transition_angle: 10f32.to_radians(),
+            split_middle: 0.51,
+            add_middle: 0.75,
+            min_variable_ratio: 0.5,
+        };
+        let settings = Settings { beads, small_area: 4e10, filter_deviation: 100_000 };
+        match Tools::default().walls(&s, &settings, &|_| [Pt::default(); 6]) {
+            Walls::Made(lines, inner) => (lines, inner),
+            Walls::None => (vec![], Shape::default()),
+            Walls::Odd => panic!("left to the original"),
+        }
+    }
+
+    #[test]
+    fn square() {
+        let (lines, inner) = walls(&[&[(0, 0), (20000, 0), (20000, 20000), (0, 20000)]], 2);
+        assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+        assert!(lines.iter().flatten().all(|l| l.closed && !l.odd && l.j.iter().all(|j| (j.w - 407_000).abs() < 2)));
+        let side = 20_000_000.0 - 4.0 * 407_000.0;
+        assert!((inner.iter().map(area).sum::<f64>() / (side * side) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn thin_wall_and_specks() {
+        // One line down the middle, as wide as the wall
+        let (lines, inner) = walls(&[&[(0, 0), (20000, 0), (20000, 500), (0, 500)]], 2);
+        assert!(lines[0].iter().any(|l| l.odd && l.j.iter().any(|j| (j.w - 500_000).abs() < 1000)));
+        assert!(inner.ends.is_empty());
+        assert!(walls(&[&[(0, 0), (30, 0), (30, 30), (0, 30)]], 2).0.is_empty());
+        assert!(walls(&[], 2).0.is_empty());
+    }
+
+    #[test]
+    fn hole() {
+        let hole: &[(i32, i32)] = &[(5000, 5000), (5000, 15000), (15000, 15000), (15000, 5000)];
+        let (lines, inner) = walls(&[&[(0, 0), (20000, 0), (20000, 20000), (0, 20000)], hole], 3);
+        assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2, 2]);
+        assert_eq!(inner.ends.len(), 2);
+    }
+}

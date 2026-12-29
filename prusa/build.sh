@@ -2,7 +2,7 @@
 # Builds PrusaSlicer's engine for the web app into web/dist: prusa/build.sh [tests]
 # With "tests" also target/prusa/native/prusa-cli's counterpart in WebAssembly, for prusa/test: target/prusa/prusa/prusa-cli.js
 # Needs: prusa/get.sh run before, Emscripten 4.0.9, Binaryen 134 (EM_BINARYEN_ROOT; the one that comes with Emscripten crashes
-# on this), CMake, Ninja, a C++ compiler for the computer itself, and Rust with the wasm32-unknown-unknown target.
+# on this), CMake, Ninja, a C++ compiler for the computer itself, and Rust with rust-src and the wasm32-unknown-unknown target.
 set -e
 cd "$(dirname "$0")/.."
 OUT=web/dist

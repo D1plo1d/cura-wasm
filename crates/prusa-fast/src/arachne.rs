@@ -313,7 +313,11 @@ impl Graph<'_> {
                     };
                     for (i, &p) in points.iter().enumerate().skip(1) {
                         let last = i == points.len() - 1;
-                        let to = if last { self.node_at(&mut node_of, d.v1(e), d.at[d.v1(e) as usize]) } else { self.node(p) };
+                        let to = if last {
+                            self.node_at(&mut node_of, d.v1(e), d.at[d.v1(e) as usize])
+                        } else {
+                            self.node(p)
+                        };
                         let n = self.new_edge(from, to);
                         self.n[from as usize].edge = n;
                         if prev != NONE {
@@ -577,8 +581,7 @@ impl Graph<'_> {
                 continue;
             }
             let (a, b) = (self.from(i), self.to(i));
-            let central =
-                !e.extra && a.r.max(b.r) >= least && ((b.r - a.r).abs() as f32) < self.len(i) as f32 * cap;
+            let central = !e.extra && a.r.max(b.r) >= least && ((b.r - a.r).abs() as f32) < self.len(i) as f32 * cap;
             self.e[i as usize].central = central;
         }
     }
@@ -919,7 +922,11 @@ impl Graph<'_> {
                     self.n[close as usize].ratio = 0.0;
                     continue;
                 }
-                last = self.insert_node(last, add(a, if len < 1 { V { x: t.pos, y: 0 } } else { ab.mul(t.pos, len) }), beads);
+                last = self.insert_node(
+                    last,
+                    add(a, if len < 1 { V { x: t.pos, y: 0 } } else { ab.mul(t.pos, len) }),
+                    beads,
+                );
             }
         }
     }

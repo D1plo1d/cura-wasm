@@ -480,23 +480,19 @@ index 588afb1..59b852c 100644
  // ^^^^^^^^^^^^^^^^^^^^^
  //  TOOLPATH GENERATION
 diff --git a/src/libslic3r/Arachne/WallToolPaths.cpp b/src/libslic3r/Arachne/WallToolPaths.cpp
-index cf95b9e..438f60a 100644
+index cf95b9e..86d92a4 100644
 --- a/src/libslic3r/Arachne/WallToolPaths.cpp
 +++ b/src/libslic3r/Arachne/WallToolPaths.cpp
-@@ -27,6 +27,12 @@
+@@ -27,6 +27,8 @@
  
  //#define ARACHNE_STITCH_PATCH_DEBUG
  
 +#include "fast.h"
-+#ifdef FAST_CHECK
-+#include <atomic>
-+#include <chrono>
-+#endif
 +
  namespace Slic3r::Arachne
  {
  
-@@ -459,6 +465,119 @@ const std::vector<VariableWidthLines> &WallToolPaths::generate()
+@@ -459,6 +461,83 @@ const std::vector<VariableWidthLines> &WallToolPaths::generate()
  {
      if (this->inset_count < 1)
          return toolpaths;
@@ -575,44 +571,8 @@ index cf95b9e..438f60a 100644
 +
 +const std::vector<VariableWidthLines> &WallToolPaths::generate_new()
 +{
-+#ifdef FAST_CHECK
-+    static std::atomic<int> all{0}, left{0}, wrong{0};
-+    const auto t0 = std::chrono::steady_clock::now();
-+    const bool fast = generate_fast();
-+    const auto t1 = std::chrono::steady_clock::now();
-+    const auto fast_paths = std::move(toolpaths); const auto fast_inner = std::move(inner_contour); const bool fast_made = toolpaths_generated;
-+    toolpaths.clear(); inner_contour.clear(); toolpaths_generated = false;
-+    struct Compare { WallToolPaths &w; const std::vector<VariableWidthLines> &p; const Polygons &i; bool made, fast; std::chrono::steady_clock::time_point t0, t1;
-+        ~Compare() {
-+            static std::atomic<int64_t> a{0}, b{0};
-+            a += (t1 - t0).count(); b += (std::chrono::steady_clock::now() - t1).count();
-+            ++ all;
-+            if (! fast) ++ left;
-+            else {
-+                bool same = made == w.toolpaths_generated && p.size() == w.toolpaths.size() && i == w.inner_contour;
-+                std::string what = made != w.toolpaths_generated ? "made" : p.size() != w.toolpaths.size() ? "count" : i != w.inner_contour ? "inner" : "";
-+                for (size_t k = 0; same && k < p.size(); ++ k) {
-+                    if (p[k].size() != w.toolpaths[k].size()) { same = false; what = "lines"; }
-+                    for (size_t l = 0; same && l < p[k].size(); ++ l) {
-+                        const auto &x = p[k][l], &y = w.toolpaths[k][l];
-+                        if (! (x.junctions == y.junctions && x.is_odd == y.is_odd && x.is_closed == y.is_closed && x.inset_idx == y.inset_idx)) { same = false; what = "line " + std::to_string(k) + "/" + std::to_string(l) + " " + std::to_string(x.junctions.size()) + " for " + std::to_string(y.junctions.size()); }
-+                    }
-+                }
-+                if (! same && ++ wrong <= 12) {
-+                    fprintf(stderr, "walls differ: %s\n", what.c_str());
-+                    if (FILE *f = fopen(("/tmp/walls/" + std::to_string(int(wrong)) + ".txt").c_str(), "w")) {
-+                        for (const Polygon &q : w.outline) { for (const Point &c : q.points) fprintf(f, "%d %d ", c.x(), c.y()); fprintf(f, "\n"); }
-+                        fclose(f);
-+                    }
-+                }
-+            }
-+            if (all % 2000 == 0) fprintf(stderr, "%d walls, %d wrong, %d left, %.2f s for %.2f s\n", int(all), int(wrong), int(left), a * 1e-9, b * 1e-9);
-+        }
-+    } compare{*this, fast_paths, fast_inner, fast_made, fast, t0, t1};
-+#else
 +    if (generate_fast())
 +        return toolpaths;
-+#endif
  
      const coord_t smallest_segment = Slic3r::Arachne::meshfix_maximum_resolution;
      const coord_t allowed_distance = Slic3r::Arachne::meshfix_maximum_deviation;
@@ -840,10 +800,10 @@ index da12b81..fe50c78 100644
  
      float calculate_point_visibility(const Vec3f &position) const;
 diff --git a/src/libslic3r/GCode/SeamPerimeters.cpp b/src/libslic3r/GCode/SeamPerimeters.cpp
-index c90ebab..1d0c324 100644
+index c90ebab..7a99f18 100644
 --- a/src/libslic3r/GCode/SeamPerimeters.cpp
 +++ b/src/libslic3r/GCode/SeamPerimeters.cpp
-@@ -167,6 +167,70 @@ Linesf to_lines(const PerimeterPoints &points) {
+@@ -167,6 +167,71 @@ Linesf to_lines(const PerimeterPoints &points) {
      return lines;
  }
  
@@ -899,11 +859,12 @@ index c90ebab..1d0c324 100644
 +    const Vec2d &point,
 +    const AABBTreeLines::LinesDistancer<Linef> &previous,
 +    const double layer_height,
-+    const double overhang_threshold
++    const double overhang_threshold,
++    const double farthest
 +) {
-+    // The angle is above the threshold if the point is outside of the layer below and farther from it than this.
-+    if (overhang_threshold > 0.01 && overhang_threshold < 1.5) {
-+        const int near{nearer(previous, point, layer_height * std::tan(overhang_threshold))};
++    // The angle is above the threshold if the point is outside of the layer below and farther from it than `farthest`.
++    if (farthest > 0) {
++        const int near{nearer(previous, point, farthest)};
 +        if (near != 0) {
 +            return near < 0 && previous.outside(point) == 1;
 +        }
@@ -914,18 +875,24 @@ index c90ebab..1d0c324 100644
  PerimeterPoints classify_overhangs(
      PerimeterPoints &&points,
      const Geometry::Overhangs &overhangs,
-@@ -208,9 +272,7 @@ PerimeterPoints classify_overhangs(
+@@ -203,14 +268,13 @@ PerimeterPoints classify_overhangs(
+         ), overhang);
+     }
+ 
++    const double farthest{overhang_threshold > 0.01 && overhang_threshold < 1.5 ? layer_info.height * std::tan(overhang_threshold) : 0.0};
+     PerimeterPoints result;
+ 
      for (std::size_t i{0}; i < classified_points.size(); ++i) {
          PerimeterPoint &point{classified_points[i]};
          if (point.classification != PointClassification::overhang) {
 -            const double overhang_aangle{
 -                get_overhang_angle(point.position, *layer_info.previous_distancer, layer_info.height)};
 -            point.classification = overhang_aangle > overhang_threshold ?
-+            point.classification = is_overhang(point.position, *layer_info.previous_distancer, layer_info.height, overhang_threshold) ?
++            point.classification = is_overhang(point.position, *layer_info.previous_distancer, layer_info.height, overhang_threshold, farthest) ?
                  PointClassification::overhang :
                  point.classification;
          }
-@@ -239,11 +301,11 @@ PerimeterPoints classify_points(
+@@ -239,11 +303,11 @@ PerimeterPoints classify_points(
              continue;
          }
          // This is an optimization avoiding distance_from_lines<true> which is expensive.
@@ -940,7 +907,7 @@ index c90ebab..1d0c324 100644
              continue;
          }
  
-@@ -347,6 +409,16 @@ LayerInfos get_layer_infos(
+@@ -347,6 +411,16 @@ LayerInfos get_layer_infos(
              );
          }
      });
@@ -957,7 +924,7 @@ index c90ebab..1d0c324 100644
      return result;
  }
  
-@@ -355,19 +427,9 @@ LayerInfo LayerInfo::create(
+@@ -355,19 +429,9 @@ LayerInfo LayerInfo::create(
      const std::size_t index,
      const double elephant_foot_compensation
  ) {

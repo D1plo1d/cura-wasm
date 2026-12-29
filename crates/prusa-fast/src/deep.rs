@@ -3,7 +3,14 @@
 use crate::clipper::Pt;
 
 /// The widest stretch inside the outlines along a level line, or an upright one: where its middle is and how long it is
-fn widest(points: &[Pt], ends: &[u32], at: f64, upright: bool, through: Option<f64>, xs: &mut Vec<f64>) -> Option<(f64, f64)> {
+fn widest(
+    points: &[Pt],
+    ends: &[u32],
+    at: f64,
+    upright: bool,
+    through: Option<f64>,
+    xs: &mut Vec<f64>,
+) -> Option<(f64, f64)> {
     let of = |p: Pt| if upright { (p.y as f64, p.x as f64) } else { (p.x as f64, p.y as f64) };
     xs.clear();
     let mut start = 0;

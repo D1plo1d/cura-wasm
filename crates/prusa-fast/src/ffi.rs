@@ -32,7 +32,12 @@ struct Bench {
 impl Bench {
     fn found(&self, fine: bool) -> Found {
         let out = &self.tools.out;
-        Found { points: out.points.as_ptr(), heads: out.heads.as_ptr(), count: out.heads.len() as u32, fine: fine as i32 }
+        Found {
+            points: out.points.as_ptr(),
+            heads: out.heads.as_ptr(),
+            count: out.heads.len() as u32,
+            fine: fine as i32,
+        }
     }
 }
 thread_local!(static BENCH: RefCell<Bench> = RefCell::default());
@@ -197,7 +202,13 @@ pub unsafe extern "C" fn fast_walls(points: *const Pt, ends: *const u32, count: 
                 w.inner = inner;
                 for (list, l) in lists.iter().enumerate().flat_map(|(i, l)| l.iter().map(move |l| (i as u32, l))) {
                     let junctions = l.j.len() as u32;
-                    w.lines.push(WallLine { list, inset: l.inset, odd: l.odd as i32, closed: l.closed as i32, junctions });
+                    w.lines.push(WallLine {
+                        list,
+                        inset: l.inset,
+                        odd: l.odd as i32,
+                        closed: l.closed as i32,
+                        junctions,
+                    });
                     w.junctions.extend_from_slice(&l.j);
                 }
                 0

@@ -560,6 +560,36 @@ impl Clipper {
         }
         let base = self.e.len() as Id;
         let n = hi as Id;
+        if closed && self.clean(&pg[..=hi]) {
+            // Nothing to leave out, as nearly always, so one look at each point is enough.
+            let next = pg[1..=hi].iter().chain(&pg[..1]);
+            self.e.extend(pg[..=hi].iter().zip(next).enumerate().map(|(i, (&p, &q))| {
+                let i = i as Id;
+                let (bot, top) = if p.y >= q.y { (p, q) } else { (q, p) };
+                let dy = top.y as C - bot.y as C;
+                Edge {
+                    bot,
+                    curr: p,
+                    top,
+                    dx: if dy == 0 { HORIZONTAL } else { (top.x as C - bot.x as C) as f64 / dy as f64 },
+                    kind,
+                    side: 0,
+                    delta: 0,
+                    cnt: 0,
+                    cnt2: 0,
+                    out: UNASSIGNED,
+                    next: base + if i == n { 0 } else { i + 1 },
+                    prev: base + if i == 0 { n } else { i - 1 },
+                    next_lml: NIL,
+                    next_ael: NIL,
+                    prev_ael: NIL,
+                    next_sel: NIL,
+                    prev_sel: NIL,
+                }
+            }));
+            self.add_bounds(base, true);
+            return true;
+        }
         self.e.extend(pg[..=hi].iter().enumerate().map(|(i, &p)| {
             let i = i as Id;
             Edge {
@@ -675,6 +705,24 @@ impl Clipper {
             self.minima.push(m);
             return true;
         }
+        self.add_bounds(i, closed);
+        true
+    }
+
+    /// Whether Clipper would take all points of an outline as they are
+    fn clean(&self, p: &[Pt]) -> bool {
+        let (mut a, mut b) = (p[p.len() - 2], p[p.len() - 1]);
+        for &c in p {
+            if b == c || (slopes3(a, b, c) && (!self.collinear || !between(a, b, c))) {
+                return false;
+            }
+            (a, b) = (b, c);
+        }
+        true
+    }
+
+    /// Splits the edges of a path, which has `i`, into those that go up from its lowest points.
+    fn add_bounds(&mut self, mut i: Id, closed: bool) {
         let mut first = NIL;
         let l = e!(self, e!(self, i).prev);
         if l.bot == l.top {
@@ -720,7 +768,6 @@ impl Clipper {
                 i = i2;
             }
         }
-        true
     }
 
     fn remove_edge(&mut self, i: Id) -> Id {
@@ -798,11 +845,15 @@ impl Clipper {
             self.next = self.next.max(y);
         }
     }
+    #[inline(always)]
     fn pop_beam(&mut self) -> Option<i32> {
         if !self.eager {
             let y = self.minima.get(self.current).map_or(self.next, |m| self.next.max(m.y));
             return (y != i32::MIN).then_some(y);
         }
+        self.pop_height()
+    }
+    fn pop_height(&mut self) -> Option<i32> {
         let y = self.beams.pop()?;
         while self.beams.peek() == Some(&y) {
             self.beams.pop();
@@ -960,10 +1011,13 @@ impl Clipper {
     }
 
     /// Reads the active edges again if they have changed.
+    #[inline(always)]
     fn refresh(&mut self) {
-        if !self.line.stale {
-            return;
+        if self.line.stale {
+            self.read_again();
         }
+    }
+    fn read_again(&mut self) {
         self.line.stale = false;
         self.line.hot.clear();
         let mut i = self.active;
@@ -1369,7 +1423,13 @@ impl Clipper {
         e!(self, start).next_ael = i;
     }
 
+    #[inline(always)]
     fn insert_minima(&mut self, y: i32) {
+        if self.minima.get(self.current).is_some_and(|m| m.y == y) {
+            self.insert_those_at(y);
+        }
+    }
+    fn insert_those_at(&mut self, y: i32) {
         while self.current < self.minima.len() && self.minima[self.current].y == y {
             let m = self.minima[self.current];
             self.current += 1;

@@ -58,7 +58,13 @@ fn main() {
     let mut edges = [0usize; 3];
     for c in &clips {
         let open = c.paths.iter().any(|p| !p.closed);
-        let kind = if open { 1 } else if c.strict { 2 } else { 0 };
+        let kind = if open {
+            1
+        } else if c.strict {
+            2
+        } else {
+            0
+        };
         edges[kind] += c.paths.iter().map(|p| p.points.len()).sum::<usize>();
         for round in 0..times {
             let start = Instant::now();
@@ -90,7 +96,16 @@ fn main() {
             if got != c.out {
                 wrong += 1;
                 if wrong < 4 {
-                    println!("{:?} {:?} strict {} tree {} open {open}: {} paths, {} for {}", c.op, c.fills, c.strict, c.tree, c.paths.len(), got.len(), c.out.len());
+                    println!(
+                        "{:?} {:?} strict {} tree {} open {open}: {} paths, {} for {}",
+                        c.op,
+                        c.fills,
+                        c.strict,
+                        c.tree,
+                        c.paths.len(),
+                        got.len(),
+                        c.out.len()
+                    );
                 }
             }
         }

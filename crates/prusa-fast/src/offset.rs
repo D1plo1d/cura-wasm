@@ -154,7 +154,17 @@ impl Offset<'_> {
             }
             normals.clear();
             out.clear();
-            let mut c = Corners { src, normals, out, delta, sin_a: 0.0, sin: s, cos: co, limit, per_radian: steps / (2.0 * PI) };
+            let mut c = Corners {
+                src,
+                normals,
+                out,
+                delta,
+                sin_a: 0.0,
+                sin: s,
+                cos: co,
+                limit,
+                per_radian: steps / (2.0 * PI),
+            };
             let mut done = |out: &mut Vec<Pt>| {
                 clipper.add_path(out, Kind::Subject, true);
                 out.clear();
@@ -178,7 +188,8 @@ impl Offset<'_> {
                 continue;
             }
             c.normals.extend(src.windows(2).map(|w| normal(w[0], w[1])));
-            let last = if matches!(end, End::Line | End::Polygon) { normal(src[n - 1], src[0]) } else { c.normals[n - 2] };
+            let last =
+                if matches!(end, End::Line | End::Polygon) { normal(src[n - 1], src[0]) } else { c.normals[n - 2] };
             c.normals.push(last);
             let neg = |v: (f64, f64)| (-v.0, -v.1);
             match end {
@@ -294,7 +305,8 @@ impl Corners<'_> {
                     let r = 1.0 + (b.0 * a.0 + b.1 * a.1);
                     if r >= self.limit {
                         let q = self.delta / r;
-                        self.out.push(pt(round32(at.x as f64 + (a.0 + b.0) * q), round32(at.y as f64 + (a.1 + b.1) * q)));
+                        self.out
+                            .push(pt(round32(at.x as f64 + (a.0 + b.0) * q), round32(at.y as f64 + (a.1 + b.1) * q)));
                     } else {
                         self.square(j, *k);
                     }

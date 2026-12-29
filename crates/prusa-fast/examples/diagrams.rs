@@ -53,7 +53,8 @@ fn main() {
     let (mut wrong, mut bits, mut rounded, mut lazy, mut all, mut segments) = (0, 0, 0, 0, 0, 0);
     for (k, c) in cases.iter().enumerate() {
         segments += c.lines.len();
-        let (d, mut events) = Builder::<i32>::default().with_segments(c.lines.iter().copied()).unwrap().build_quick().unwrap();
+        let (d, mut events) =
+            Builder::<i32>::default().with_segments(c.lines.iter().copied()).unwrap().build_quick().unwrap();
         let id = |v: Option<u32>| v.map_or(-1, |v| v as i32);
         let edges: Vec<[i32; 6]> = d
             .edges()
@@ -83,12 +84,22 @@ fn main() {
             })
             .collect();
         let same_cells = cells.len() == c.cells.len()
-            && cells.iter().zip(&c.cells).all(|(a, b)| a[0] == b[0] && a[2] == b[2] && (a[1] == b[1] || a[1] == 8 && b[1] >= 8));
+            && cells
+                .iter()
+                .zip(&c.cells)
+                .all(|(a, b)| a[0] == b[0] && a[2] == b[2] && (a[1] == b[1] || a[1] == 8 && b[1] >= 8));
         if edges != c.edges || !same_cells || d.vertices().len() != c.vertices.len() {
             wrong += 1;
             if wrong < 4 {
                 println!("{} edges {:?} {:?}", edges == c.edges, &cells[..4], &c.cells[..4]);
-                println!("{k}: {} lines, {} of {} edges, {} of {} vertices, cells {same_cells}", c.lines.len(), edges.len(), c.edges.len(), d.vertices().len(), c.vertices.len());
+                println!(
+                    "{k}: {} lines, {} of {} edges, {} of {} vertices, cells {same_cells}",
+                    c.lines.len(),
+                    edges.len(),
+                    c.edges.len(),
+                    d.vertices().len(),
+                    c.vertices.len()
+                );
             }
             continue;
         }
@@ -118,7 +129,9 @@ fn main() {
     for _ in 0..times {
         let t = Instant::now();
         for c in &cases {
-            std::hint::black_box(Builder::<i32>::default().with_segments(c.lines.iter().copied()).unwrap().build_quick().unwrap());
+            std::hint::black_box(
+                Builder::<i32>::default().with_segments(c.lines.iter().copied()).unwrap().build_quick().unwrap(),
+            );
         }
         best = best.min(t.elapsed().as_secs_f64());
     }

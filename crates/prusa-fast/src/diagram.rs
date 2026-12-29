@@ -63,16 +63,41 @@ impl Way {
     fn len(self) -> f64 {
         self.x.abs() + self.y.abs()
     }
-    /// On which side of this another way is: 1 left, -1 right. Never says straight on or back, which rounding decides.
-    fn side(self, o: Way) -> Option<i8> {
+    /// On which side of this another way is: 1 left, -1 right, 0 if rounding decides. Never says straight on or back.
+    #[inline(always)]
+    fn side(self, o: Way) -> i8 {
         let s = self.x * o.y - self.y * o.x;
         let doubt = self.off * (o.len() + o.off) + o.off * self.len() + self.len() * o.len() * 1e-15;
-        (s.abs() > doubt).then_some(if s > 0.0 { 1 } else { -1 })
+        (s > doubt) as i8 - (s < -doubt) as i8
     }
 }
 
+/// `in_order` where some of them may not be known (0): true if it holds whatever they are
+const fn surely_in_order(ab: i8, ac: i8, bc: i8) -> bool {
+    let mut k = 0;
+    while k < 27 {
+        let (a, b, c) = (k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1);
+        let could = (ab == 0 || ab == a) && (ac == 0 || ac == b) && (bc == 0 || bc == c);
+        if could && !in_order(a, b, c) {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+/// By 9 ab + 3 ac + bc, counted from -1
+const SURE: [bool; 27] = {
+    let mut t = [false; 27];
+    let mut k = 0;
+    while k < 27 {
+        t[k] = surely_in_order(k as i8 / 9 - 1, k as i8 / 3 % 3 - 1, k as i8 % 3 - 1);
+        k += 1;
+    }
+    t
+};
+
 /// `check_if_three_edges_are_ccw`, from where the third is seen from the first two and the second from the first
-fn in_order(ab: i8, ac: i8, bc: i8) -> bool {
+const fn in_order(ab: i8, ac: i8, bc: i8) -> bool {
     match ab {
         0 => ac == -1,
         1 => ac != 1 || bc != -1,
@@ -162,7 +187,9 @@ impl Skeleton {
     /// `detect_known_voronoi_edge_issues`
     fn edges_fine(&self) -> bool {
         let of_side = |e: &Edge| self.cells[e.cell as usize].source == Source::Side;
-        self.edges.chunks_exact(2).all(|p| p[0].linear || p[0].v0 == NONE || p[1].v0 == NONE || !of_side(&p[0]) || !of_side(&p[1]))
+        self.edges
+            .chunks_exact(2)
+            .all(|p| p[0].linear || p[0].v0 == NONE || p[1].v0 == NONE || !of_side(&p[0]) || !of_side(&p[1]))
     }
 
     /// `detect_known_voronoi_cell_issues`, which finds out where the cells of sides start and end too
@@ -242,19 +269,17 @@ impl Skeleton {
             if n < 3 {
                 continue;
             }
+            let sure = |ab: i8, ac: i8, bc: i8| SURE[(9 * ab + 3 * ac + bc + 13) as usize];
+            if n == 3 {
+                let [a, b, c] = [around[0].1, around[1].1, around[2].1];
+                let (ab, ac, bc) = (a.side(b), a.side(c), b.side(c));
+                if sure(ab, ac, bc) && sure(-ac, -bc, ab) && sure(bc, -ab, -ac) {
+                    continue;
+                }
+            }
             for i in 0..n {
                 let [a, b, c] = [around[(i + n - 1) % n], around[i], around[(i + 1) % n]];
-                let sides = [a.1.side(b.1), a.1.side(c.1), b.1.side(c.1)];
-                let could = |s: Option<i8>, v: i8| s.is_none_or(|s| s == v);
-                let mut sure = true;
-                for k in 0..27 {
-                    let t = [k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1];
-                    if (0..3).all(|i| could(sides[i], t[i])) && !in_order(t[0], t[1], t[2]) {
-                        sure = false;
-                        break;
-                    }
-                }
-                if sure {
+                if sure(a.1.side(b.1), a.1.side(c.1), b.1.side(c.1)) {
                     continue;
                 }
                 let mut tell = |a: u32, b: u32| self.side_exactly(a, b, exact);
@@ -293,7 +318,10 @@ impl Skeleton {
         // goes on
         let f = (f.x as f64, f.y as f64);
         let focus = Way { x: f.0 - p.x(), y: f.1 - p.y(), off: p.error() + round + near(f.0) + near(f.1) };
-        let Some(turn) = line.side(focus) else { return lost };
+        let turn = line.side(focus);
+        if turn == 0 {
+            return lost;
+        }
         let (ux, uy) = (s.from.x as f64, s.from.y as f64);
         let (dx, dy) = (s.to.x as f64 - ux, s.to.y as f64 - uy);
         let (px, py) = (p.x() - ux, p.y() - uy);
