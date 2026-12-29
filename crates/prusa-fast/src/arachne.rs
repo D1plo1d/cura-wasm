@@ -106,7 +106,7 @@ pub struct Settings<'a> {
 
 const SNAP: C = 20_000;
 /// How deep the original may go into a question about its neighbours. It has no such bound, but its stack has one.
-const DEEP: u32 = 2000;
+const DEEP: u32 = 50_000;
 
 struct Graph<'a> {
     n: Vec<Node>,
@@ -453,36 +453,40 @@ impl Graph<'_> {
 
     // What the graph can tell about itself
 
-    fn dist_to_go_up(&self, e: u32, depth: u32) -> Option<C> {
-        let (a, b) = (self.from(e).r, self.to(e).r);
-        if b > a {
-            return Some(0);
-        }
-        if b < a || self.deep(depth) {
-            return None;
-        }
-        let end = self.edge(e).twin;
+    /// How far it is from the end of `e` to where it goes up
+    fn dist_to_go_up(&self, e: u32) -> Option<C> {
         let mut best: Option<C> = None;
-        let mut o = self.edge(e).next;
-        let mut n = 0;
-        while o != end && n < 1000 {
-            if o == NONE {
-                return Some(0);
+        let mut todo = vec![(e, 0, 0)];
+        while let Some((e, far, depth)) = todo.pop() {
+            let (a, b) = (self.from(e).r, self.to(e).r);
+            let mut found = b > a;
+            if b == a && !self.deep(depth) {
+                let end = self.edge(e).twin;
+                let mut o = self.edge(e).next;
+                for _ in 0..1000 {
+                    if o == end {
+                        break;
+                    }
+                    if o == NONE {
+                        found = true;
+                        break;
+                    }
+                    todo.push((o, far + self.len(e), depth + 1));
+                    o = self.around(o);
+                }
             }
-            if let Some(d) = self.dist_to_go_up(o, depth + 1) {
-                best = Some(best.map_or(d, |b| b.min(d)));
+            if found {
+                best = Some(best.map_or(far, |b| b.min(far)));
             }
-            o = self.around(o);
-            n += 1;
         }
-        best.map(|d| d + self.len(e))
+        best
     }
     fn upward(&self, e: u32) -> bool {
         let (a, b) = (self.from(e).r, self.to(e).r);
         if a != b {
             return b > a;
         }
-        match (self.dist_to_go_up(e, 0), self.dist_to_go_up(self.edge(e).twin, 0)) {
+        match (self.dist_to_go_up(e), self.dist_to_go_up(self.edge(e).twin)) {
             (Some(f), Some(b)) => f < b,
             (Some(_), None) => true,
             (None, Some(_)) => false,
@@ -492,23 +496,28 @@ impl Graph<'_> {
             }
         }
     }
-    fn can_go_up(&self, e: u32, strict: bool, depth: u32) -> bool {
-        let (a, b) = (self.from(e).r, self.to(e).r);
-        if b > a {
-            return true;
-        }
-        if b < a || strict || self.deep(depth) {
-            return false;
-        }
-        let end = self.edge(e).twin;
-        let mut o = self.edge(e).next;
-        let mut n = 0;
-        while o != end && n < 1000 {
-            if o == NONE || self.can_go_up(o, false, depth + 1) {
+    fn can_go_up(&self, e: u32, strict: bool) -> bool {
+        let mut todo: SmallVec<[(u32, u32); 8]> = SmallVec::from_slice(&[(e, 0)]);
+        while let Some((e, depth)) = todo.pop() {
+            let (a, b) = (self.from(e).r, self.to(e).r);
+            if b > a {
                 return true;
             }
-            o = self.around(o);
-            n += 1;
+            if b < a || strict || self.deep(depth) {
+                continue;
+            }
+            let end = self.edge(e).twin;
+            let mut o = self.edge(e).next;
+            for _ in 0..1000 {
+                if o == end {
+                    break;
+                }
+                if o == NONE {
+                    return true;
+                }
+                todo.push((o, depth + 1));
+                o = self.around(o);
+            }
         }
         false
     }
@@ -519,7 +528,7 @@ impl Graph<'_> {
         }
         let mut e = node.edge;
         for _ in 0..1000 {
-            if self.can_go_up(e, strict, 0) {
+            if self.can_go_up(e, strict) {
                 return false;
             }
             e = self.around(e);
@@ -607,36 +616,43 @@ impl Graph<'_> {
             let i = self.nth_edge(k);
             if !self.edge(i).dead && self.end_of_central(i) {
                 let beads = self.to(i).beads;
-                self.fill_gap(i, beads, 0, 0);
+                self.fill_gap(i, beads);
             }
         }
     }
-    fn fill_gap(&mut self, to_edge: u32, beads: i32, travelled: C, depth: u32) -> bool {
-        let r = self.to(to_edge).r;
-        let next = self
-            .onward(to_edge)
-            .into_iter()
-            .find(|&e| self.to(e).r >= r || shorter(sub(self.to(e).p, self.from(e).p), 10_000));
-        let Some(next) = next else { return false };
-        if self.deep(depth) {
-            return false;
-        }
-        let len = self.len(next);
-        let there = self.to(next).beads;
-        let dissolve = if there == beads {
-            true
-        } else if there < 0 {
-            self.fill_gap(next, beads, travelled + len, depth + 1)
-        } else {
-            travelled + len < 400_000 && (there - beads).abs() == 1
+    fn fill_gap(&mut self, mut to_edge: u32, beads: i32) -> bool {
+        let mut way = vec![];
+        let mut travelled = 0;
+        let dissolve = loop {
+            let r = self.to(to_edge).r;
+            let next = self
+                .onward(to_edge)
+                .into_iter()
+                .find(|&e| self.to(e).r >= r || shorter(sub(self.to(e).p, self.from(e).p), 10_000));
+            let Some(next) = next else { break false };
+            if self.deep(way.len() as u32) {
+                break false;
+            }
+            way.push(next);
+            travelled += self.len(next);
+            let there = self.to(next).beads;
+            if there == beads {
+                break true;
+            }
+            if there >= 0 {
+                break travelled < 400_000 && (there - beads).abs() == 1;
+            }
+            to_edge = next;
         };
         if dissolve {
-            let Edge { twin, to, .. } = *self.edge(next);
-            self.e[next as usize].central = true;
-            self.e[twin as usize].central = true;
-            let n = &mut self.n[to as usize];
-            n.beads = self.s.beads.count(n.r * 2);
-            n.ratio = 0.0;
+            for next in way.into_iter().rev() {
+                let Edge { twin, to, .. } = *self.edge(next);
+                self.e[next as usize].central = true;
+                self.e[twin as usize].central = true;
+                let n = &mut self.n[to as usize];
+                n.beads = self.s.beads.count(n.r * 2);
+                n.ratio = 0.0;
+            }
         }
         dissolve
     }
@@ -689,18 +705,18 @@ impl Graph<'_> {
                     break;
                 };
                 let (start, travelled) = if up { (i, len - mid.pos) } else { (self.edge(i).twin, mid.pos) };
-                let refs = self.nearby_transitions(start, mid, travelled, up, 0).unwrap_or_default();
+                let refs = self.nearby_transitions(start, mid, travelled, up).unwrap_or_default();
                 let mut dissolve = !refs.is_empty();
                 let (low, high) = (mid.lower, mid.lower + 1);
                 for (e, id) in refs {
                     let (a, b) = if up { (high, low) } else { (low, high) };
-                    self.dissolve_region(start, a, b, 0);
+                    self.dissolve_region(start, a, b);
                     let at = self.edge(e).mids;
                     self.mids[at as usize].retain(|m| m.id != id);
                 }
                 let (anchor, l) = (self.s.beads.anchor(low), self.s.beads.transition_length(low));
                 let half = if up { (1.0 - anchor as f64) * l as f64 } else { (anchor * l as f32) as f64 } as C;
-                dissolve |= self.filter_end(start, travelled, half, if up { low } else { high }, 0);
+                dissolve |= self.filter_end(start, travelled, half, if up { low } else { high });
                 if dissolve {
                     self.mids[m as usize].retain(|m| m.id != mid.id);
                 }
@@ -709,19 +725,32 @@ impl Graph<'_> {
     }
 
     /// The opposite changes close by, if there is one in every direction.
-    fn nearby_transitions(
-        &self,
-        start: u32,
-        origin: Mid,
-        travelled: C,
-        up: bool,
-        depth: u32,
-    ) -> Option<Vec<(u32, u32)>> {
-        if travelled > self.s.filter_dist || self.deep(depth) {
-            return None;
+    fn nearby_transitions(&self, start: u32, origin: Mid, travelled: C, up: bool) -> Option<Vec<(u32, u32)>> {
+        /// Edges that are still to look at from one place on, how far that is, and how many were found before it
+        struct Place {
+            edges: SmallVec<[u32; 6]>,
+            next: usize,
+            travelled: C,
+            before: usize,
         }
         let mut found = vec![];
-        for e in self.onward(start) {
+        let place = |start: u32, travelled: C, before: usize, depth: usize| {
+            let far = travelled > self.s.filter_dist || self.deep(depth as u32);
+            (!far).then(|| Place { edges: self.onward(start), next: 0, travelled, before })
+        };
+        let mut places = vec![place(start, travelled, 0, 0)?];
+        loop {
+            let depth = places.len();
+            let Some(p) = places.last_mut() else { return Some(found) };
+            let Some(&e) = p.edges.get(p.next) else {
+                if depth > 1 && p.before == found.len() {
+                    return None;
+                }
+                places.pop();
+                continue;
+            };
+            p.next += 1;
+            let travelled = p.travelled;
             if !self.edge(e).central {
                 continue;
             }
@@ -745,47 +774,61 @@ impl Graph<'_> {
                 }
             }
             if !seen {
-                let more = self.nearby_transitions(e, origin, travelled + len, up, depth + 1)?;
-                if more.is_empty() {
-                    return None;
-                }
-                found.extend(more);
-            }
-        }
-        Some(found)
-    }
-
-    fn dissolve_region(&mut self, start: u32, from: i32, to: i32, depth: u32) {
-        let n = self.edge(start).to as usize;
-        if self.n[n].beads != from || self.deep(depth) {
-            return;
-        }
-        self.n[n].beads = to;
-        for e in self.onward(start) {
-            if self.edge(e).central {
-                self.dissolve_region(e, from, to, depth + 1);
+                places.push(place(e, travelled + len, found.len(), depth)?);
             }
         }
     }
 
-    fn filter_end(&mut self, start: u32, travelled: C, max: C, beads: i32, depth: u32) -> bool {
-        if travelled > max || self.deep(depth) {
-            return false;
-        }
-        let (mut last, mut dissolve) = (true, false);
-        for e in self.onward(start) {
-            if self.edge(e).central {
-                let l = self.len(e);
-                dissolve |= self.filter_end(e, travelled + l, max, beads, depth + 1);
-                last = false;
+    fn dissolve_region(&mut self, start: u32, from: i32, to: i32) {
+        let mut todo = vec![start];
+        while let Some(e) = todo.pop() {
+            let n = self.edge(e).to as usize;
+            if self.n[n].beads == from {
+                self.n[n].beads = to;
+                todo.extend(self.onward(e).into_iter().filter(|&e| self.edge(e).central));
             }
         }
-        dissolve |= last && travelled < max;
-        if dissolve {
-            let n = self.edge(start).to as usize;
-            self.n[n].beads = beads;
+    }
+
+    fn filter_end(&mut self, start: u32, travelled: C, max: C, beads: i32) -> bool {
+        struct Place {
+            start: u32,
+            edges: SmallVec<[u32; 6]>,
+            next: usize,
+            travelled: C,
+            dissolve: bool,
         }
-        dissolve
+        let place = |g: &Self, start: u32, travelled: C, depth: usize| {
+            if travelled > max || g.deep(depth as u32) {
+                return None;
+            }
+            let mut edges = g.onward(start);
+            edges.retain(|e| g.edge(*e).central);
+            // The last one
+            let dissolve = edges.is_empty() && travelled < max;
+            Some(Place { start, edges, next: 0, travelled, dissolve })
+        };
+        let mut places: Vec<Place> = place(self, start, travelled, 0).into_iter().collect();
+        loop {
+            let depth = places.len();
+            let Some(p) = places.last_mut() else { return false };
+            if let Some(&e) = p.edges.get(p.next) {
+                p.next += 1;
+                let travelled = p.travelled + self.len(e);
+                places.extend(place(self, e, travelled, depth));
+                continue;
+            }
+            let (start, dissolve) = (p.start, p.dissolve);
+            if dissolve {
+                let n = self.edge(start).to as usize;
+                self.n[n].beads = beads;
+            }
+            places.pop();
+            match places.last_mut() {
+                Some(p) => p.dissolve |= dissolve,
+                None => return dissolve,
+            }
+        }
     }
 
     fn transition_ends(&mut self, e: u32, mid: C, lower: i32) {
@@ -795,92 +838,121 @@ impl Graph<'_> {
         let anchor = mid_rest as f64;
         let half = (mid_rest * total as f32) as C;
         let start = len - mid;
-        self.transition_end(self.edge(e).twin, start, start + half, half, anchor, 0.0, lower, 0);
+        self.transition_end(self.edge(e).twin, start, start + half, half, anchor, 0.0, lower);
         let half = ((1.0 - anchor) * total as f64) as C;
-        self.transition_end(e, mid, mid + half, half, anchor, 1.0, lower, 0);
+        self.transition_end(e, mid, mid + half, half, anchor, 1.0, lower);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn transition_end(
-        &mut self,
-        e: u32,
-        start: C,
-        end: C,
-        half: C,
-        start_rest: f64,
-        end_rest: f64,
-        lower: i32,
-        depth: u32,
-    ) -> bool {
-        let len = self.len(e);
-        if !self.edge(e).central || self.deep(depth) {
-            return false;
+    fn transition_end(&mut self, e: u32, start: C, end: C, half: C, start_rest: f64, end_rest: f64, lower: i32) {
+        /// Where it goes on after an edge
+        struct Place {
+            e: u32,
+            edges: SmallVec<[u32; 6]>,
+            next: usize,
+            end: C,
+            rest: f32,
+            several: bool,
+            going_up: bool,
+            only_down: bool,
+            went: bool,
         }
-        let going_up = end_rest > start_rest;
-        if end > len {
-            let rest = (end_rest - (start_rest - end_rest) * (end - len) as f64 / (start - end) as f64) as f32;
-            let next = self.onward(e);
-            let count = next.iter().filter(|&&o| self.edge(o).central).count();
-            let (mut only_down, mut went) = (true, false);
-            for o in next {
-                if !self.edge(o).central || count > 1 && going_up && self.going_down(o, 0, end - len + half, lower, 0) {
-                    continue;
+        let mut places: Vec<Place> = vec![];
+        let mut now = Some((e, start, end, start_rest));
+        loop {
+            // What came of the edge that was looked at last
+            let mut done = None;
+            if let Some((e, start, end, start_rest)) = now.take() {
+                let len = self.len(e);
+                if !self.edge(e).central || self.deep(places.len() as u32) {
+                    done = Some(false);
+                } else if end > len {
+                    let rest = end_rest - (start_rest - end_rest) * (end - len) as f64 / (start - end) as f64;
+                    let edges = self.onward(e);
+                    let several = edges.iter().filter(|&&o| self.edge(o).central).count() > 1;
+                    let going_up = end_rest > start_rest;
+                    let (only_down, went) = (true, false);
+                    let (end, rest) = (end - len, rest as f32);
+                    places.push(Place { e, edges, next: 0, end, rest, several, going_up, only_down, went });
+                } else {
+                    let (up, pos) = if self.upward(e) { (e, end) } else { (self.edge(e).twin, len - end) };
+                    if self.edge(up).ends == NONE {
+                        self.e[up as usize].ends = self.ends.len() as u32;
+                        self.ends.push(SmallVec::new());
+                    }
+                    let at = self.edge(up).ends as usize;
+                    self.ends[at].push(End { pos, lower, low: end_rest == 0.0 });
+                    done = Some(false);
                 }
-                only_down &= self.transition_end(o, 0, end - len, half, rest as f64, end_rest, lower, depth + 1);
-                went = true;
             }
-            if !going_up || (went && !only_down) {
-                let n = self.edge(e).to as usize;
-                self.n[n].ratio = rest;
-                self.n[n].beads = lower;
+            let Some(p) = places.last_mut() else { return };
+            if let Some(only_down) = done {
+                p.only_down &= only_down;
+                p.went = true;
             }
-            return only_down;
+            while let Some(&o) = p.edges.get(p.next) {
+                p.next += 1;
+                let far = p.end + half;
+                if self.edge(o).central && !(p.several && p.going_up && self.going_down(o, far, lower)) {
+                    now = Some((o, 0, p.end, p.rest as f64));
+                    break;
+                }
+            }
+            if now.is_some() {
+                continue;
+            }
+            if let Some(p) = places.pop() {
+                if !p.going_up || (p.went && !p.only_down) {
+                    let n = self.edge(p.e).to as usize;
+                    self.n[n].ratio = p.rest;
+                    self.n[n].beads = lower;
+                }
+                if let Some(before) = places.last_mut() {
+                    before.only_down &= p.only_down;
+                    before.went = true;
+                }
+            }
         }
-        let (up, pos) = if self.upward(e) { (e, end) } else { (self.edge(e).twin, len - end) };
-        if self.edge(up).ends == NONE {
-            self.e[up as usize].ends = self.ends.len() as u32;
-            self.ends.push(SmallVec::new());
-        }
-        let at = self.edge(up).ends as usize;
-        self.ends[at].push(End { pos, lower, low: end_rest == 0.0 });
-        false
     }
 
-    fn going_down(&self, e: u32, travelled: C, max: C, lower: i32, depth: u32) -> bool {
-        let (a, b) = (self.from(e), self.to(e));
-        if b.r == 0 {
-            return true;
-        }
-        if b.beads > lower + 1 || self.deep(depth) {
-            return false;
-        }
-        let up = b.r >= a.r;
-        let along = if up { e } else { self.edge(e).twin };
-        let len = self.len(e);
-        let m = self.edge(along).mids;
-        if m != NONE {
-            let list = &self.mids[m as usize];
-            if let Some(mid) = if up { list.first() } else { list.last() } {
-                let pos = if up { mid.pos } else { len - mid.pos };
-                if mid.lower == lower && pos + travelled < max {
-                    return true;
+    /// Whether it goes down in every direction
+    fn going_down(&self, e: u32, max: C, lower: i32) -> bool {
+        let mut todo: SmallVec<[(u32, C, u32); 8]> = SmallVec::from_slice(&[(e, 0, 0)]);
+        while let Some((e, travelled, depth)) = todo.pop() {
+            let (a, b) = (self.from(e), self.to(e));
+            if b.r == 0 {
+                continue;
+            }
+            if b.beads > lower + 1 || self.deep(depth) {
+                return false;
+            }
+            let up = b.r >= a.r;
+            let along = if up { e } else { self.edge(e).twin };
+            let len = self.len(e);
+            let m = self.edge(along).mids;
+            if m != NONE {
+                let list = &self.mids[m as usize];
+                if let Some(mid) = if up { list.first() } else { list.last() } {
+                    let pos = if up { mid.pos } else { len - mid.pos };
+                    if mid.lower == lower && pos + travelled < max {
+                        continue;
+                    }
                 }
             }
-        }
-        if travelled + len > max {
-            return false;
-        }
-        if b.beads <= lower && !(b.beads == lower && b.ratio > 0.0) {
-            return true;
-        }
-        let (mut only, mut went) = (true, false);
-        for o in self.onward(e) {
-            if self.edge(o).central {
-                only &= self.going_down(o, travelled + len, max, lower, depth + 1);
-                went = true;
+            if travelled + len > max {
+                return false;
+            }
+            if b.beads <= lower && !(b.beads == lower && b.ratio > 0.0) {
+                continue;
+            }
+            let before = todo.len();
+            let next = self.onward(e).into_iter().filter(|&o| self.edge(o).central);
+            todo.extend(next.map(|o| (o, travelled + len, depth + 1)));
+            if todo.len() == before {
+                return false;
             }
         }
-        went && only
+        true
     }
 
     fn apply_transitions(&mut self) {
@@ -1011,7 +1083,7 @@ impl Graph<'_> {
             let flat = self.from(i).r == self.to(i).r;
             let from_up = if flat {
                 let max = i32::MAX as C;
-                let (a, b) = (self.dist_to_go_up(i, 0), self.dist_to_go_up(e.twin, 0));
+                let (a, b) = (self.dist_to_go_up(i), self.dist_to_go_up(e.twin));
                 a.unwrap_or(max).min(b.unwrap_or(max)) - self.len(i)
             } else {
                 0
