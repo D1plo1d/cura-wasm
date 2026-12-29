@@ -2,7 +2,7 @@
 //! step for step.
 
 use crate::adhesion::exclude;
-use crate::areas::{disc, on_circle};
+use crate::areas::{disc, on_circle, Belt, Heights};
 use crate::cfg::Cfgs;
 use crate::geo::*;
 use crate::layer_plan::{Fill, LayerPlan, Lines};
@@ -57,6 +57,29 @@ pub struct Tower {
     room: Vec<(Poly, C)>,
     foot: Vec<Poly>,
     rings: BTreeMap<C, Vec<Ring>>,
+    /// On a belt, for each layer: see `Heap`
+    heaps: Vec<Heap>,
+}
+
+/// What of a tower is on one layer over a belt, which Cura has none for. It is half round there and lies along the belt,
+/// beside the models, as one that stands would have to grow out of a slope. Layers go along it as they do through a
+/// model, so it begins with a point and gets as much wider with each layer as that is thick.
+#[derive(Clone)]
+struct Heap {
+    middle: Pt,
+    radius: C,
+    outline: Poly,
+}
+
+/// Half a circle that stands on the belt
+fn arch(middle: Pt, r: C) -> Loose {
+    let half = CORNERS / 2;
+    let p = (0..=half).map(|k| on_circle(middle, r, PI * k as f64 / half as f64)).collect();
+    Loose { p, ends: Ends::Open }
+}
+/// How many layers one of that size needs until it has its full width
+pub fn lead(c: &crate::cfg::Cfg) -> C {
+    (c.prime_tower_size / 2 + c.layer_height - 1) / c.layer_height.max(1)
 }
 
 fn circle(middle: Pt, r: C) -> Loose {
@@ -65,17 +88,25 @@ fn circle(middle: Pt, r: C) -> Loose {
 
 impl Tower {
     /// `createPrimeTower`. `top`: `max_print_height_second_to_last_extruder`
-    pub fn new(cs: &Cfgs, used: &[bool], top: C, raft: C) -> Option<Tower> {
+    pub fn new(cs: &Cfgs, used: &[bool], top: C, raft: C, belt: Option<(Belt, &Heights)>) -> Option<Tower> {
         let c = &cs.all;
         let nozzles: Vec<usize> = (0..used.len()).filter(|&n| used[n]).collect();
         let enough = crate::mesh::micron(c.prime_tower_min_volume) > 10 && c.prime_tower_size > 10;
-        if nozzles.len() < 2 || !c.prime_tower_enable || !enough || top < -raft || c.belt.is_some() {
+        if nozzles.len() < 2 || !c.prime_tower_enable || !enough || top < -raft {
             return None;
         }
         let radius = c.prime_tower_size / 2;
         let middle = pt(c.prime_tower_position_x - radius, c.prime_tower_position_y + radius);
         let mut room = vec![];
-        if c.prime_tower_brim_enable && c.prime_tower_base_size > 0 {
+        let heap = |(belt, heights): (Belt, &Heights), i: usize| {
+            // Its lines end where they touch the belt.
+            let y = belt.line(heights.top(i)) + c.prime_tower_line_width / 2;
+            let middle = pt(c.prime_tower_position_x - radius, y);
+            let radius = radius.min((i as C + 1) * c.layer_height);
+            Heap { middle, radius, outline: arch(middle, radius).p }
+        };
+        let heaps = belt.map_or(vec![], |b| (0..=top.max(0) as usize).map(|i| heap(b, i)).collect());
+        if belt.is_none() && c.prime_tower_brim_enable && c.prime_tower_base_size > 0 {
             for z in (0..c.prime_tower_base_height).step_by(c.layer_height as usize) {
                 let power = c.prime_tower_base_curve_magnitude;
                 let r = radius + sloped(c.prime_tower_base_size, c.prime_tower_base_height, power, z);
@@ -87,20 +118,27 @@ impl Tower {
             radius,
             circle: disc(middle, radius, CORNERS).0.remove(0),
             raft,
-            interleaved: c.prime_tower_mode == "interleaved",
+            interleaved: belt.is_some() || c.prime_tower_mode == "interleaved",
             nozzles,
             top,
             room,
             foot: vec![],
             rings: BTreeMap::new(),
+            heaps,
         })
     }
 
     fn at<T>(&self, all: &[T], layer: C) -> Option<usize> {
         usize::try_from(layer + self.raft).ok().filter(|&i| i < all.len())
     }
+    fn heap(&self, layer: C) -> Option<&Heap> {
+        self.heaps.get(usize::try_from(layer).ok()?.min(self.heaps.len().max(1) - 1))
+    }
     /// `getOccupiedOutline`
     pub fn outline(&self, layer: C) -> &Poly {
+        if let Some(h) = self.heap(layer) {
+            return &h.outline;
+        }
         self.at(&self.room, layer).map_or(&self.circle, |i| &self.room[i].0)
     }
     /// `getExtrusionOutline`
@@ -143,6 +181,9 @@ impl Tower {
         } else {
             self.stack(cs, uses);
         }
+        if !self.heaps.is_empty() {
+            return;
+        }
         // `generateBase`
         let line = |n: usize| cs.nozzles[n].prime_tower_line_width;
         if !self.room.is_empty() {
@@ -169,7 +210,7 @@ impl Tower {
     }
 
     /// `generatePrimeToolpaths`: circles until enough has gone through the nozzle, and how far in they get
-    fn full(&self, cs: &Cfgs, n: usize, outer: C) -> (Vec<Loose>, C) {
+    fn full(&self, cs: &Cfgs, n: usize, outer: C, heap: Option<&Heap>) -> (Vec<Loose>, C) {
         let c = &cs.nozzles[n];
         let w = c.prime_tower_line_width.max(1);
         let need = c.prime_tower_min_volume * 1e9;
@@ -177,8 +218,8 @@ impl Tower {
         let mut r = outer - w / 2;
         let mut out = vec![];
         while volume < need && r >= w / 2 {
-            let ring = circle(self.middle, r);
-            volume += (length(&ring.p, true) * w * cs.all.layer_height) as f64 * c.prime_tower_flow;
+            let ring = heap.map_or_else(|| circle(self.middle, r), |h| arch(h.middle, r));
+            volume += (length(&ring.p, heap.is_none()) * w * cs.all.layer_height) as f64 * c.prime_tower_flow;
             out.push(ring);
             r -= w;
         }
@@ -186,11 +227,30 @@ impl Tower {
     }
 
     /// `generateSupportToolpaths`: wheels with spokes
-    fn sparse(&self, cs: &Cfgs, n: usize, outer: C, inner: C) -> Vec<Loose> {
+    fn sparse(&self, cs: &Cfgs, n: usize, outer: C, inner: C, heap: Option<&Heap>) -> Vec<Loose> {
         let c = &cs.nozzles[n];
         let w = c.prime_tower_line_width.max(1);
         let far = c.prime_tower_max_bridging_distance.max(w) as f64;
         let wide = outer - inner;
+        if let Some(h) = heap {
+            // Half of each, from the belt over and down to it again. They keep their distance from the outside, and have as
+            // many spokes as with the full width, so that each has its own from the layer before under it.
+            let step = (far as C).max(3 * w);
+            let spokes = ((PI / 2.0 * self.radius as f64) / far).ceil() as usize * 2;
+            let wheel = |i: C| {
+                let (out, into) = (outer - i * step, (outer - (i + 1) * step).max(inner));
+                let (a, b) = (into + w / 2, out - w / 2);
+                if PI * a as f64 / (spokes as f64) < 3.0 * w as f64 || out - into < 3 * w {
+                    return (0..(out - into) / w).map(|k| arch(h.middle, b - k * w)).collect::<Vec<_>>();
+                }
+                let corner = |s: usize| {
+                    let (from, to) = if s.is_multiple_of(2) { (b, a) } else { (a, b) };
+                    [from, to].map(|r| on_circle(h.middle, r, PI * s as f64 / spokes as f64))
+                };
+                vec![Loose { p: (0..=spokes).flat_map(corner).collect(), ends: Ends::Open }]
+            };
+            return (0..(wide + step - 1) / step).flat_map(wheel).collect();
+        }
         let wheels = (wide as f64 / far).ceil() as C;
         let circles = wide / w;
         if circles <= wheels {
@@ -220,9 +280,9 @@ impl Tower {
         let mut r = self.radius;
         let mut both: Vec<[Ring; 2]> = vec![];
         for &nozzle in &order {
-            let (lines, inner) = self.full(cs, nozzle, r);
+            let (lines, inner) = self.full(cs, nozzle, r, None);
             let full = Ring { nozzle, lines, outer: r, inner };
-            let sparse = Ring { lines: self.sparse(cs, nozzle, r, inner), ..full.clone() };
+            let sparse = Ring { lines: self.sparse(cs, nozzle, r, inner, None), ..full.clone() };
             both.push([full, sparse]);
             r = inner;
         }
@@ -244,28 +304,35 @@ impl Tower {
         for (i, l) in uses.iter().enumerate().rev() {
             let mut rings: Vec<Ring> = vec![];
             let mut holder = 0;
-            let mut r = self.radius;
+            let heap = self.heap(i as C).filter(|_| i < self.heaps.len());
+            if heap.is_none() && !self.heaps.is_empty() {
+                continue;
+            }
+            let radius = heap.map_or(self.radius, |h| h.radius);
+            let mut r = radius;
             for u in l {
                 if u.prime == Prime::Yes {
-                    let (lines, inner) = self.full(cs, u.nozzle, r);
+                    let (lines, inner) = self.full(cs, u.nozzle, r, heap);
                     rings.push(Ring { nozzle: u.nozzle, lines, outer: r, inner });
                     r = inner;
                 } else if u.prime == Prime::Support {
                     holder = u.nozzle;
                 }
             }
-            shell = shell.max(self.radius - r);
+            shell = shell.max(radius - r);
             if shell <= 0 {
                 continue;
             }
             shell = shell.max(cs.all.prime_tower_min_shell_thickness);
-            let inner = self.radius - shell;
+            // On a belt a line more, as what comes next is a little further along.
+            let more = heap.map_or(0, |_| cs.all.prime_tower_line_width);
+            let inner = (radius - shell - more).max(if heap.is_some() { 0 } else { C::MIN });
             if inner < r {
                 if rings.is_empty() {
                     rings.push(Ring { nozzle: holder, lines: vec![], outer: r, inner });
                 }
                 let last = rings.last_mut().unwrap();
-                last.lines.extend(self.sparse(cs, last.nozzle, r, inner));
+                last.lines.extend(self.sparse(cs, last.nozzle, r, inner, heap));
                 (last.outer, last.inner) = (r, inner);
             }
             self.rings.insert(i as C - self.raft, rings);
@@ -275,21 +342,26 @@ impl Tower {
     /// `addToGcode`. `before`: the nozzle that was in use
     pub fn print(&self, l: &mut LayerPlan, uses: &[Use], before: usize) {
         let n = l.nozzle;
-        if l.primed[n] || l.number > self.top + 1 || !uses.iter().any(|u| u.nozzle == n) {
+        let number = if self.heaps.is_empty() { l.number } else { l.number - crate::writer::BELT };
+        if l.primed[n] || number > self.top + 1 || !uses.iter().any(|u| u.nozzle == n) {
             return;
         }
-        let ring = self.rings.get(&l.number).and_then(|r| r.iter().find(|r| r.nozzle == n));
+        let ring = self.rings.get(&number).and_then(|r| r.iter().find(|r| r.nozzle == n));
         if let Some(ring) = ring.filter(|r| !r.lines.is_empty()) {
-            self.go_there(l);
+            if self.heaps.is_empty() {
+                self.go_there(l);
+            }
             let config = l.configs.tower[n];
             l.loose(&ring.lines.iter().collect::<Vec<_>>(), &config, &Lines::new(Fill::PolyLines));
         }
         l.primed[n] = true;
         let (a, b) = (&l.cs.nozzles[before], &l.cs.nozzles[n]);
-        if a.prime_tower_wipe_enabled && before != n && l.number != 0 {
+        if a.prime_tower_wipe_enabled && before != n && number != 0 {
+            // On a belt halfway up, off the belt.
+            let middle = self.heap(number).map_or(self.middle, |h| pt(h.middle.x as C, h.middle.y as C + h.radius / 2));
             l.travel(pt(
-                self.middle.x as C - a.machine_nozzle_offset_x + b.machine_nozzle_offset_x,
-                self.middle.y as C - a.machine_nozzle_offset_y + b.machine_nozzle_offset_y,
+                middle.x as C - a.machine_nozzle_offset_x + b.machine_nozzle_offset_x,
+                middle.y as C - a.machine_nozzle_offset_y + b.machine_nozzle_offset_y,
             ));
         }
     }

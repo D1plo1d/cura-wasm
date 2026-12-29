@@ -400,7 +400,10 @@ fn ground(
     paints.resize(meshes.len(), None);
     let c = &cs.all;
     // On a bed, height zero is the bed. On a belt the first layer is wherever the model begins.
-    let base = if angle.is_some() { low as C } else { 0 };
+    // Its tower takes some layers to get as wide as it has to be, so it begins before the model, as far as there is belt.
+    let several = c.prime_tower_enable && adhesion::used(&cs, &[]).iter().filter(|u| **u).count() > 1;
+    let lead = if several { tower::lead(c).min(low as C / c.layer_height).max(0) } else { 0 };
+    let base = if angle.is_some() { low as C - lead * c.layer_height } else { 0 };
     let belt = angle.map(|angle| Belt { angle, start: base, flip_x: c.machine_belt_flip_x });
     lap(timer, "load");
     if !progress(0.02, "Slicing") {
@@ -656,7 +659,7 @@ fn print(
     let second = if sorted.len() > 1 { sorted[sorted.len() - 2] } else { -(raft + 1) };
 
     let used = adhesion::used(&cs, &[]);
-    let mut tower = tower::Tower::new(&cs, &used, second, raft);
+    let mut tower = tower::Tower::new(&cs, &used, second, raft, belt.map(|b| (b, &g.heights)));
     if let Some(t) = &tower {
         t.clear(&mut support);
     }
