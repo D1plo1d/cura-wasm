@@ -1,6 +1,7 @@
 //! PrusaSlicer's `ClipperUtils`: joining, cutting and growing outlines, with what comes out in the same order.
 
 use crate::clipper::{Fill, Kind, Op, Outlines, Pt};
+use crate::stream::Stream;
 use crate::walls::{Shape, Tools};
 
 /// `ExPolygons`: outlines, each with its holes after it
@@ -41,6 +42,15 @@ impl Islands {
     }
     pub fn append(&mut self, o: &Islands) {
         o.shape.iter().zip(&o.hole).for_each(|(p, h)| self.push(p, *h));
+    }
+    /// Takes one island after the other from a list of outlines.
+    pub fn read(s: &mut Stream) -> Islands {
+        let mut out = Islands::default();
+        for _ in 0..s.size() {
+            let hole = s.flag() as u8;
+            out.push(&s.points(), hole);
+        }
+        out
     }
     /// Some of its outlines
     pub fn some(&self, r: std::ops::Range<usize>) -> Islands {
@@ -103,6 +113,30 @@ impl Tools {
     }
     pub fn union_ex(&mut self, s: &Shape, fill: Fill) -> Islands {
         self.cut_ex(Op::Union, s, &Shape::default(), fill)
+    }
+
+    pub fn diff_ex(&mut self, a: &Shape, b: &Shape) -> Islands {
+        self.cut_ex(Op::Difference, a, b, Fill::NonZero)
+    }
+    pub fn common_ex(&mut self, a: &Shape, b: &Shape) -> Islands {
+        self.cut_ex(Op::Intersection, a, b, Fill::NonZero)
+    }
+    pub fn diff(&mut self, a: &Shape, b: &Shape) -> Shape {
+        self.cut(Op::Difference, a, b, Fill::NonZero)
+    }
+    /// `ApplySafetyOffset`: what cuts reaches out by 10 nanometres.
+    pub fn reach(&mut self, s: &Shape) -> Shape {
+        self.each_offset(s, 10.0, true)
+    }
+    /// `closing_ex` of outlines
+    pub fn closing_ex(&mut self, s: &Shape, by: f32) -> Islands {
+        let s = self.offset(s, by);
+        self.shrink_ex(&s, -by)
+    }
+    /// `opening`
+    pub fn opening(&mut self, s: &Shape, less: f32, more: f32) -> Shape {
+        let s = self.offset(s, -less);
+        self.offset(&s, more)
     }
 
     /// `offset_expolygon_inner`. Says whether anything is left.

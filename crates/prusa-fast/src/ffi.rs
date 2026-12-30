@@ -16,6 +16,7 @@ use crate::inside::{self, More};
 use crate::join;
 use crate::lightning;
 use crate::medial;
+use crate::object;
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
 use crate::order;
@@ -911,6 +912,104 @@ pub unsafe extern "C" fn fast_rows_free(s: *mut Arc<rows::Lines>) {
     drop(Box::from_raw(s));
 }
 
+/// An object with the slices of all its layers, or why there is none
+///
+/// # Safety
+/// `data` has to be what `object::Source::read` reads. The meshes have to stay as long as the object.
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_new(
+    data: *const u8,
+    length: usize,
+    meshes: *const FastMesh,
+    count: usize,
+    joint: f32,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> *mut object::Object<'static> {
+    let meshes: Vec<Mesh<'static>> = list(meshes, count).iter().map(|m| m.mesh()).collect();
+    let source = object::Source::read(&mut Stream(list(data, length)), &meshes);
+    match object::Object::new(source, joint) {
+        Ok(o) => Box::into_raw(Box::new(o)),
+        Err(e) => {
+            let text = e.text();
+            wrong(why, text.as_ptr(), text.len());
+            std::ptr::null_mut()
+        }
+    }
+}
+/// # Safety
+/// `o` has to be from `fast_object_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_free(o: *mut object::Object<'static>) {
+    drop(Box::from_raw(o));
+}
+/// The next step in making an object: 1 walls. Says whether that went well, or why not.
+///
+/// # Safety
+/// As `fast_object_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_go(
+    o: *mut object::Object<'static>,
+    step: i32,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> i32 {
+    went((*o).go(step), wrong, why)
+}
+fn went(r: Result<(), object::Trouble>, wrong: extern "C" fn(*mut c_void, *const u8, usize), why: *mut c_void) -> i32 {
+    if let Err(e) = &r {
+        let text = e.text();
+        wrong(why, text.as_ptr(), text.len());
+    }
+    r.is_ok() as i32
+}
+/// Supports: see `object::Object::hold`
+///
+/// # Safety
+/// As `fast_object_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_hold(
+    o: *mut object::Object<'static>,
+    spacing: *mut f64,
+    touches: i32,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> i32 {
+    let first = Mutex::new(*spacing);
+    let made = (*o).hold(&first, touches != 0);
+    *spacing = first.into_inner().unwrap_or_default();
+    went(made, wrong, why)
+}
+/// What curls up, and which walls hang over: see `object::Object::hang`
+///
+/// # Safety
+/// As `fast_object_free`. `some` has to have one for each region.
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_hang(
+    o: *mut object::Object<'static>,
+    curl: i32,
+    some: *const u8,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> i32 {
+    let some: Vec<bool> = list(some, (*o).source.regions.len()).iter().map(|s| *s != 0).collect();
+    went((*o).hang(curl != 0, &some), wrong, why)
+}
+/// # Safety
+/// As `fast_object_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_tell(
+    o: *const object::Object<'static>,
+    what: i32,
+    take: extern "C" fn(*mut c_void, usize, *const u8, usize),
+    ctx: *mut c_void,
+) -> usize {
+    let all = (*o).tell(what);
+    for (k, l) in all.iter().enumerate() {
+        take(ctx, k, l.as_ptr(), l.len());
+    }
+    all.len()
+}
 /// What curls up in each layer: see `hang::curls`. `take` gets it with the number of the layer.
 ///
 /// # Safety
@@ -941,14 +1040,17 @@ pub unsafe extern "C" fn fast_split(
 ) {
     let mut s = Stream(list(data, length));
     let under = hang::Under::read(&mut s);
-    let lines = s.list(|s| under.split_all(&print::Part::read(s, &mut 0))).concat();
+    let parts = s.list(|s| print::Part::read(s, &mut 0));
     let mut all = Shape::default();
     let mut over = vec![];
-    for l in lines.iter().flatten() {
-        all.push(&l.points);
-        over.push(l.over.unwrap_or_default());
+    let mut counts = vec![];
+    for l in under.pieces(&parts) {
+        for l in &l {
+            all.push(&l.points);
+            over.push(l.over.unwrap_or_default());
+        }
+        counts.push(l.len() as u32);
     }
-    let counts: Vec<u32> = lines.iter().map(|l| l.len() as u32).collect();
     take(ctx, all.points.as_ptr(), all.ends.as_ptr(), over.as_ptr(), counts.as_ptr());
 }
 
@@ -1876,10 +1978,10 @@ pub unsafe extern "C" fn fast_support_parts_print(
 
 /// `Seams::Placer` for one object: see `seams.rs`
 pub struct SeamsHeld {
-    object: seams::Object,
+    object: Option<seams::Object>,
     wanted: Vec<sight::Body>,
     unwanted: Vec<sight::Body>,
-    made: Option<Arc<seams::Seams>>,
+    made: Option<Arc<seams::Placed>>,
 }
 #[repr(C)]
 pub struct FastSeamsHow {
@@ -1907,7 +2009,7 @@ pub unsafe extern "C" fn fast_seams_new(how: *const FastSeamsHow) -> *mut SeamsH
         staggered: h.staggered != 0,
         thick_bridges: h.thick_bridges != 0,
     };
-    Box::into_raw(Box::new(SeamsHeld { object, wanted: vec![], unwanted: vec![], made: None }))
+    Box::into_raw(Box::new(SeamsHeld { object: Some(object), wanted: vec![], unwanted: vec![], made: None }))
 }
 /// # Safety
 /// `s` has to be from `fast_seams_new`.
@@ -1927,11 +2029,12 @@ pub unsafe extern "C" fn fast_seams_body(
     mesh: *const FastMesh,
 ) {
     let (s, m) = (&mut *s, (*mesh).mesh());
+    let Some(object) = &mut s.object else { return };
     let body = sight::Body { corners: m.corners.to_vec(), faces: m.faces.to_vec() };
     match kind {
         2 => s.wanted.push(body.moved(&*place)),
         3 => s.unwanted.push(body.moved(&*place)),
-        _ => s.object.volumes.push(sight::Volume { body, place: *place, cuts: kind == 1 }),
+        _ => object.volumes.push(sight::Volume { body, place: *place, cuts: kind == 1 }),
     }
 }
 #[repr(C)]
@@ -1965,7 +2068,7 @@ pub struct FastWalls {
 #[no_mangle]
 pub unsafe extern "C" fn fast_seams_layer(s: *mut SeamsHeld, l: *const FastWalls) {
     use seam_points::{Below, Kind, Layer, Wall};
-    let (o, l) = (&mut (*s).object, &*l);
+    let (Some(o), l) = (&mut (*s).object, &*l) else { return };
     let mut paths = l.paths.parts().into_iter().zip(list(l.bridges, l.paths.count)).map(|(p, b)| (p, *b != 0));
     let walls = list(l.walls, l.wall_count).iter().map(|w| {
         let some: Vec<_> = paths.by_ref().take(w.paths as usize).collect();
@@ -1992,14 +2095,12 @@ pub unsafe extern "C" fn fast_seams_layer(s: *mut SeamsHeld, l: *const FastWalls
 #[no_mangle]
 pub unsafe extern "C" fn fast_seams_make(s: *mut SeamsHeld) {
     let s = &mut *s;
-    s.object.painted = seam_points::Painted {
+    let Some(mut object) = s.object.take() else { return };
+    object.painted = seam_points::Painted {
         wanted: seams::paint(std::mem::take(&mut s.wanted)),
         unwanted: seams::paint(std::mem::take(&mut s.unwanted)),
     };
-    s.made = Some(s.object.seams());
-    s.object.layers = vec![];
-    s.object.volumes = vec![];
-    s.object.painted = Default::default();
+    s.made = Some(Arc::new(seams::Placed::new(object)));
 }
 #[repr(C)]
 pub struct FastLoop {
@@ -2030,7 +2131,7 @@ pub unsafe extern "C" fn fast_seams_place(
     let (s, l) = (&*s, &*l);
     let own = seams::Loop { paths: l.paths.parts(), role: l.role, width: l.width, flipped: l.flipped != 0 };
     let Some(made) = &s.made else { return FastSeam { from: l.last, to: l.last, before_to: 0, scarf: 0 } };
-    match s.object.place(made, layer, &own, &*how, l.last) {
+    match made.place(layer, &own, &*how, l.last) {
         seams::Seam::At(to) => FastSeam { from: to, to, before_to: 0, scarf: 0 },
         seams::Seam::Scarf { from, to, before_to } => FastSeam { from, to, before_to, scarf: 1 },
     }
@@ -2046,22 +2147,8 @@ pub unsafe extern "C" fn fast_seams_chosen(
     take: extern "C" fn(*mut c_void, *const f64, usize),
     ctx: *mut c_void,
 ) {
-    let give = |spot: Option<&seams::Spot>, o: &seam_points::Outline| {
-        let mut v = spot.map_or(vec![], |s| vec![s.from as f64, s.to as f64, s.at.0, s.at.1]);
-        v.push(o.hole as i32 as f64);
-        for i in 0..o.points.len() {
-            let kinds = o.worth(i) as f64 * 3.0 + o.bends[i] as i32 as f64;
-            v.extend([o.points[i].0, o.points[i].1, o.angles[i], kinds]);
-        }
-        take(ctx, v.as_ptr(), v.len());
-    };
-    match (*s).made.as_deref() {
-        Some(seams::Seams::Chosen(all)) => {
-            all.get(layer).into_iter().flatten().for_each(|c| give(Some(&c.spot), &c.outline))
-        }
-        Some(seams::Seams::Open(all)) => all.get(layer).into_iter().flatten().for_each(|o| give(None, &o.0)),
-        None => {}
-    }
+    let all = (*s).made.as_ref().map_or(vec![], |m| m.told(layer));
+    all.iter().for_each(|v| take(ctx, v.as_ptr(), v.len()));
 }
 
 /// The way from one line to the next: see `ways.rs`
@@ -2340,11 +2427,6 @@ impl Host for FastHost {
     fn warn(&self, critical: bool, text: &str) {
         (self.warn)(self.ctx, critical as i32, text.into());
     }
-    fn seam(&self, seams: usize, layer: usize, l: &seams::Loop, how: &seams::ScarfHow, last: Pt) -> seams::Seam {
-        // SAFETY: `Object::seams` is from `fast_seams_new`, and C++ keeps it for as long as the generator.
-        let s = unsafe { &*(seams as *const SeamsHeld) };
-        s.made.as_ref().map_or(seams::Seam::At(last), |made| s.object.place(made, layer, l, how, last))
-    }
 }
 /// `replace`: whether the user's own replacements are for that piece
 type TakePiece = extern "C" fn(*mut c_void, i32, *const u8, usize);
@@ -2391,6 +2473,8 @@ pub unsafe extern "C" fn fast_export_add(e: *mut ExportHeld, layer: i32, data: *
         print.add_layer(&mut s);
     } else {
         print.add_object(&mut s);
+        let seams = &*(s.at() as *const SeamsHeld);
+        print.objects.last_mut().unwrap().seams = seams.made.clone();
     }
 }
 unsafe fn or_wrong<T>(r: Result<T, String>, wrong: TakeText, ctx: *mut c_void) -> Option<T> {
@@ -2502,4 +2586,115 @@ pub unsafe extern "C" fn fast_export_end(
 pub unsafe extern "C" fn fast_export_json(e: *const ExportHeld, take: TakeText, ctx: *mut c_void) {
     let s = ready(e).json();
     take(ctx, s.as_ptr(), s.len());
+}
+
+/// A whole print: see `whole.rs`
+///
+/// # Safety
+/// `data` has to be what `crate::whole::Job::read` reads, `meshes` as long as it says, and the meshes there until `fast_whole_free`.
+/// `tell` gets how far it is, on any thread, and says whether to go on.
+#[no_mangle]
+pub unsafe extern "C" fn fast_whole_new(
+    data: *const u8,
+    length: usize,
+    meshes: *const FastMesh,
+    count: usize,
+    tell: extern "C" fn(*const c_void, i32) -> i32,
+    ctx: *const c_void,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> *mut crate::whole::Whole<'static> {
+    struct Ctx(*const c_void);
+    // SAFETY: `tell` may be called on any thread, see above.
+    unsafe impl Sync for Ctx {}
+    let ctx = &Ctx(ctx);
+    let meshes: Vec<slices::Mesh> = list(meshes, count).iter().map(|m| m.mesh()).collect();
+    let job = crate::whole::Job::read(&mut Stream(list(data, length)), &meshes);
+    match crate::whole::Whole::new(job, &move |p| tell(ctx.0, p) != 0) {
+        Ok(w) => Box::into_raw(Box::new(w)),
+        Err(e) => {
+            went(Err(e), wrong, why);
+            std::ptr::null_mut()
+        }
+    }
+}
+/// # Safety
+/// `w` has to be from `fast_whole_new`, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_whole_free(w: *mut crate::whole::Whole<'static>) {
+    drop(Box::from_raw(w));
+}
+/// What it is made from is packed: gives what `fast_export_new` would. Only once
+///
+/// # Safety
+/// `w` has to be from `fast_whole_new`, and `host` valid until `fast_export_free`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_whole_export(
+    w: *mut crate::whole::Whole<'static>,
+    host: *const FastHost,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> *mut ExportHeld {
+    match (*w).print() {
+        Ok(p) => {
+            let print = Box::into_raw(Box::new(p));
+            Box::into_raw(Box::new(ExportHeld { export: None, print, host: Box::into_raw(Box::new(*host)) }))
+        }
+        Err(e) => {
+            went(Err(e), wrong, why);
+            std::ptr::null_mut()
+        }
+    }
+}
+#[repr(C)]
+pub struct FastTold {
+    all: *const u32,
+    all_count: usize,
+    nozzles: *const u32,
+    nozzle_count: usize,
+    runs: *const [u32; 2],
+    run_count: usize,
+    hull: *const Pt,
+    hull_count: usize,
+    layers: usize,
+    tallest: usize,
+    tower: i32,
+}
+/// What the start of a file is told. Only after `fast_whole_export`
+///
+/// # Safety
+/// `w` has to be from `fast_whole_new`, and what this gives is there until `fast_whole_free`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_whole_told(w: *const crate::whole::Whole<'static>) -> FastTold {
+    let (t, hull) = (&(*w).told, &(*w).hull);
+    FastTold {
+        all: t.all.as_ptr(),
+        all_count: t.all.len(),
+        nozzles: t.nozzles.as_ptr(),
+        nozzle_count: t.nozzles.len(),
+        runs: t.runs.as_ptr(),
+        run_count: t.runs.len(),
+        hull: hull.as_ptr(),
+        hull_count: hull.len(),
+        layers: t.layers,
+        tallest: t.tallest,
+        tower: t.tower as i32,
+    }
+}
+/// Where two prints are not the same, to compare. 0 if they are
+///
+/// # Safety
+/// Both have to be from `fast_export_new` or `fast_whole_export`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_differs(
+    a: *const ExportHeld,
+    b: *const ExportHeld,
+    take: extern "C" fn(*mut c_void, *const u8, usize),
+    ctx: *mut c_void,
+) -> i32 {
+    let out = (*(*a).print).differs(&*(*b).print);
+    out.map_or(0, |s| {
+        take(ctx, s.as_ptr(), s.len());
+        1
+    })
 }

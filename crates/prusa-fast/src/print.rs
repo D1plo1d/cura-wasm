@@ -6,7 +6,8 @@ use crate::clipper::Pt;
 use crate::config::{Fixed, OfObject, OfRegion, Table};
 use crate::ops::Islands;
 use crate::order;
-use crate::plastic::{role, Flow, How};
+use crate::plastic::{role, Flow, How, Path, Plastic};
+use crate::seams::Placed;
 use crate::stream::Stream;
 
 pub const SKIRT: u16 = 1 << 4;
@@ -15,7 +16,7 @@ pub const OVER_BRIDGE: u16 = 1 << 10;
 pub const MIXED: u16 = 1 << 11;
 
 /// `ExtrusionPath`
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub points: Vec<Pt>,
     /// Its number in the print. Those of a layer follow each other.
@@ -25,7 +26,7 @@ pub struct Line {
     pub over: Option<[f32; 3]>,
 }
 /// `ExtrusionEntity`
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Part {
     /// False if it has to go in this direction
     One(Line, bool),
@@ -34,7 +35,29 @@ pub enum Part {
     /// False if they have to stay in this order. For each copy of the object the nozzle that prints it to be cleaned, or -1
     All(Vec<Part>, bool, Vec<i32>),
 }
+impl From<Plastic> for Part {
+    /// The same without a copy
+    fn from(p: Plastic) -> Part {
+        let line = |p: Path| Line { points: p.points, id: 0, how: p.how, over: None };
+        match p {
+            Plastic::Path(p, turns) => Part::One(line(p), turns),
+            Plastic::Row(l) => Part::Row(l.into_iter().map(line).collect()),
+            Plastic::Loop(l, _) => Part::Loop(l.into_iter().map(line).collect()),
+            Plastic::All(all, turns) => Part::All(all.into_iter().map(Part::from).collect(), turns, vec![]),
+        }
+    }
+}
 impl Part {
+    /// Its lines get their numbers later.
+    pub fn of(p: &Plastic) -> Part {
+        let line = |p: &Path| Line { points: p.points.clone(), id: 0, how: p.how, over: None };
+        match p {
+            Plastic::Path(p, turns) => Part::One(line(p), *turns),
+            Plastic::Row(l) => Part::Row(l.iter().map(line).collect()),
+            Plastic::Loop(l, _) => Part::Loop(l.iter().map(line).collect()),
+            Plastic::All(all, turns) => Part::All(all.iter().map(Part::of).collect(), *turns, vec![]),
+        }
+    }
     pub fn read(s: &mut Stream, id: &mut u32) -> Part {
         let mut line = |s: &mut Stream| {
             let how = How {
@@ -65,6 +88,13 @@ impl Part {
             Part::One(l, _) => f(l),
             Part::Row(l) | Part::Loop(l) => l.iter().for_each(f),
             Part::All(all, ..) => all.iter().for_each(|p| p.lines(f)),
+        }
+    }
+    pub fn each(&mut self, f: &mut dyn FnMut(&mut Line)) {
+        match self {
+            Part::One(l, _) => f(l),
+            Part::Row(l) | Part::Loop(l) => l.iter_mut().for_each(f),
+            Part::All(all, ..) => all.iter_mut().for_each(|p| p.each(f)),
         }
     }
     pub fn all(&self) -> Vec<&Line> {
@@ -147,12 +177,14 @@ pub fn chain<'a>(all: &[&'a Part], start: Option<Pt>, turned: bool) -> Vec<(&'a 
 }
 
 /// `LayerIsland`: a region and which of its walls, and regions and which of their infill
+#[derive(Clone, Debug, PartialEq)]
 pub struct Island {
     /// Where its outline begins
     pub start: Pt,
     pub walls: (usize, std::ops::Range<usize>),
     pub fills: Vec<(usize, std::ops::Range<usize>)>,
 }
+#[derive(Clone, Debug, PartialEq)]
 pub struct Region {
     /// Whose settings it has
     pub which: usize,
@@ -161,6 +193,7 @@ pub struct Region {
     /// Its surfaces that are inside, if someone asks for them
     pub inside: Islands,
 }
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layer {
     pub id: usize,
     pub z: f64,
@@ -216,6 +249,7 @@ fn islands(s: &mut Stream) -> Islands {
     }
     out
 }
+#[derive(Clone, Debug, PartialEq)]
 pub struct Copy {
     pub at: Pt,
     /// Its place in the names of objects
@@ -231,8 +265,7 @@ pub struct Object {
     /// The nozzles it is printed with, if no region says how wide lines are
     pub nozzles: Vec<usize>,
     pub brim: bool,
-    /// A `FastSeams`
-    pub seams: usize,
+    pub seams: Option<Arc<Placed>>,
 }
 impl Object {
     /// `get_layer_at_printz`
@@ -246,6 +279,7 @@ impl Object {
     }
 }
 /// `CustomGCode::Item`
+#[derive(Clone, Debug, PartialEq)]
 pub struct Custom {
     /// 0 another colour, 1 a pause, 2 another nozzle, 3 the printer's, 4 the user's own
     pub kind: i32,
@@ -254,6 +288,7 @@ pub struct Custom {
     pub text: String,
 }
 /// `LayerTools`
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tools {
     pub z: f64,
     pub nozzles: Vec<usize>,
@@ -266,6 +301,7 @@ pub struct Tools {
     pub custom: Option<Custom>,
 }
 /// `WipeTower::ToolChangeResult`
+#[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub z: f32,
     pub height: f32,
@@ -289,6 +325,7 @@ pub struct Tower {
     /// How much filament went into it, by height, for each nozzle
     pub used: Vec<(f32, Vec<f32>)>,
 }
+#[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub name: String,
     pub center: String,
@@ -324,7 +361,7 @@ pub struct Print {
     pub used: Vec<usize>,
     pub bed: Vec<Pt>,
     /// How many lines there are
-    lines: u32,
+    pub lines: u32,
 }
 impl Print {
     pub fn read(s: &mut Stream) -> Print {
@@ -366,6 +403,106 @@ impl Print {
         });
         print
     }
+    /// Gives all lines their numbers, in the order in which `add_layer` does.
+    pub fn number(&mut self) {
+        let mut next = 0;
+        let mut all: Vec<&mut Part> = self.skirt.iter_mut().chain(&mut self.brim).collect();
+        for o in &mut self.objects {
+            for l in o.layers.iter_mut().chain(&mut o.supports) {
+                all.extend(l.regions.iter_mut().flat_map(|r| [&mut r.walls, &mut r.fills]));
+                all.extend(l.support.as_mut().map(|s| &mut s.0));
+            }
+        }
+        for p in all {
+            p.each(&mut |l| {
+                l.id = next;
+                next += 1;
+            });
+        }
+        self.lines = next;
+    }
+    /// Where another one is not the same, to compare
+    pub fn differs(&self, o: &Print) -> Option<String> {
+        fn not<T: PartialEq + std::fmt::Debug>(what: &str, a: &T, b: &T) -> Option<String> {
+            if a == b {
+                return None;
+            }
+            let (x, y) = (format!("{a:?}"), format!("{b:?}"));
+            if x == y {
+                // What is not a number is never the same.
+                return None;
+            }
+            let same = x.bytes().zip(y.bytes()).take_while(|(a, b)| a == b).count();
+            let near = |s: &str| {
+                String::from_utf8_lossy(&s.as_bytes()[same.saturating_sub(200).min(s.len())..(same + 300).min(s.len())])
+                    .into_owned()
+            };
+            Some(format!("{what}\n{}\n{}", near(&x), near(&y)))
+        }
+        fn list<T: PartialEq + std::fmt::Debug>(what: &str, a: &[T], b: &[T]) -> Option<String> {
+            let one = |(i, (a, b)): (usize, (&T, &T))| not(&format!("{what} {i}"), a, b);
+            not(what, &a.len(), &b.len()).or_else(|| a.iter().zip(b).enumerate().find_map(one))
+        }
+        let object = |(i, (a, b)): (usize, (&Object, &Object))| {
+            let layer = |(k, (a, b)): (usize, (&Layer, &Layer))| {
+                let at = format!("object {i}, layer {k}, z {}", a.z);
+                not(&at, &(a.id, a.z, a.height, a.regions.len()), &(b.id, b.z, b.height, b.regions.len()))
+                    .or_else(|| list(&at, &a.regions, &b.regions))
+                    .or_else(|| list(&format!("{at}, islands"), &a.slices, &b.slices))
+                    .or_else(|| not(&format!("{at}, shape"), &a.shape, &b.shape))
+                    .or_else(|| not(&format!("{at}, tops"), &a.tops, &b.tops))
+                    .or_else(|| list(&format!("{at}, curled"), &a.curled, &b.curled))
+                    .or_else(|| not(&format!("{at}, support"), &a.support, &b.support))
+                    .or_else(|| not(&at, a, b))
+            };
+            not("object", &(&a.name, &a.set, &a.copies), &(&b.name, &b.set, &b.copies))
+                .or_else(|| not("object", &(a.rafts, &a.nozzles, a.brim), &(b.rafts, &b.nozzles, b.brim)))
+                .or_else(|| not("layers", &a.layers.len(), &b.layers.len()))
+                .or_else(|| not("layers of supports", &a.supports.len(), &b.supports.len()))
+                .or_else(|| {
+                    let all = |o: &'_ Object| o.layers.len();
+                    debug_assert_eq!(all(a), all(b));
+                    a.layers.iter().zip(&b.layers).enumerate().find_map(layer)
+                })
+                .or_else(|| {
+                    let (a, b) = a.seams.as_ref().zip(b.seams.as_ref())?;
+                    not("seams", &a.how(), &b.how()).or_else(|| {
+                        (0..a.how().3.len()).find_map(|k| list(&format!("seams, layer {k}"), &a.told(k), &b.told(k)))
+                    })
+                })
+                .or_else(|| a.supports.iter().zip(&b.supports).enumerate().find_map(layer))
+        };
+        not("settings", &self.fixed, &o.fixed)
+            .or_else(|| not("settings of objects", &self.object, &o.object))
+            .or_else(|| not("settings of regions", &self.region, &o.region))
+            .or_else(|| list("region", &self.regions, &o.regions))
+            .or_else(|| list("skirt", &self.skirt, &o.skirt))
+            .or_else(|| list("brim", &self.brim, &o.brim))
+            .or_else(|| not("skirt's flow", &self.skirt_flow, &o.skirt_flow))
+            .or_else(|| not("tower", &self.tower.is_some(), &o.tower.is_some()))
+            .or_else(|| {
+                let (a, b) = self.tower.as_ref().zip(o.tower.as_ref())?;
+                not("tower", &(a.at, a.turn), &(b.at, b.turn))
+                    .or_else(|| list("tower, before it", &a.priming, &b.priming))
+                    .or_else(|| list("tower, layer", &a.changes, &b.changes))
+                    .or_else(|| not("tower, last", &a.last, &b.last))
+                    .or_else(|| list("tower, used", &a.used, &b.used))
+            })
+            .or_else(|| list("label", &self.labels, &o.labels))
+            .or_else(|| not("runs", &self.runs.len(), &o.runs.len()))
+            .or_else(|| {
+                let run = |(a, b): (&Run, &Run)| {
+                    not("run", &(a.only, a.first), &(b.only, b.first)).or_else(|| list("tools", &a.layers, &b.layers))
+                };
+                self.runs.iter().zip(&o.runs).find_map(run)
+            })
+            .or_else(|| not("nozzles", &(&self.nozzles, &self.used), &(&o.nozzles, &o.used)))
+            .or_else(|| not("widths", &self.widths, &o.widths))
+            .or_else(|| not("bed", &self.bed, &o.bed))
+            .or_else(|| not("objects", &self.objects.len(), &o.objects.len()))
+            .or_else(|| self.objects.iter().zip(&o.objects).enumerate().find_map(object))
+            .or_else(|| not("lines", &self.lines, &o.lines))
+    }
     /// An object without its layers
     pub fn add_object(&mut self, s: &mut Stream) {
         self.objects.push(Object {
@@ -377,7 +514,7 @@ impl Print {
             rafts: s.size(),
             nozzles: s.list(Stream::size),
             brim: s.flag(),
-            seams: s.at(),
+            seams: None,
         });
     }
     /// A layer of the last object

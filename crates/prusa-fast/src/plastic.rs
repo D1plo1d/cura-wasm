@@ -296,10 +296,14 @@ impl Tools {
         let mut out = Shape::default();
         for p in all.iter().flat_map(Plastic::paths) {
             let by = scale((p.how.width / 2.0) as f64) as f32 + more;
-            self.widen(&p.points, Corner::Square, End::Butt, by as f64, 0.0, (by as f64 * 0.005).abs());
-            let raw = Shape::of(&self.out);
-            self.fill(&raw, Fill::NonZero).iter().for_each(|p| out.push(p));
+            self.around(&p.points, by).iter().for_each(|p| out.push(p));
         }
         out
+    }
+    /// `offset` of a line
+    pub fn around(&mut self, line: &[Pt], by: f32) -> Shape {
+        self.widen(line, Corner::Square, End::Butt, by as f64, 0.0, (by as f64 * 0.005).abs());
+        let raw = Shape::of(&self.out);
+        self.fill(&raw, Fill::NonZero)
     }
 }

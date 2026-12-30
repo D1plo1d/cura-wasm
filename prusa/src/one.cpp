@@ -16,6 +16,7 @@
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/OBJ.hpp"
 #include "libslic3r/Print.hpp"
+#include "process_in_rust.h"
 
 namespace prusa {
 using namespace Slic3r;
@@ -228,6 +229,51 @@ static void codes_at_heights(Model &model, const DynamicPrintConfig &config, uns
         all.gcodes.push_back({z, type, 1 + int(any() % nozzles), "#112233", type == CustomGCode::PausePrint ? "Look" : type == CustomGCode::Custom ? "M117 own\nG92 E0" : ""});
     }
 }
+// What the page has no way to ask for: layers of other heights, skin painted rough, and filaments that are mixed from others
+static void more_of_it(Model &model, const DynamicPrintConfig &config, unsigned seed)
+{
+    std::mt19937 any(seed);
+    const auto   part    = [&any](double a, double b) { return a + (b - a) * (any() % 1000) / 1000.; };
+    const size_t nozzles = config.option<ConfigOptionFloats>("nozzle_diameter")->values.size();
+    const double height  = config.opt_float("layer_height");
+    if (nozzles > 1 && any() % 2 == 0) {
+        for (unsigned n = 1 + any() % 2; n > 0; --n) {
+            FullSpectrum::VirtualExtruder v{unsigned(nozzles + model.virtual_extruders.size() + 1), {}, {}, {}};
+            const bool                    fade = any() % 2;
+            if (fade) v.gradient.emplace();
+            for (unsigned k = 0, count = 2 + any() % 2; k < count; ++k) {
+                const unsigned from = unsigned(1 + k % nozzles);
+                if (fade) v.gradient->stops.push_back({from, double(k) / (count - 1)}); else v.components.push_back({from, part(0.1, 1)});
+            }
+            model.virtual_extruders.push_back(v);
+        }
+        for (ModelObject *o : model.objects)
+            if (any() % 2) o->config.set("extruder", int(model.virtual_extruders[any() % model.virtual_extruders.size()].id));
+    }
+    for (ModelObject *o : model.objects) {
+        if (any() % 2) {
+            double z = part(0, 4);
+            for (unsigned n = 1 + any() % 3; n > 0; --n) {
+                const double to = z + part(0.3, 5);
+                DynamicPrintConfig own;
+                own.set_key_value("layer_height", new ConfigOptionFloat(any() % 2 ? height : std::min(height * part(0.5, 1.2), 0.28)));
+                if (any() % 2) own.set_key_value("perimeters", new ConfigOptionInt(int(1 + any() % 4)));
+                if (any() % 2) own.set_key_value("fill_density", new ConfigOptionPercent(40));
+                if (any() % 3 == 0) own.set_key_value("perimeter_extruder", new ConfigOptionInt(int(1 + any() % nozzles)));
+                o->layer_config_ranges[{z, to}].assign_config(own);
+                z = to + (any() % 2 ? 0. : part(0.2, 2));
+            }
+        } else if (any() % 2) {
+            const double top = o->max_z();
+            o->layer_height_profile.set({0., 0.2, 0.2, 0.2, 0.2, part(0.1, 0.28), top / 2, part(0.1, 0.28), top, part(0.1, 0.28)});
+        }
+        if (any() % 2)
+            for (ModelVolume *v : o->volumes)
+                if (v->is_model_part())
+                    for (int t = 0; t < int(v->mesh().its.indices.size()); ++t)
+                        if (any() % 2) v->fuzzy_skin_facets.set_triangle_from_string(t, "4");
+    }
+}
 #endif
 
 Made slice(Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool with_preview,
@@ -258,6 +304,7 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
         print.auto_assign_extruders(o);
 #ifdef COMPARE
     if (const char *seed = std::getenv("CODES")) codes_at_heights(model, config, std::atoi(seed));
+    if (const char *seed = std::getenv("EXTRA")) more_of_it(model, config, std::atoi(seed));
 #endif
     print.apply(model, config);
     if (const std::string wrong = print.validate(&made.warnings); !wrong.empty())
@@ -265,14 +312,28 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
     if (print.empty())
         throw std::runtime_error("Nothing to print.");
 
+#ifndef COMPARE
+    std::unique_ptr<WholeInRust> whole;
+#endif
     try {
+#ifdef COMPARE
         print.process();
+#else
+        whole = std::make_unique<WholeInRust>(print);
+#endif
     } catch (const CanceledException &) { throw std::runtime_error("Stopped."); }
     const auto write = [&] {
         GCodeProcessorResult result;
         const std::string    path = own_path(".gcode");
         try {
+#ifdef COMPARE
             print.export_gcode(path, &result, [](const ThumbnailsParams &) { return ThumbnailsList(); });
+            for (const auto &object : print.objects()) made.layers = std::max(made.layers, object->layer_count());
+#else
+            export_in_rust(print, *whole, path, result);
+            made.layers = fast_whole_told(whole->held).tallest;
+            whole.reset();
+#endif
         } catch (const CanceledException &) {
             std::remove(path.c_str());
             throw std::runtime_error("Stopped.");
@@ -295,8 +356,6 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
         made.time     = result.print_statistics.modes[0].time;
         made.filament = all.total_used_filament;
         made.grams    = all.total_weight;
-        for (const auto &object : print.objects())
-            made.layers = std::max(made.layers, object->layer_count());
         if (with_preview)
             preview(made, result, room.bed_center());
         owned.reset();

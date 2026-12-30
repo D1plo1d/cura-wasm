@@ -26,7 +26,10 @@ endforeach()
 
 add_compile_definitions(NDEBUG PRUSA_LITE USE_TBB TBB_HAS_GLOBAL_CONTROL TBB_USE_CAPTURED_EXCEPTION=0 CGAL_DISABLE_GMP CGAL_DISABLE_MPFR CGAL_NO_AUTOLINK
     BOOST_ALL_NO_LIB BOOST_FILESYSTEM_NO_CXX20_ATOMIC_REF BOOST_SYSTEM_USE_UTF8 BOOST_BIND_GLOBAL_PLACEHOLDERS UNICODE _UNICODE NOMINMAX)
-add_compile_options(-fsigned-char -w)
+add_compile_options(-fsigned-char -w -ffunction-sections)
+if(NOT EMSCRIPTEN)
+    add_link_options(-Wl,--gc-sections)
+endif()
 option(THREADS "Several cores, for WebAssembly" ON)
 if(EMSCRIPTEN)
     # The original's numbers come from SSE2 code, sums of vectors above all, so this does the same steps.
@@ -120,12 +123,16 @@ if(COMPARE)
     set_source_files_properties(${L}/ShortestPath.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "${OLD}")
     set_source_files_properties(src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 else()
-    list(REMOVE_ITEM CORE ${IN_RUST})
+    list(REMOVE_ITEM CORE ${IN_RUST} ${L}/PrintObjectSlice.cpp ${L}/Layer.cpp ${L}/LayerRegion.cpp ${L}/SurfaceCollection.cpp ${L}/Fill/Fill.cpp ${L}/Fill/FillBase.cpp ${L}/Support/SupportParameters.cpp
+        ${L}/GCode/ToolOrdering.cpp ${L}/GCode/PrintExtents.cpp ${L}/GCode/LabelObjects.cpp ${L}/ExtrusionEntity.cpp ${L}/ExtrusionEntityCollection.cpp)
 endif()
-add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp src/seams_in_rust.cpp src/export_in_rust.cpp src/object_in_rust.cpp)
+add_library(core STATIC ${CORE} src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/export_in_rust.cpp src/process_in_rust.cpp)
 if(COMPARE)
+    # What stands for single functions of the C++, to compare those
+    target_sources(core PRIVATE src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp
+        src/supports_in_rust.cpp src/seams_in_rust.cpp src/object_in_rust.cpp)
     # Those of ways are only called by the C++ that wrote G-code.
-    target_sources(core PRIVATE src/clipper_old.cpp src/estimate_old.cpp src/ways_in_rust.cpp)
+    target_sources(core PRIVATE src/clipper_old.cpp src/estimate_old.cpp src/ways_in_rust.cpp src/packed_in_rust.cpp)
     set_source_files_properties(src/clipper_old.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "OLD_CLIPPER=\"${P}/src/clipper/clipper.cpp\"")
 endif()
 target_precompile_headers(core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${L}/pchheader.hpp>")
