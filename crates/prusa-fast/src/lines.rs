@@ -84,31 +84,48 @@ impl Lines {
         self.build(a, at * 2 + 1);
         self.build(b, at * 2 + 2);
     }
-    /// How far a point is from the nearest line. Only right if that is less than `most`.
-    pub fn distance(&self, p: Pt, most: f64) -> f64 {
-        let mut best = most * most;
-        self.nearer(p, 0, &mut best);
-        best.sqrt()
+    /// How far a point is from the nearest line
+    pub fn distance(&self, p: Pt) -> f64 {
+        self.near(p).0.sqrt()
     }
-    fn nearer(&self, p: Pt, at: usize, best: &mut f64) {
-        let Some((i, _)) = self.nodes.get(at) else { return };
-        if *i != INNER {
-            let d = distance2(p, self.all[*i as usize]);
-            if d < *best {
-                *best = d;
+    /// The line that is nearest
+    pub fn nearest(&self, p: Pt) -> Line {
+        self.all[self.near(p).1 as usize]
+    }
+    /// The original looks for it with squares that do not fit into its numbers, so it may well miss the nearest one. It always
+    /// misses it in the same way.
+    fn near(&self, p: Pt) -> (f64, u32) {
+        let mut best = (f64::INFINITY, 0);
+        if !self.nodes.is_empty() {
+            self.nearer(p, 0, &mut best);
+        }
+        best
+    }
+    fn nearer(&self, p: Pt, at: usize, best: &mut (f64, u32)) {
+        let i = self.nodes[at].0;
+        if i != INNER {
+            let d = distance2(p, self.all[i as usize]);
+            if d < best.0 {
+                *best = (d, i);
             }
             return;
         }
         let away = |k: usize| {
             let (_, b) = self.nodes[k];
-            let out = |v: i32, low: i32, high: i32| (low as f64 - v as f64).max(v as f64 - high as f64).max(0.0);
+            let out =
+                |v: i32, low: i32, high: i32| if low > v { low.wrapping_sub(v) } else { v.wrapping_sub(high).max(0) };
             let (x, y) = (out(p.x, b[0], b[2]), out(p.y, b[1], b[3]));
-            x * x + y * y
+            (x == 0 && y == 0, x.wrapping_mul(x).wrapping_add(y.wrapping_mul(y)))
         };
         let (a, b) = (at * 2 + 1, at * 2 + 2);
-        let (da, db) = (away(a), away(b));
-        for (k, d) in if da < db { [(a, da), (b, db)] } else { [(b, db), (a, da)] } {
-            if d < *best {
+        let ((in_a, da), (in_b, db)) = (away(a), away(b));
+        for (k, within) in [(a, in_a), (b, in_b)] {
+            if within {
+                self.nearer(p, k, best);
+            }
+        }
+        for (k, within, d) in if da < db { [(a, in_a, da), (b, in_b, db)] } else { [(b, in_b, db), (a, in_a, da)] } {
+            if !within && (d as f64) < best.0 {
                 self.nearer(p, k, best);
             }
         }

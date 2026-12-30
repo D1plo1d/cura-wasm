@@ -468,6 +468,72 @@ void PrintObject::combine_infill()
     }
 }
 
+namespace FillLightning { GeneratorPtr build_generator(const PrintObject &object, coordf_t density, const std::vector<FastShape> &areas); }
+
+void PrintObject::bridge_over_infill()
+{
+    COMPARE_FILL(bridge_over_infill)
+    const size_t                  regions = this->num_printing_regions(), count = m_layers.size();
+    std::vector<const Surfaces *> list(count * regions);
+    std::vector<Flat>             fill(list.size());
+    std::vector<FastShape>        fills(list.size());
+    std::vector<FastHow>          how(list.size());
+    std::vector<double>           print_z(count);
+    double                        density = 0.;
+    size_t                        lightning = 0;
+    bool                          lit = false;
+    for (size_t r = 0; r < regions; ++r) {
+        const PrintRegionConfig &c = this->printing_region(r).config();
+        if (c.fill_pattern != ipLightning) continue;
+        lit = true;
+        if (c.fill_density > 0) { density += c.fill_density; ++lightning; }
+    }
+    tbb::parallel_for(size_t(0), count, [&](size_t k) {
+        print_z[k] = m_layers[k]->print_z;
+        for (size_t r = 0; r < regions; ++r) {
+            const LayerRegion       &m = *m_layers[k]->m_regions[r];
+            const PrintRegionConfig &c = m.region().config();
+            const size_t             i = k * regions + r;
+            const Flow               over = m.bridging_flow(frSolidInfill, true);
+            const auto               p = c.fill_pattern.value;
+            list[i]  = &m.fill_surfaces().surfaces;
+            fill[i]  = Flat(m.fill_expolygons());
+            fills[i] = fill[i].shape();
+            how[i]   = {c.fill_density.value == 100, p == ipLightning, p == ipHilbertCurve ? 0.25 : p == ipOctagramSpiral ? 1. / 16. : 0., int32_t(m.flow(frSolidInfill).scaled_spacing()),
+                        int32_t(over.scaled_width()), int32_t(over.scaled_spacing()), over.spacing(), over.height()};
+        }
+    });
+    const Stack all(list);
+    FastFloors *floors = fast_floors(all.all, fills.data(), how.data(), print_z.data(), regions);
+    m_print->throw_if_canceled();
+    if (lit) {
+        std::vector<FastShape> areas(count);
+        fast_floors_lightning(floors, areas.data());
+        m_lightning_generator = lightning ? FillLightning::build_generator(*this, density / coordf_t(lightning), areas) : FillLightning::GeneratorPtr();
+    }
+    // Sparse infill below, for the bridges to lie on
+    size_t          bridges;
+    const uint32_t *from = fast_floors_from(floors, &bridges);
+    std::vector<std::pair<const Surface *, float>> surfaces;
+    std::vector<size_t>                            below;
+    for (size_t i = 0; i < bridges; ++i) {
+        const size_t k = from[i * 3];
+        surfaces.emplace_back(&(*list[k * regions + from[i * 3 + 1]])[from[i * 3 + 2]], m_layers[k]->bottom_z());
+        if (below.empty() || below.back() != k - 1) below.push_back(k - 1);
+    }
+    m_adaptive_fill_octrees = this->prepare_adaptive_infill_data(surfaces);
+    std::vector<Flat>      lines(count);
+    std::vector<FastShape> shapes(count);
+    tbb::parallel_for(size_t(0), below.size(), [&](size_t i) {
+        for (const Polyline &l : m_layers[below[i]]->generate_sparse_infill_polylines_for_anchoring(m_adaptive_fill_octrees.first.get(), m_adaptive_fill_octrees.second.get(), m_lightning_generator.get()))
+            lines[below[i]].add(l.points, false);
+    });
+    for (size_t k = 0; k < count; ++k) shapes[k] = lines[k].shape();
+    m_print->throw_if_canceled();
+    fast_floors_end(floors, shapes.data(), all.all);
+    tbb::parallel_for(size_t(0), list.size(), [&](size_t i) { all.get(i, m_layers[i / regions]->m_regions[i % regions]->m_fill_surfaces.surfaces); });
+}
+
 namespace PrepareInfill {
 #ifdef COMPARE
 void old_separate_infill_above_bridges(const SurfaceRefs &surfaces, double expand_offset);

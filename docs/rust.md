@@ -9,8 +9,8 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 | 3 | From the mesh to layers (`TriangleMeshSlicer`) | 2,100 | Done: `slices.rs` |
 | 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | Begun: elephant's foot (`elephant.rs`), with the grid of edges that others need too (`edges.rs`) |
 | 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `Feature`) | 5,000 | |
-| 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Begun: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`), how tops, bottoms and bridges grow into what is around them, and which way bridges go (`grow.rs`, `external.rs`). Not yet: solid infill as a bridge over sparse infill, which needs infill first |
-| 7 | Infill | 8,700 | Mostly done: everything in straight lines (`rows.rs`), which is also solid layers and supports; joining lines along the outline (`join.rs`); gyroid, both honeycombs, spirals, Hilbert's curve, zigzag lines and rings (`patterns.rs`). Not yet: adaptive and support cubic, lightning, ensuring, and `Fill.cpp`, which says what is filled how |
+| 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Mostly done: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`), how tops, bottoms and bridges grow into what is around them, and which way bridges go (`grow.rs`, `external.rs`), solid infill as bridges over sparse infill (`over.rs`). What is left in `PrintObject` passes things on, or belongs to other pieces |
+| 7 | Infill | 8,700 | Mostly done: everything in straight lines (`rows.rs`), which is also solid layers and supports; joining lines along the outline (`join.rs`); gyroid, both honeycombs, spirals, Hilbert's curve, zigzag lines and rings (`patterns.rs`); what keeps walls thick enough (`ensure.rs`), adaptive and support cubic (`cubes.rs`), lightning (`lightning.rs`). Not yet: `Fill.cpp`, which says what is filled how. It goes with the lists of layers and regions |
 | 8 | Supports: grid, snug, organic | 8,300 | |
 | 9 | Skirt, brim, wipe tower | 5,000 | |
 | 10 | Seams, and the way from one line to the next | 7,500 | Begun: the order of lines, areas and objects (`ShortestPath`, in `order.rs`), with the search tree and the queue that others need too (`near.rs`) |
@@ -37,7 +37,8 @@ As more is in Rust, whole stages call each other there, and the lists in between
 - **Heights in Clipper:** its own `==` looks at x and y alone, while that of its callers looks at the height too.
 - **Eigen** adds up a turn and shift as `t + ((a + b) + c)`. A `dot` of three floats is `a + (b + c)`, one of three doubles `(a + b) + c`.
 - **Numbers too large** for an `int` become the lowest one, as on x86 (`geo::whole32`).
-- **Coordinates** are 32-bit nanometres and wrap around.
+- **Coordinates** are 32-bit nanometres and wrap around. So do squares of distances in places: the search for the nearest line (`lines.rs`) misses it now and then, always in the same way.
+- **Orders that contradict themselves**, as that of the points for lightning infill: there the result depends on how `std::stable_sort` goes about it.
 - **`sin`, `atan2`** and the like come from the C library of the build, which for WebAssembly is glibc's (`prusa/libm`).
 - **Order in threads:** where the original leaves the order to chance, `same-each-time.patch` settles it in the original too.
 - **Stack:** Safari has little, so nothing may call itself once for each point of an outline.

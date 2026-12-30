@@ -341,7 +341,7 @@ fn in_order(mut all: Vec<Thick>, from: Pt, touch: f64) -> Vec<Thick> {
         (x * x + y * y).sqrt()
     };
     let reaches = |a: usize, b: usize| {
-        let near = |p: Pt| trees[b].distance(p, touch) < touch;
+        let near = |p: Pt| trees[b].distance(p) < touch;
         let lines = &trees[a].all;
         let end = lines[lines.len() - 1].1;
         // The original takes any distance but 0 from the bounds of the other one for the last point.
@@ -369,7 +369,7 @@ fn in_order(mut all: Vec<Thick>, from: Pt, touch: f64) -> Vec<Thick> {
         for i in (0..n).filter(|i| waits[*i] == 0 && !done[*i]) {
             // Far more than what rounding could do
             if away(at, bounds[i]) <= best.0 + 1.0 {
-                let d = trees[i].distance(at, f64::INFINITY);
+                let d = trees[i].distance(at);
                 if d < best.0 {
                     best = (d, Some(i));
                 }

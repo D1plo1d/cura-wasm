@@ -135,6 +135,52 @@ pub fn nth_element<T: Copy>(mut v: &mut [T], mut k: usize, less: impl Fn(&T, &T)
     insertion(v, less);
 }
 
+fn merge<T: Copy>(a: &[T], b: &[T], to: &mut [T], less: impl Fn(&T, &T) -> bool) {
+    let (mut i, mut j) = (0, 0);
+    for to in to {
+        let second = i == a.len() || j < b.len() && less(&b[j], &a[i]);
+        *to = if second { b[j] } else { a[i] };
+        (i, j) = if second { (i, j + 1) } else { (i + 1, j) };
+    }
+}
+/// `std::stable_sort`. How it does it only matters if `less` contradicts itself.
+pub fn stable_sort<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool + Copy) {
+    let n = v.len();
+    let mid = n.div_ceil(2);
+    let mut other = v[..mid].to_vec();
+    let (a, b) = v.split_at_mut(mid);
+    for half in [a, b] {
+        half.chunks_mut(7).for_each(|c| insertion(c, less));
+        let other = &mut other[..half.len()];
+        let step = |from: &[T], to: &mut [T], size: usize| {
+            for (from, to) in from.chunks(size * 2).zip(to.chunks_mut(size * 2)) {
+                let (a, b) = from.split_at(size.min(from.len()));
+                merge(a, b, to, less);
+            }
+        };
+        let mut size = 7;
+        while size < half.len() {
+            step(half, other, size);
+            step(other, half, size * 2);
+            size *= 4;
+        }
+    }
+    if n % 2 == 0 {
+        other.copy_from_slice(&v[..mid]);
+        let second = v[mid..].to_vec();
+        merge(&other, &second, v, less);
+        return;
+    }
+    // From the end
+    let (first, second) = (v[..mid].to_vec(), v[mid..].to_vec());
+    let (mut i, mut j) = (first.len(), second.len());
+    for k in (0..n).rev() {
+        let one = j == 0 || i > 0 && less(&second[j - 1], &first[i - 1]);
+        v[k] = if one { first[i - 1] } else { second[j - 1] };
+        (i, j) = if one { (i - 1, j) } else { (i, j - 1) };
+    }
+}
+
 /// `std::sort` of GNU's C++ library: which of two equals comes first is up to it, and it shows.
 pub fn sort<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool + Copy) {
     const SMALL: usize = 16;
