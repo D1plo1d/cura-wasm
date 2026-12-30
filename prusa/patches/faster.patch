@@ -66,6 +66,26 @@ index 4b52f7e..8a8d22a 100644
  
  void ExPolygon::medial_axis(double min_width, double max_width, Polylines* polylines) const
  {
+diff --git a/src/libslic3r/GCode/FindReplace.hpp b/src/libslic3r/GCode/FindReplace.hpp
+index 91a461a..a82ac6c 100644
+--- a/src/libslic3r/GCode/FindReplace.hpp
++++ b/src/libslic3r/GCode/FindReplace.hpp
+@@ -7,6 +7,7 @@
+ 
+ #include <boost/regex.hpp>
+ #include <boost/regex/v5/regex.hpp>
++#include <memory>
+ #include <string>
+ #include <vector>
+ 
+@@ -35,6 +36,7 @@ private:
+         bool            single_line { false };
+     };
+     std::vector<Substitution> m_substitutions;
++    std::shared_ptr<void>     m_rust; // see prusa/src/gcode_in_rust.cpp
+ };
+ 
+ }
 diff --git a/src/libslic3r/GCode/ModelVisibility.cpp b/src/libslic3r/GCode/ModelVisibility.cpp
 index 0bc327e..2dcfd4f 100644
 --- a/src/libslic3r/GCode/ModelVisibility.cpp

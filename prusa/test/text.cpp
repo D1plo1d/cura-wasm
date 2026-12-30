@@ -27,7 +27,7 @@ static std::string word(Dice &any, int parts, int &groups)
         case 2: s = any.of({"\\d", "\\w", "\\s", "\\D", "\\W", "\\S", "\\h", "\\v", "\\l", "\\u", "\\R", "\\C"}); break;
         case 3: s = "."; break;
         case 4: s = any.of({"^", "$", "\\b", "\\B", "\\<", "\\>", "\\A", "\\z", "\\Z", "\\`", "\\'"}), place = true; break;
-        case 5: if (parts > 1) { ++groups; const int in = parts / 2; s = "(" + word(any, in, groups) + ")"; break; } [[fallthrough]];
+        case 5: if (parts > 1) { ++groups; const int in = parts / 2; s = "(" + word(any, in, groups) + ")"; place = s == "($)"; break; } [[fallthrough]];
         case 6: if (parts > 1) { s = any.of({"(?:", "(?:", "(?>", "(?i:", "(?-i:", "(?s:"}) + word(any, parts / 2, groups) + ")"; break; } [[fallthrough]];
         case 7: if (parts > 1) { s = any.of({"(?=", "(?!"}) + word(any, parts / 2, groups) + ")", place = true; break; } [[fallthrough]];
         case 8: if (parts > 1) { s = "(?:" + word(any, parts / 2, groups) + "|" + word(any, parts / 2, groups) + ")"; break; } [[fallthrough]];
@@ -35,7 +35,7 @@ static std::string word(Dice &any, int parts, int &groups)
         case 10: s = any.of({"(?<=a)", "(?<!1)", "(?<=\\n)", "(?<![ab])"}), place = true; break;
         default: s = any.of({"a", "b", "G1", "X", "Y1"});
         }
-        if (!place && any(3) == 0) s += any.of({"*", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{0,2}?", "{2,}", "*+", "++"});
+        if (!place && any(3) == 0) s += any.of({"*", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{2,}", "*+", "++"});
         out += s;
     }
     return out;

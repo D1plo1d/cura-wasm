@@ -130,6 +130,10 @@ impl Parser<'_> {
         }
         Ok(if all.len() == 1 { all.remove(0) } else { Node::Either(all) })
     }
+    fn dot(&self, f: &Flags) -> Node {
+        let all = f.dot.unwrap_or(self.dot);
+        Node::Set(Box::new(bytes(|c| all || !separator(c))))
+    }
     fn one(&self, c: u8, f: &Flags) -> Node {
         Node::Set(Box::new(bytes(|k| k == c || f.fold && k.eq_ignore_ascii_case(&c))))
     }
@@ -155,8 +159,7 @@ impl Parser<'_> {
                 }
                 b'.' => {
                     self.at += 1;
-                    let all = f.dot.unwrap_or(self.dot);
-                    Node::Set(Box::new(bytes(|c| all || !separator(c))))
+                    self.dot(f)
                 }
                 b'^' => {
                     self.at += 1;
@@ -409,8 +412,9 @@ impl Parser<'_> {
             _ => {
                 return match c {
                     b'1'..=b'9' => {
-                        let k = self.number().unwrap_or(0);
-                        Ok(Node::Again(k, f.fold))
+                        // One digit, and no more
+                        self.at += 1;
+                        Ok(Node::Again((c - b'0') as usize, f.fold))
                     }
                     b'g' | b'k' => self.again(c, f),
                     b'K' => {
@@ -419,7 +423,7 @@ impl Parser<'_> {
                     }
                     b'C' => {
                         self.at += 1;
-                        Ok(Node::Set(Box::new([true; 256])))
+                        Ok(self.dot(f))
                     }
                     b'R' => {
                         self.at += 1;
@@ -588,10 +592,18 @@ enum Step {
     Atomic(usize),
     If(usize, usize),
     Keep,
-    /// Notes where a turn of a loop begins.
-    Turn(usize),
-    /// To the beginning again, if the turn took anything
-    Next(usize, usize),
+    /// A loop begins.
+    Loop(usize),
+    /// Another turn, or on to `next`: which loop, how many at least and at most, whether rather more
+    Turn {
+        k: usize,
+        least: usize,
+        most: usize,
+        more: bool,
+        next: usize,
+    },
+    /// One turn more
+    Count(usize),
     Done,
 }
 
@@ -601,6 +613,8 @@ pub struct Regex {
     groups: usize,
     loops: usize,
     names: HashMap<Vec<u8>, usize>,
+    /// A run that comes first, and what can follow on it: see `Match::again`.
+    leading: Option<(usize, Bytes, bool)>,
     /// What a match can begin with, if it has to begin with something
     first: Option<Bytes>,
 }
@@ -616,7 +630,15 @@ impl Regex {
         if p.at < pattern.len() {
             return bad("A ) with no (");
         }
-        let mut r = Regex { steps: vec![], sets: vec![], groups: p.groups, loops: 0, names: p.names, first: None };
+        let mut r = Regex {
+            steps: vec![],
+            sets: vec![],
+            groups: p.groups,
+            loops: 0,
+            names: p.names,
+            leading: None,
+            first: None,
+        };
         if largest(&node) > r.groups {
             return bad("There is no such part");
         }
@@ -626,7 +648,62 @@ impl Regex {
         if begins(&node, &mut first) {
             r.first = Some(first);
         }
+        if !r.steps.iter().any(|s| matches!(s, Step::Again(..))) {
+            r.leading = r.leading_run().map(|pc| {
+                let (mut after, mut seen) = ([false; 256], vec![false; r.steps.len()]);
+                let end = r.starts(pc + 1, &mut after, &mut seen);
+                (pc, after, end)
+            });
+        }
         Ok(r)
+    }
+    fn leading_run(&self) -> Option<usize> {
+        let mut pc = 0;
+        loop {
+            pc = match self.steps[pc] {
+                Step::Begin(_) | Step::End(_) | Step::Atomic(_) => pc + 1,
+                Step::At(a) if a != At::SoftEnd => pc + 1,
+                Step::Look { next, .. } => next,
+                Step::Run(..) => return Some(pc),
+                _ => return None,
+            }
+        }
+    }
+    /// What can come from a step on. True: also nothing.
+    fn starts(&self, mut pc: usize, to: &mut Bytes, seen: &mut [bool]) -> bool {
+        while !std::mem::replace(&mut seen[pc], true) {
+            let mut add = |k: usize| (0..256).for_each(|c| to[c] |= self.sets[k][c]);
+            pc = match self.steps[pc] {
+                Step::Set(k) => {
+                    add(k);
+                    return false;
+                }
+                Step::Run(k, least, ..) => {
+                    add(k);
+                    if least > 0 {
+                        return false;
+                    }
+                    pc + 1
+                }
+                Step::Split(a, b) => {
+                    let end = self.starts(a, to, seen);
+                    return self.starts(b, to, seen) || end;
+                }
+                Step::Turn { least, next, .. } => {
+                    let end = self.starts(pc + 1, to, seen);
+                    return if least == 0 || end { self.starts(next, to, seen) || end } else { false };
+                }
+                Step::Go(k) => k,
+                Step::Look { next, .. } => next,
+                Step::Again(..) | Step::If(..) => {
+                    *to = [true; 256];
+                    return true;
+                }
+                Step::Done => return true,
+                _ => pc + 1,
+            };
+        }
+        false
     }
     fn set(&mut self, s: &Bytes) -> usize {
         self.sets.iter().position(|t| t == s).unwrap_or_else(|| {
@@ -702,28 +779,14 @@ impl Regex {
                 } else if *how == How::All {
                     self.add(&Node::Atomic(Box::new(Node::Repeat(n.clone(), *least, *most, How::Most))))?;
                 } else {
-                    let split = |a, b| if *how == How::Most { Step::Split(a, b) } else { Step::Split(b, a) };
-                    for _ in 0..*least {
-                        self.add(n)?;
-                    }
-                    let loops = self.loops;
+                    let k = self.loops;
                     self.loops += 1;
-                    if *most == NONE {
-                        let at = self.steps.len();
-                        self.steps.extend([Step::Done, Step::Turn(loops)]);
-                        self.add(n)?;
-                        self.steps.push(Step::Next(loops, at));
-                        self.steps[at] = split(at + 1, self.steps.len());
-                        return Ok(());
-                    }
-                    let mut all = vec![];
-                    for _ in *least..*most {
-                        all.push(self.steps.len());
-                        self.steps.push(Step::Done);
-                        self.add(n)?;
-                    }
-                    let end = self.steps.len();
-                    all.into_iter().for_each(|at| self.steps[at] = split(at + 1, end));
+                    let at = self.steps.len() + 1;
+                    self.steps.extend([Step::Loop(k), Step::Done, Step::Count(k)]);
+                    self.add(n)?;
+                    self.steps.push(Step::Go(at));
+                    let next = self.steps.len();
+                    self.steps[at] = Step::Turn { k, least: *least, most: *most, more: *how == How::Most, next };
                 }
             }
         }
@@ -738,25 +801,32 @@ impl Regex {
             from,
             some,
             start: 0,
+            again: 0,
             begins: vec![NONE; self.groups + 1],
             parts: vec![None; self.groups + 1],
-            turns: vec![NONE; self.loops],
+            turns: vec![(0, NONE); self.loops],
             back: vec![],
             left: 200_000_000,
         };
-        for at in from..=text.len() {
+        let mut at = from;
+        loop {
             if let Some(first) = &self.first {
-                if !text.get(at).is_some_and(|c| first[*c as usize]) {
-                    continue;
+                at += text[at..].iter().take_while(|c| !first[**c as usize]).count();
+                if at == text.len() {
+                    return Ok(None);
                 }
             }
-            m.start = at;
+            (m.start, m.again) = (at, at);
+            m.parts.fill(None);
             if let Some(end) = m.run(0, at, true)? {
                 m.parts[0] = Some((m.start, end));
                 return Ok(Some(m.parts));
             }
+            if m.again >= text.len() {
+                return Ok(None);
+            }
+            at = m.again + 1;
         }
-        Ok(None)
     }
     /// Puts something else for all that it finds.
     pub fn replace(&self, text: &[u8], by: &[u8]) -> Parsed<Vec<u8>> {
@@ -820,7 +890,7 @@ enum Back {
     Try(usize, usize),
     Part(usize, Option<(usize, usize)>),
     Begin(usize, usize),
-    Turn(usize, usize),
+    Turn(usize, (usize, usize)),
     Start(usize),
     /// Fewer of a run: the step after it, and between which places it can end
     Fewer(usize, usize, usize),
@@ -833,9 +903,12 @@ struct Match<'a> {
     from: usize,
     some: bool,
     start: usize,
+    /// Where the search goes on after this start: in a run at the front Boost skips what it went through, and may miss a match.
+    again: usize,
     begins: Vec<usize>,
     parts: Parts,
-    turns: Vec<usize>,
+    /// For each loop how many turns there were, and where the last one began
+    turns: Vec<(usize, usize)>,
     back: Vec<Back>,
     left: usize,
 }
@@ -854,7 +927,7 @@ impl Match<'_> {
             At::LineEnd => now.is_none_or(separator) && !halves,
             At::SoftEnd => t[at..].iter().all(|c| separator(*c)),
             At::Word => words.0 != words.1,
-            At::NotWord => words.0 == words.1 && !t.is_empty(),
+            At::NotWord => words.0 == words.1,
             At::WordStart => !words.0 && words.1,
             At::WordEnd => words.0 && !words.1,
         }
@@ -878,6 +951,9 @@ impl Match<'_> {
                     let set = &r.sets[k];
                     let upto = if how == How::Least { least } else { most };
                     let n = self.text[at..].iter().take(upto).take_while(|c| set[**c as usize]).count();
+                    if how != How::Least && n < most && r.leading.as_ref().is_some_and(|l| l.0 == pc) {
+                        self.again = at + n;
+                    }
                     if n >= least {
                         match how {
                             How::Most if n > least => self.back.push(Back::Fewer(pc + 1, at + least, at + n)),
@@ -899,7 +975,10 @@ impl Match<'_> {
                 }
                 Step::Begin(k) => {
                     self.back.push(Back::Begin(k, self.begins[k]));
+                    self.back.push(Back::Part(k, self.parts[k]));
                     self.begins[k] = at;
+                    // For a reference to it from inside, it begins here, and ends where it did before.
+                    self.parts[k] = self.parts[k].map(|p| (at, p.1));
                     true
                 }
                 Step::End(k) => {
@@ -909,7 +988,7 @@ impl Match<'_> {
                 }
                 Step::At(a) => self.is(a, at),
                 Step::Again(k, fold) => match self.parts[k] {
-                    Some((a, b)) if at + b - a <= self.text.len() => {
+                    Some((a, b)) if a <= b && at + b - a <= self.text.len() => {
                         let (x, y) = (&self.text[a..b], &self.text[at..at + b - a]);
                         at += b - a;
                         if fold {
@@ -922,14 +1001,10 @@ impl Match<'_> {
                 },
                 Step::Look { ahead, not, width, next } => {
                     let from = if ahead { Some(at) } else { at.checked_sub(width) };
-                    let depth = self.back.len();
                     let found = match from {
                         Some(from) => self.run(pc + 1, from, false)?.is_some(),
                         None => false,
                     };
-                    if found && not {
-                        self.undo(depth);
-                    }
                     pc = next - 1;
                     found != not
                 }
@@ -952,30 +1027,40 @@ impl Match<'_> {
                     self.start = at;
                     true
                 }
-                Step::Turn(k) => {
+                Step::Loop(k) => {
                     self.back.push(Back::Turn(k, self.turns[k]));
-                    self.turns[k] = at;
+                    self.turns[k] = (0, NONE);
                     true
                 }
-                Step::Next(k, to) => {
-                    if self.turns[k] != at {
-                        pc = to;
+                Step::Turn { k, least, most, more, next } => {
+                    self.back.push(Back::Turn(k, self.turns[k]));
+                    let (count, start) = self.turns[k];
+                    // After a turn that took nothing, all of them are done.
+                    let count = if count > 0 && start == at { most } else { count };
+                    self.turns[k] = (count, at);
+                    if count >= least && !(more && count < most) {
+                        if count < most {
+                            self.back.push(Back::Try(pc + 1, at));
+                        }
+                        pc = next;
                         continue;
                     }
+                    if count >= least {
+                        self.back.push(Back::Try(next, at));
+                    }
+                    true
+                }
+                Step::Count(k) => {
+                    self.back.push(Back::Turn(k, self.turns[k]));
+                    self.turns[k].0 += 1;
                     true
                 }
                 Step::Done => {
                     if !whole || !self.some || at != self.from {
-                        // What was found stays, but nothing in it is tried in another way.
+                        // Nothing in it is tried in another way. As in Boost, what brackets caught stays, even if the match goes
+                        // back to before this.
                         if !whole {
-                            let mut k = base;
-                            for i in base..self.back.len() {
-                                if !matches!(self.back[i], Back::Try(..) | Back::Fewer(..) | Back::More(..)) {
-                                    self.back.swap(k, i);
-                                    k += 1;
-                                }
-                            }
-                            self.back.truncate(k);
+                            self.back.truncate(base);
                         }
                         return Ok(Some(at));
                     }
@@ -1010,6 +1095,14 @@ impl Match<'_> {
                 Back::More(set, pc, at, left) => {
                     if left > 0 && self.text.get(at).is_some_and(|c| self.r.sets[set][*c as usize]) {
                         self.back.push(Back::More(set, pc, at + 1, left - 1));
+                        if let Some((_, after, end)) = self.r.leading.as_ref().filter(|l| l.0 + 1 == pc) {
+                            let goes = self.text.get(at + 1).map_or(*end, |c| after[*c as usize]);
+                            // It does not with a dot that stops at line ends.
+                            let dot = self.r.sets[set] == bytes(|c| !separator(c));
+                            if !dot && left > 1 && (goes || at + 1 == self.text.len()) {
+                                self.again = at + 1;
+                            }
+                        }
                         return Some((pc, at + 1));
                     }
                 }
