@@ -83,6 +83,7 @@ pub struct Builder<I: InputType> {
     // The number of input sites if points and segments are counted as one.
     // (segments generates two site events so we can't use the length of the list)
     index_: u32,
+    how_: vp::lazy_circle_formation::How,
     whole_: bool,
     segments_added_: bool, // make sure eventual vertices are added before segments
     #[cfg(feature = "console_debug")]
@@ -113,6 +114,7 @@ impl<I: InputType> Default for Builder<I> {
             #[cfg(feature = "console_debug")]
             debug_site_counter_: 0,
             segments_added_: false,
+            how_: vp::lazy_circle_formation::How::Quick,
             whole_: false,
         }
     }
@@ -193,6 +195,12 @@ impl<I: InputType> Builder<I> {
         Ok(self)
     }
 
+    /// Works everything out as Boost does from the start. Only lines that cross each other make a difference: with those Boost
+    /// comes upon places that are not numbers.
+    pub fn as_boost(mut self) -> Self {
+        self.how_ = vp::lazy_circle_formation::How::Exact;
+        self
+    }
     /// As `build_quick`, with all vertices as Boost has them
     pub fn build(self) -> Result<vd::Diagram, BvError> {
         let (mut d, mut events) = self.build_quick()?;
@@ -591,7 +599,7 @@ impl<I: InputType> Builder<I> {
         bisector_node: vb::BeachLineIndex,
     ) {
         // Check if the three input sites create a circle event.
-        let how = vp::lazy_circle_formation::How::Quick;
+        let how = self.how_;
         if let Some(c) =
             vp::circle_formation_predicate::circle_formation::<I>(&site1, &site2, &site3, bisector_node, how, self.whole_)
         {

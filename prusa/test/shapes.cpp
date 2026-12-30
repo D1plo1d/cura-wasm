@@ -103,6 +103,24 @@ static void cubes(Dice &any)
         }
 }
 
+// Lines along the middle of narrow areas: rings along an outline, with a random width, or anything else
+static void middles(Dice &any)
+{
+    const int  size = 1000000 + any(20) * 500000;
+    ExPolygons list = shape(any, size);
+    if (any(3)) {
+        const float d = 50000.f + any(500) * 1000.f;
+        ExPolygons  rings;
+        for (const ExPolygon &e : list) append(rings, diff_ex(e, offset_ex(e, -d)));
+        list = std::move(rings);
+    }
+    const double least = 50000. + any(300) * 1000.;
+    for (const ExPolygon &e : list) {
+        ThickPolylines out;
+        e.medial_axis(least, least + 100000. + any(2000) * 1000., &out);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) return 1;
@@ -111,6 +129,7 @@ int main(int argc, char **argv)
         Dice      any{std::mt19937(seed)};
         if (std::getenv("TELL")) std::fprintf(stderr, "seed %d\n", seed);
         order(any);
+        middles(any);
         if (seed % 4 == 0) cubes(any);
         const int size = 2000000 + any(20) * 1000000;
         for (const ExPolygon &e : shape(any, size)) {

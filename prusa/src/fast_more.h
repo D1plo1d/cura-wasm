@@ -77,6 +77,8 @@ FastRowsHeld *fast_pattern(const FastShape *s, const FastPattern *how);
 struct FastThick { const FastPoint *points; const uint32_t *ends; const double *width; const uint8_t *caps; size_t count; };
 FastRowsHeld *fast_ensure(const FastShape *s, double angle, int32_t width, double overlap, FastPoint *from);
 void          fast_ensure_end(const FastThick *lines, const FastPoint *from, int32_t width, double angle, void (*take)(void *, const FastThick *), void *ctx);
+// Lines along the middle of one area, for `take`. 0: it could not be done as in the original.
+int32_t       fast_axis(const FastShape *s, double least, double most, void (*take)(void *, const FastThick *), void *ctx);
 // Adaptive infill: cubes around a mesh and triangles of overhangs, and the lines along them. `up` may be null. turn: three rows
 struct FastCubes;
 FastCubes    *fast_cubes(const FastMesh *mesh, const double *more, size_t count, double gap, const double *up, const double *turn);

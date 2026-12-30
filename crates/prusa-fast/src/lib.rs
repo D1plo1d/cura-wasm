@@ -19,6 +19,7 @@ pub mod join;
 pub mod lightning;
 pub mod lines;
 mod math;
+pub mod medial;
 pub mod memo;
 pub mod near;
 pub mod offset;

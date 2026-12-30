@@ -1,10 +1,12 @@
-//! The Voronoi diagram of an outline, and whether it is sound. PrusaSlicer turns the outline a little and tries again where
-//! it is not. That is rare, so it is left to the C++, as is whatever cannot be told for sure.
+//! The Voronoi diagram of an outline, and whether it is sound: PrusaSlicer's `Geometry/Voronoi.cpp` and `VoronoiUtilsCgal.cpp`
 
 use crate::clipper::Pt;
-use crate::geo::sub;
-use boostvoronoi::prelude::{Builder, Diagram, SourceCategory};
+use crate::geo::{sub, whole32};
+use crate::math::{cos, sin};
+use boostvoronoi::builder::Events;
+use boostvoronoi::prelude::{Builder, Diagram, SourceCategory, Vertex};
 use smallvec::SmallVec;
+use std::f64::consts::PI;
 
 pub const NONE: u32 = u32::MAX;
 
@@ -121,6 +123,13 @@ impl Skeleton {
     pub fn infinite(&self, e: u32) -> bool {
         self.v0(e) == NONE || self.v1(e) == NONE
     }
+    /// The next edge out of the vertex where this one begins
+    pub fn around(&self, e: u32) -> u32 {
+        match self.edges[e as usize].prev {
+            NONE => NONE,
+            e => e ^ 1,
+        }
+    }
     /// The corner that a cell belongs to
     pub fn corner(&self, c: &Cell) -> Option<Pt> {
         let s = &self.sides[c.side as usize];
@@ -131,17 +140,26 @@ impl Skeleton {
         }
     }
 
+    /// None if there is no sound one
     pub fn new<'a>(outline: impl Iterator<Item = &'a [Pt]>) -> Option<Skeleton> {
-        let mut sides: Vec<Side> = vec![];
-        for p in outline {
-            let (n, base) = (p.len() as u32, sides.len() as u32);
-            for i in 0..n {
-                let to = p[((i + 1) % n) as usize];
-                sides.push(Side { from: p[i as usize], to, prev: base + (i + n - 1) % n, next: base + (i + 1) % n });
-            }
+        let sides = sides(outline);
+        let (mut s, spots, mut events) = Skeleton::make(&sides, false)?;
+        let mut exact = |v: u32| spots.exact(&mut events, v);
+        let linked = |s: &Skeleton| s.edges.iter().all(|e| e.next != NONE && e.prev != NONE);
+        if linked(&s)
+            && s.edges_fine(&spots)
+            && s.ranges()
+            && s.sides_fine(&spots, &mut exact)
+            && s.flat(&spots, &mut exact)
+        {
+            return Some(s);
         }
+        Exact::new(sides).filter(|e| e.sound).map(|e| e.s).filter(linked)
+    }
+    fn make(sides: &[Side], exact: bool) -> Option<(Skeleton, Spots, Events<i32>)> {
         let input = sides.iter().map(|s| [s.from.x, s.from.y, s.to.x, s.to.y]);
-        let (d, mut events) = Builder::<i32>::default().with_segments(input).ok()?.build_quick().ok()?;
+        let b = Builder::<i32>::default().with_segments(input).ok()?;
+        let (d, events) = if exact { b.as_boost() } else { b }.build_quick().ok()?;
         let none = |v: Option<u32>| v.unwrap_or(NONE);
         let edges: Vec<Edge> = d
             .edges()
@@ -166,34 +184,35 @@ impl Skeleton {
             start: NONE,
             end: NONE,
         });
-        let mut at = Vec::with_capacity(d.vertices().len());
-        for v in d.vertices() {
-            if !(v.x().is_finite() && v.y().is_finite()) {
-                return None;
-            }
-            // What is outside of what fits is outside of the outline too.
-            let fit = |v: f64| v.clamp(-2147483647.0, 2147483647.0).round() as i32;
-            at.push(Pt::new(fit(v.x()), fit(v.y())));
-        }
-        let mut s = Skeleton { cells: cells.collect(), sides, edges, at };
-        if s.edges.iter().any(|e| e.next == NONE || e.prev == NONE || e.cell == NONE) {
+        let spot = |v: &Vertex| Spot {
+            x: v.x(),
+            y: v.y(),
+            off: v.error(),
+            edge: none(v.get_incident_edge().ok().map(|e| e.u32())),
+        };
+        let spots: Vec<Spot> = d.vertices().iter().map(spot).collect();
+        let at = spots.iter().map(|v| fit(v.x, v.y)).collect();
+        let s = Skeleton { cells: cells.collect(), sides: sides.to_vec(), edges, at };
+        if s.edges.iter().any(|e| e.cell == NONE) || spots.iter().any(|v| v.edge == NONE) {
             return None;
         }
-        let mut exact = |v: u32| events.exact(&d.vertices()[v as usize]);
-        let fine = s.edges_fine() && s.sides_fine(&d, &mut exact) && s.flat(&d, &mut exact);
-        fine.then_some(s)
+        Some((s, Spots { all: spots, d: Some(d) }, events))
     }
 
     /// `detect_known_voronoi_edge_issues`
-    fn edges_fine(&self) -> bool {
+    fn edges_fine(&self, spots: &Spots) -> bool {
         let of_side = |e: &Edge| self.cells[e.cell as usize].source == Source::Side;
-        self.edges
-            .chunks_exact(2)
-            .all(|p| p[0].linear || p[0].v0 == NONE || p[1].v0 == NONE || !of_side(&p[0]) || !of_side(&p[1]))
+        let sound = |v: u32| spots.all[v as usize].x.is_finite() && spots.all[v as usize].y.is_finite();
+        self.edges.chunks_exact(2).all(|p| {
+            p[0].v0 == NONE
+                || p[1].v0 == NONE
+                || sound(p[0].v0) && sound(p[1].v0) && (p[0].linear || !of_side(&p[0]) || !of_side(&p[1]))
+        })
     }
 
-    /// `detect_known_voronoi_cell_issues`, which finds out where the cells of sides start and end too
-    fn sides_fine(&mut self, d: &Diagram, exact: &mut impl FnMut(u32) -> (f64, f64)) -> bool {
+    /// `compute_segment_cell_range`: where the cells of sides start and end. False if one of them does not.
+    fn ranges(&mut self) -> bool {
+        let mut all = true;
         for k in 0..self.cells.len() {
             let c = self.cells[k];
             if c.edge == NONE || c.source != Source::Side {
@@ -217,14 +236,26 @@ impl Skeleton {
                     }
                 }
                 e = self.edges[e as usize].next;
-                if e == c.edge {
+                if e == c.edge || e == NONE {
                     break;
                 }
             }
+            if e == NONE {
+                start = NONE;
+            }
             if start == NONE || end == NONE || start == end {
-                return false;
+                (start, end) = (NONE, NONE);
+                all = false;
             }
             (self.cells[k].start, self.cells[k].end) = (start, end);
+        }
+        all
+    }
+    /// `detect_known_voronoi_cell_issues`, once the ranges are known
+    fn sides_fine(&self, spots: &Spots, exact: &mut impl FnMut(u32) -> (f64, f64)) -> bool {
+        for c in self.cells.iter().filter(|c| c.start != NONE) {
+            let (start, end) = (c.start, c.end);
+            let s = self.sides[c.side as usize];
             let v = sub(s.to, s.from);
             let (vx, vy) = (v.x as f64, v.y as f64);
             let mut e = start;
@@ -234,10 +265,10 @@ impl Skeleton {
                 }
                 // Nothing may be on the other side of the outline.
                 let v1 = self.v1(e);
-                let p = &d.vertices()[v1 as usize];
+                let p = &spots.all[v1 as usize];
                 let cross = |x: f64, y: f64| vx * (y - s.from.y as f64) - vy * (x - s.from.x as f64);
-                let c = cross(p.x(), p.y());
-                if c < p.error() * (vx.abs() + vy.abs()) * 1.01 {
+                let c = cross(p.x, p.y);
+                if c < p.off * (vx.abs() + vy.abs()) * 1.01 {
                     let (x, y) = exact(v1);
                     if cross(x, y) < 0.0 {
                         return false;
@@ -250,19 +281,22 @@ impl Skeleton {
     }
 
     /// `is_voronoi_diagram_planar_angle`: whether the edges out of each vertex are in order
-    fn flat(&self, d: &Diagram, exact: &mut impl FnMut(u32) -> (f64, f64)) -> bool {
+    fn flat(&self, spots: &Spots, exact: &mut impl FnMut(u32) -> (f64, f64)) -> bool {
         let mut around: SmallVec<[(u32, Way); 8]> = SmallVec::new();
-        for v in d.vertices() {
-            let Some(first) = v.get_incident_edge().ok().map(|e| e.u32()) else { return false };
+        for v in &spots.all {
+            let first = v.edge;
             around.clear();
             let mut e = first;
             loop {
                 if !self.infinite(e) {
-                    around.push((e, self.way(e, d)));
+                    around.push((e, self.way(e, spots)));
                 }
-                e = Self::half(self.edges[e as usize].prev);
+                e = self.around(e);
                 if e == first {
                     break;
+                }
+                if e == NONE {
+                    return false;
                 }
             }
             let n = around.len();
@@ -285,9 +319,8 @@ impl Skeleton {
                 let mut tell = |a: u32, b: u32| self.side_exactly(a, b, exact);
                 let ab = tell(a.0, b.0);
                 let ac = tell(a.0, c.0);
-                let (Some(ab), Some(ac)) = (ab, ac) else { return false };
-                let bc = if ab == 0 { Some(0) } else { tell(b.0, c.0) };
-                if !bc.is_some_and(|bc| in_order(ab, ac, bc)) {
+                let bc = if ab == 0 { 0 } else { tell(b.0, c.0) };
+                if !in_order(ab, ac, bc) {
                     return false;
                 }
             }
@@ -304,12 +337,12 @@ impl Skeleton {
     }
 
     /// Which way an edge leaves its first vertex
-    fn way(&self, e: u32, d: &Diagram) -> Way {
-        let (p, q) = (&d.vertices()[self.v0(e) as usize], &d.vertices()[self.v1(e) as usize]);
+    fn way(&self, e: u32, spots: &Spots) -> Way {
+        let (p, q) = (&spots.all[self.v0(e) as usize], &spots.all[self.v1(e) as usize]);
         let near = |v: f64| v.abs() * 4e-16;
-        let round = near(p.x()) + near(p.y()) + near(q.x()) + near(q.y());
+        let round = near(p.x) + near(p.y) + near(q.x) + near(q.y);
         let lost = Way { x: 0.0, y: 0.0, off: 1e300 };
-        let line = Way { x: q.x() - p.x(), y: q.y() - p.y(), off: p.error() + q.error() + round };
+        let line = Way { x: q.x - p.x, y: q.y - p.y, off: p.off + q.off + round };
         if self.edges[e as usize].linear {
             return line;
         }
@@ -317,17 +350,17 @@ impl Skeleton {
         // At right angles to the line from the corner to the foot of the plumb line on the side, on the side where the edge
         // goes on
         let f = (f.x as f64, f.y as f64);
-        let focus = Way { x: f.0 - p.x(), y: f.1 - p.y(), off: p.error() + round + near(f.0) + near(f.1) };
+        let focus = Way { x: f.0 - p.x, y: f.1 - p.y, off: p.off + round + near(f.0) + near(f.1) };
         let turn = line.side(focus);
         if turn == 0 {
             return lost;
         }
         let (ux, uy) = (s.from.x as f64, s.from.y as f64);
         let (dx, dy) = (s.to.x as f64 - ux, s.to.y as f64 - uy);
-        let (px, py) = (p.x() - ux, p.y() - uy);
+        let (px, py) = (p.x - ux, p.y - uy);
         let t = (dx * px + dy * py) / (dx * dx + dy * dy);
         let (x, y) = ((f.0 - ux) - dx * t, (f.1 - uy) - dy * t);
-        let off = p.error() + round + (px.abs() + py.abs() + (f.0 - ux).abs() + (f.1 - uy).abs()) * 2e-15;
+        let off = p.off + round + (px.abs() + py.abs() + (f.0 - ux).abs() + (f.1 - uy).abs()) * 2e-15;
         // The side of the focus the other way round, as the original has it
         if turn > 0 {
             Way { x: y, y: -x, off }
@@ -336,31 +369,217 @@ impl Skeleton {
         }
     }
 
-    /// `orientation_of_two_edges`, or none if that takes more than twice the precision of doubles
+    /// `orientation_of_two_edges`
     #[cold]
-    fn side_exactly(&self, a: u32, b: u32, exact: &mut impl FnMut(u32) -> (f64, f64)) -> Option<i8> {
-        let mut ways = [None, None];
-        for (w, e) in ways.iter_mut().zip([a, b]) {
+    fn side_exactly(&self, a: u32, b: u32, exact: &mut impl FnMut(u32) -> (f64, f64)) -> i8 {
+        let sure = self.side_as::<Twice>(a, b, exact);
+        sure.or_else(|| self.side_as::<Sum>(a, b, exact)).unwrap_or(0)
+    }
+    fn side_as<N: Number>(&self, a: u32, b: u32, exact: &mut impl FnMut(u32) -> (f64, f64)) -> Option<i8> {
+        let mut way = |e: u32| {
             let (p, q) = (exact(self.v0(e)), exact(self.v1(e)));
-            *w = Some(if self.edges[e as usize].linear {
-                between(p, q)
-            } else {
-                let (f, s) = self.between(e)?;
-                let of = |p: Pt| (p.x as f64, p.y as f64);
-                let (f, u, v) = (of(f), of(s.from), of(s.to));
-                let turn = cross(between(p, q), between(p, f)).sign().filter(|t| *t != 0)?;
-                let (d, fu, pu) = (between(u, v), between(u, f), between(u, p));
-                let l = d[0] * d[0] + d[1] * d[1];
-                let s = d[0] * pu[0] + d[1] * pu[1];
-                let (x, y) = (fu[0] * l - d[0] * s, fu[1] * l - d[1] * s);
-                if turn > 0 {
-                    [y, -x]
-                } else {
-                    [-y, x]
-                }
-            });
+            if self.edges[e as usize].linear {
+                return Some(between::<N>(p, q));
+            }
+            let Some((f, s)) = self.between(e) else { return Some(between(p, q)) };
+            let of = |p: Pt| (p.x as f64, p.y as f64);
+            let (f, u, v) = (of(f), of(s.from), of(s.to));
+            let turn = cross(&between::<N>(p, q), &between(p, f)).sign()?;
+            let (d, fu, pu) = (between::<N>(u, v), between::<N>(u, f), between::<N>(u, p));
+            let l = d[0].by(&d[0]).and(&d[1].by(&d[1]));
+            let s = d[0].by(&pu[0]).and(&d[1].by(&pu[1]));
+            let (x, y) = (fu[0].by(&l).and(&d[0].by(&s).negative()), fu[1].by(&l).and(&d[1].by(&s).negative()));
+            Some(if turn >= 0 { [y, x.negative()] } else { [y.negative(), x] })
+        };
+        let (a, b) = (way(a)?, way(b)?);
+        cross(&a, &b).sign()
+    }
+}
+/// The diagram with all vertices as Boost has them, to the last digit. Where that gives something odd, the original turns the
+/// outline a little and tries again.
+pub struct Exact {
+    pub s: Skeleton,
+    /// Whether it is sound in the end
+    pub sound: bool,
+    spots: Spots,
+}
+impl Exact {
+    pub fn new(sides: Vec<Side>) -> Option<Exact> {
+        let first = Exact::straight(&sides)?;
+        if first.sound {
+            Some(first)
+        } else {
+            Exact::turned(sides)
         }
-        cross(ways[0]?, ways[1]?).sign()
+    }
+    /// For another outline, after one that was not sound. The original takes the old diagram for the new one at first.
+    pub fn again(mut self, sides: Vec<Side>) -> Option<Exact> {
+        if self.s.cells.iter().all(|c| (c.side as usize) < sides.len()) {
+            self.s.sides.clone_from(&sides);
+            self.check();
+            if self.sound {
+                return Some(self);
+            }
+        }
+        Exact::turned(sides)
+    }
+    pub fn at(&self, v: u32) -> (f64, f64) {
+        (self.spots.all[v as usize].x, self.spots.all[v as usize].y)
+    }
+    fn straight(sides: &[Side]) -> Option<Exact> {
+        let (mut s, mut spots, mut events) = Skeleton::make(sides, true)?;
+        for v in 0..spots.all.len() {
+            let (x, y) = spots.exact(&mut events, v as u32);
+            (spots.all[v].x, spots.all[v].y, spots.all[v].off) = (x, y, 0.0);
+            s.at[v] = fit(x, y);
+        }
+        spots.d = None;
+        let mut e = Exact { s, spots, sound: false };
+        e.check();
+        Some(e)
+    }
+    fn check(&mut self) {
+        let whole = self.s.ranges();
+        let (s, spots) = (&self.s, &self.spots);
+        let mut exact = |v: u32| self.at(v);
+        self.sound = whole && s.edges_fine(spots) && s.sides_fine(spots, &mut exact) && s.flat(spots, &mut exact);
+    }
+    fn turned(sides: Vec<Side>) -> Option<Exact> {
+        let mut last = None;
+        for part in [6.0, 5.0, 7.0, 11.0] {
+            let angle = PI / part;
+            let turn = |p: Pt| {
+                let (x, y) = turned((p.x as f64, p.y as f64), angle);
+                Pt::new(whole32(x.round()), whole32(y.round()))
+            };
+            let other: Vec<Side> = sides.iter().map(|s| Side { from: turn(s.from), to: turn(s.to), ..*s }).collect();
+            let mut e = Exact::straight(&other)?;
+            // Corners get back to where they were, all the rest is turned back.
+            let mut corner: Vec<Option<Pt>> = vec![None; e.spots.all.len()];
+            for c in e.s.cells.iter().filter(|c| c.start != NONE) {
+                let side = sides[c.side as usize];
+                corner[e.s.v1(c.end) as usize].get_or_insert(side.from);
+                corner[e.s.v0(c.start) as usize].get_or_insert(side.to);
+            }
+            for (k, (p, corner)) in e.spots.all.iter_mut().zip(corner).enumerate() {
+                (p.x, p.y) = match corner {
+                    Some(c) => (c.x as f64, c.y as f64),
+                    None => turned((p.x, p.y), -angle),
+                };
+                e.s.at[k] = fit(p.x, p.y);
+            }
+            e.s.sides.clone_from(&sides);
+            e.s.ranges();
+            let sound = e.sound;
+            last = Some(e);
+            if sound {
+                break;
+            }
+        }
+        last
+    }
+}
+
+fn turned((x, y): (f64, f64), angle: f64) -> (f64, f64) {
+    let (c, s) = (cos(angle), sin(angle));
+    (c * x - s * y, c * y + s * x)
+}
+/// What is outside of what fits is outside of the outline too.
+fn fit(x: f64, y: f64) -> Pt {
+    let fit = |v: f64| if v.is_nan() { i32::MIN } else { v.clamp(-2147483647.0, 2147483647.0).round() as i32 };
+    Pt::new(fit(x), fit(y))
+}
+pub fn sides<'a>(outline: impl Iterator<Item = &'a [Pt]>) -> Vec<Side> {
+    let mut sides: Vec<Side> = vec![];
+    for p in outline {
+        let (n, base) = (p.len() as u32, sides.len() as u32);
+        for i in 0..n {
+            let to = p[((i + 1) % n) as usize];
+            sides.push(Side { from: p[i as usize], to, prev: base + (i + n - 1) % n, next: base + (i + 1) % n });
+        }
+    }
+    sides
+}
+
+/// Where a vertex is, by how much that may be off, and an edge that begins there
+struct Spot {
+    x: f64,
+    y: f64,
+    off: f64,
+    edge: u32,
+}
+struct Spots {
+    all: Vec<Spot>,
+    d: Option<Diagram>,
+}
+impl Spots {
+    fn exact(&self, events: &mut Events<i32>, v: u32) -> (f64, f64) {
+        match &self.d {
+            Some(d) => events.exact(&d.vertices()[v as usize]),
+            None => (self.all[v as usize].x, self.all[v as usize].y),
+        }
+    }
+}
+
+/// Numbers with more digits than a double
+trait Number: Sized {
+    /// `b - a`
+    fn step(a: f64, b: f64) -> Self;
+    fn and(&self, o: &Self) -> Self;
+    fn by(&self, o: &Self) -> Self;
+    fn negative(&self) -> Self;
+    /// None if that is not sure
+    fn sign(&self) -> Option<i8>;
+}
+fn between<N: Number>(a: (f64, f64), b: (f64, f64)) -> [N; 2] {
+    [N::step(a.0, b.0), N::step(a.1, b.1)]
+}
+fn cross<N: Number>(a: &[N; 2], b: &[N; 2]) -> N {
+    a[0].by(&b[1]).and(&a[1].by(&b[0]).negative())
+}
+/// A sum of doubles without anything lost, the smallest first. That is slow, and hardly ever needed.
+struct Sum(Vec<f64>);
+impl Sum {
+    fn add(&mut self, mut v: f64) {
+        let mut out = vec![];
+        for &a in &self.0 {
+            let (s, e) = two_sum(v, a);
+            if e != 0.0 {
+                out.push(e);
+            }
+            v = s;
+        }
+        out.push(v);
+        self.0 = out;
+    }
+}
+impl Number for Sum {
+    fn step(a: f64, b: f64) -> Sum {
+        let (s, e) = two_sum(b, -a);
+        Sum(vec![e, s])
+    }
+    fn and(&self, o: &Sum) -> Sum {
+        let mut s = Sum(self.0.clone());
+        o.0.iter().for_each(|v| s.add(*v));
+        s
+    }
+    fn by(&self, o: &Sum) -> Sum {
+        let mut s = Sum(vec![]);
+        for &a in &self.0 {
+            for &b in &o.0 {
+                let (p, e) = two_product(a, b);
+                s.add(e);
+                s.add(p);
+            }
+        }
+        s
+    }
+    fn negative(&self) -> Sum {
+        Sum(self.0.iter().map(|v| -v).collect())
+    }
+    fn sign(&self) -> Option<i8> {
+        let v = self.0.iter().rev().find(|v| **v != 0.0).copied().unwrap_or(0.0);
+        Some((v > 0.0) as i8 - (v < 0.0) as i8)
     }
 }
 
@@ -378,28 +597,38 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let t = s - a;
     (s, (a - (s - t)) + (b - t))
 }
+fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let halves = |v: f64| {
+        let c = 134217729.0 * v;
+        let a = c - (c - v);
+        (a, v - a)
+    };
+    let ((a1, a2), (b1, b2)) = (halves(a), halves(b));
+    let p = a * b;
+    (p, ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2)
+}
 impl Twice {
     fn join(hi: f64, lo: f64, size: f64, exact: bool) -> Twice {
         let (h, l) = two_sum(hi, lo);
         Twice { hi: h, lo: l, size, exact }
     }
-    fn sign(self) -> Option<i8> {
+}
+impl Number for Twice {
+    fn step(a: f64, b: f64) -> Twice {
+        let (hi, lo) = two_sum(b, -a);
+        Twice { hi, lo, size: hi.abs(), exact: true }
+    }
+    fn sign(&self) -> Option<i8> {
         if self.hi == 0.0 && self.lo == 0.0 && self.exact {
             return Some(0);
         }
         let sure = self.hi.abs() > self.size * 2f64.powi(-90) && self.size > 1e-200 && self.size < 1e280;
         sure.then_some(if self.hi > 0.0 { 1 } else { -1 })
     }
-}
-impl std::ops::Neg for Twice {
-    type Output = Twice;
-    fn neg(self) -> Twice {
-        Twice { hi: -self.hi, lo: -self.lo, ..self }
+    fn negative(&self) -> Twice {
+        Twice { hi: -self.hi, lo: -self.lo, ..*self }
     }
-}
-impl std::ops::Add for Twice {
-    type Output = Twice;
-    fn add(self, o: Twice) -> Twice {
+    fn and(&self, o: &Twice) -> Twice {
         let (s, e) = two_sum(self.hi, o.hi);
         let (t, f) = two_sum(self.lo, o.lo);
         let (r, g) = two_sum(e, t);
@@ -407,35 +636,9 @@ impl std::ops::Add for Twice {
         let j = i + (g + f);
         Twice::join(h, j, self.size + o.size, self.exact && o.exact && f == 0.0 && (g == 0.0 || i == 0.0))
     }
-}
-impl std::ops::Sub for Twice {
-    type Output = Twice;
-    fn sub(self, o: Twice) -> Twice {
-        self + -o
-    }
-}
-impl std::ops::Mul for Twice {
-    type Output = Twice;
-    fn mul(self, o: Twice) -> Twice {
-        let halves = |v: f64| {
-            let c = 134217729.0 * v;
-            let a = c - (c - v);
-            (a, v - a)
-        };
-        let ((a1, a2), (b1, b2)) = (halves(self.hi), halves(o.hi));
-        let p = self.hi * o.hi;
-        let e = ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2;
+    fn by(&self, o: &Twice) -> Twice {
+        let (p, e) = two_product(self.hi, o.hi);
         let more = self.hi * o.lo + self.lo * o.hi;
         Twice::join(p, e + more, self.size * o.size, self.exact && o.exact && self.lo == 0.0 && o.lo == 0.0)
     }
-}
-fn between(a: (f64, f64), b: (f64, f64)) -> [Twice; 2] {
-    let d = |a: f64, b: f64| {
-        let (hi, lo) = two_sum(b, -a);
-        Twice { hi, lo, size: hi.abs(), exact: true }
-    };
-    [d(a.0, b.0), d(a.1, b.1)]
-}
-fn cross(a: [Twice; 2], b: [Twice; 2]) -> Twice {
-    a[0] * b[1] - a[1] * b[0]
 }

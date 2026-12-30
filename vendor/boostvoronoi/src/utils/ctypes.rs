@@ -29,7 +29,7 @@ pub(crate) fn format_id(value: Option<u32>) -> String {
 /// sign-magnitude integers. Values are considered to be almost equal if
 /// their integer bits reinterpretations differ in not more than maxUlps units.
 // todo: replace with some function from approx
-pub(crate) fn ulp_comparison(a: f64, b: f64, max_ulps: u64) -> Ordering {
+pub fn ulp_comparison(a: f64, b: f64, max_ulps: u64) -> Ordering {
     // Reinterpret double bits as 64-bit "signed" integer.
     let mut ll_a: u64 = a.to_bits();
     let mut ll_b: u64 = b.to_bits();

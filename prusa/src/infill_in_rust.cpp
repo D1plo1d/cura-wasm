@@ -359,17 +359,7 @@ ThickPolylines make_fill_polylines(const Fill *f, const Surface *surface, const 
     }
     const FastThick in{reinterpret_cast<const FastPoint *>(all.points.data()), all.ends.data(), widths.data(), caps.data(), lines.size()};
     ThickPolylines  out;
-    fast_ensure_end(&in, &from, width, angle, [](void *to, const FastThick *all) {
-        const auto  *p = reinterpret_cast<const Point *>(all->points);
-        const double *w = all->width;
-        for (size_t i = 0, at = 0; i < all->count; at = all->ends[i], ++i) {
-            ThickPolyline &t = static_cast<ThickPolylines *>(to)->emplace_back();
-            t.points.assign(p + at, p + all->ends[i]);
-            t.width.assign(w, w + (t.points.size() - 1) * 2);
-            w += t.width.size();
-            t.endpoints = {all->caps[i * 2] != 0, all->caps[i * 2 + 1] != 0};
-        }
-    }, &out);
+    fast_ensure_end(&in, &from, width, angle, take_thick, &out);
 #ifdef COMPARE
     const ThickPolylines old = old_make_fill_polylines(f, surface, params, true, true, true);
     check("FillEnsuring", old.size(), out.size());

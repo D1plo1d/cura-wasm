@@ -339,6 +339,31 @@ void PrintObject::discover_vertical_shells()
 #endif
 }
 
+// ---- Lines along the middle
+
+#ifdef COMPARE
+void old_medial_axis(const ExPolygon &e, double min_width, double max_width, ThickPolylines *polylines);
+#endif
+void ExPolygon::medial_axis(double min_width, double max_width, ThickPolylines *polylines) const
+{
+    Flat s;
+    s.add(*this);
+    const FastShape shape = s.shape();
+    ThickPolylines  made;
+    [[maybe_unused]] const bool sound = fast_axis(&shape, min_width, max_width, take_thick, &made);
+#ifdef COMPARE
+    if (sound) {
+        ThickPolylines old;
+        old_medial_axis(*this, min_width, max_width, &old);
+        const auto part = [](const ThickPolylines &all, auto get) { std::vector<decltype(get(all.front()))> out; for (const ThickPolyline &l : all) out.push_back(get(l)); return out; };
+        check("medial_axis, points", part(old, [](const ThickPolyline &l) { return l.points; }), part(made, [](const ThickPolyline &l) { return l.points; }));
+        check("medial_axis, widths", part(old, [](const ThickPolyline &l) { return l.width; }), part(made, [](const ThickPolyline &l) { return l.width; }));
+        check("medial_axis, ends", part(old, [](const ThickPolyline &l) { return l.endpoints; }), part(made, [](const ThickPolyline &l) { return l.endpoints; }));
+    }
+#endif
+    append(*polylines, std::move(made));
+}
+
 // ---- What is done to the inside of layers
 
 struct Stack {

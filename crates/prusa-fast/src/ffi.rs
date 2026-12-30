@@ -10,6 +10,7 @@ use crate::external;
 use crate::inside::{self, More};
 use crate::join;
 use crate::lightning;
+use crate::medial;
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
 use crate::order;
@@ -792,6 +793,38 @@ pub struct FastThick {
     caps: *const u8,
     count: usize,
 }
+/// Gives `take` lines whose width changes.
+unsafe fn give_thick(
+    all: &[ensure::Thick],
+    take: unsafe extern "C" fn(*mut c_void, *const FastThick),
+    ctx: *mut c_void,
+) {
+    let (mut points, mut ends, mut widths, mut caps) = (vec![], vec![], vec![], vec![]);
+    for l in all {
+        points.extend(&l.points);
+        ends.push(points.len() as u32);
+        widths.extend(&l.width);
+        caps.extend(l.ends.map(u8::from));
+    }
+    let (points, ends, width, caps) = (points.as_ptr(), ends.as_ptr(), widths.as_ptr(), caps.as_ptr());
+    take(ctx, &FastThick { points, ends, width, caps, count: all.len() });
+}
+/// `ExPolygon::medial_axis`: lines along the middle of one area. Gives 0 if that could not be done as in the original.
+///
+/// # Safety
+/// As `fast_rows`. `take` has to take `ctx`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_axis(
+    s: *const FastShape,
+    least: f64,
+    most: f64,
+    take: unsafe extern "C" fn(*mut c_void, *const FastThick),
+    ctx: *mut c_void,
+) -> i32 {
+    let (made, sound) = surfaces::with(|t| medial::axis(t, &(*s).islands(), least, most));
+    give_thick(&made, take, ctx);
+    sound as i32
+}
 /// The second half of `FillEnsuring`, which calls `take` with the result
 ///
 /// # Safety
@@ -820,15 +853,7 @@ pub unsafe extern "C" fn fast_ensure_end(
         }
     });
     let done = ensure::finish(all.collect(), *from, width, angle);
-    let (mut points, mut ends, mut widths, mut caps) = (vec![], vec![], vec![], vec![]);
-    for l in &done {
-        points.extend(&l.points);
-        ends.push(points.len() as u32);
-        widths.extend(&l.width);
-        caps.extend(l.ends.map(|e| e as u8));
-    }
-    let (points, ends, width, caps) = (points.as_ptr(), ends.as_ptr(), widths.as_ptr(), caps.as_ptr());
-    take(ctx, &FastThick { points, ends, width, caps, count: done.len() });
+    give_thick(&done, take, ctx);
 }
 /// Cubes for adaptive infill. See `cubes::Cubes::new`
 ///
