@@ -345,7 +345,13 @@ impl Slicer {
             .collect();
         let sent = s.printer.machine(&plan, &self.materials)?.send();
         let limit = sent.limit.into_iter().map(|(k, n)| (k, json!(n))).collect();
-        let mut all = Settings { global: sent.global, extruders: sent.nozzles, limit, objects: sent.objects };
+        let mut all = Settings {
+            global: sent.global,
+            extruders: sent.nozzles,
+            limit,
+            objects: sent.objects,
+            ..Default::default()
+        };
         all.global.insert("comment_material".into(), self.note.into());
         Ok(all)
     }
@@ -356,7 +362,11 @@ impl Slicer {
         let list = if job.is_array() { job } else { &job["objects"] };
         let objects = self.objects(list, k)?;
         let groups = Slicer::groups(&objects, job["each"] == true);
-        let settings = self.settings(&self.setups[k], &objects)?;
+        let mut settings = self.settings(&self.setups[k], &objects)?;
+        let thick = job["layers"].as_array().into_iter().flatten().filter_map(Json::as_f64);
+        settings.layers = thick.filter(|h| *h > 0.0).map(|h| (h * 1000.0).round() as i64).collect();
+        settings.free = (job["free"].as_f64().unwrap_or(0.0).clamp(0.0, 5.0) * 1000.0).round() as i64;
+        settings.seams = job["seams"] == true;
         // Only what is said about the models in each
         let some = |g: &Vec<usize>| Settings {
             objects: g.iter().map(|&k| settings.objects[k].clone()).collect(),

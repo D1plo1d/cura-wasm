@@ -73,6 +73,21 @@ pub fn adaptive(meshes: &[&Mesh], c: &Cfg, tolerance: Tolerance) -> Vec<(C, C)> 
     out
 }
 
+/// Layers as somebody has said how thick they are to be, and as usual above that. As with other slicers there is one more if
+/// the model is there in its middle.
+pub fn said(layers: &[C], c: &Cfg, top: C) -> Vec<(C, C)> {
+    let mut z = c.layer_height_0;
+    let mut out = vec![(z, z)];
+    for h in layers.iter().copied().chain(std::iter::repeat(c.layer_height)).map(|h| h.max(10)) {
+        if z + h / 2 >= top || out.len() > 100_000 {
+            break;
+        }
+        z += h;
+        out.push((z, h));
+    }
+    out
+}
+
 /// What becomes of an angle in `AngleRadians`
 fn wrapped(a: f64) -> f64 {
     use std::f64::consts::TAU;
