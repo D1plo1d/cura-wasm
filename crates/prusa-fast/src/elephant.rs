@@ -69,7 +69,8 @@ fn smaller(t: &mut Tools, s: &Islands, width: f64, by: f64) -> Option<Islands> {
     let simple = simple.some(simple.each().next()?);
     let grid = Grid::new(&simple.shape, Bounds::of(simple.shape.get(0)).wider(NEAR), whole32(0.7 * radius));
     let step = 0.5 / 0.000001;
-    let (mut outer, mut holes) = (Shape::default(), Shape::default());
+    let mut each = vec![];
+    let mut moved = Islands::default();
     for k in 0..simple.hole.len() {
         let (points, places, along) = resample(simple.shape.get(k), step);
         let free = Free { s: &simple.shape, grid: &grid, own: k, places: &places, along: &along, by, radius };
@@ -84,7 +85,18 @@ fn smaller(t: &mut Tools, s: &Islands, width: f64, by: f64) -> Option<Islands> {
             };
         }
         smooth(&points, (0.8 * step) as f32, &mut d);
-        let moved = offset(&points, &d, 2.0);
+        moved.push(&points, simple.hole[k]);
+        each.push(d);
+    }
+    let out = shrink(t, &moved, &each);
+    (out.each().count() == 1 && out.hole.len() == simple.hole.len()).then_some(out)
+}
+
+/// `variable_offset_inner_ex`: takes off as much from an island as it says for each point
+pub fn shrink(t: &mut Tools, s: &Islands, by: &[Vec<f32>]) -> Islands {
+    let (mut outer, mut holes) = (Shape::default(), Shape::default());
+    for (k, d) in by.iter().enumerate() {
+        let moved = offset(s.shape.get(k), d, 2.0);
         if moved.is_empty() {
             continue;
         }
@@ -99,7 +111,7 @@ fn smaller(t: &mut Tools, s: &Islands, width: f64, by: f64) -> Option<Islands> {
             t.fill(&one, Fill::Negative).iter().for_each(|p| holes.push(p));
         }
     }
-    let out = if holes.ends.is_empty() {
+    if holes.ends.is_empty() {
         let mut out = Islands::default();
         outer.iter().for_each(|p| out.push(p, 0));
         out
@@ -111,8 +123,7 @@ fn smaller(t: &mut Tools, s: &Islands, width: f64, by: f64) -> Option<Islands> {
             });
         }
         t.tree(Op::Difference, Fill::NonZero)
-    };
-    (out.each().count() == 1 && out.hole.len() == simple.hole.len()).then_some(out)
+    }
 }
 
 /// `resample_polygon`: with points in between, so that none are farther apart than `step`. Also which of them were there
@@ -142,18 +153,18 @@ fn resample(p: &[Pt], step: f64) -> (Vec<Pt>, Vec<usize>, Vec<f64>) {
 }
 
 /// `contour_distance2`: how much room there is inwards of a point
-struct Free<'a> {
-    s: &'a Shape,
-    grid: &'a Grid,
+pub struct Free<'a> {
+    pub s: &'a Shape,
+    pub grid: &'a Grid,
     /// The outline that the points are from
-    own: usize,
-    places: &'a [usize],
-    along: &'a [f64],
-    by: f64,
-    radius: f64,
+    pub own: usize,
+    pub places: &'a [usize],
+    pub along: &'a [f64],
+    pub by: f64,
+    pub radius: f64,
 }
 impl Free<'_> {
-    fn distance(&self, points: &[Pt], i: usize) -> f32 {
+    pub fn distance(&self, points: &[Pt], i: usize) -> f32 {
         let n = points.len();
         let p = points[i];
         let (v1, v2) = (sub(p, points[(i + n - 1) % n]), sub(points[(i + 1) % n], p));

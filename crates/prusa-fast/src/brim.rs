@@ -330,7 +330,7 @@ fn cross_of(a: Pt, b: Pt, c: Pt) -> i64 {
     v.0 * w.1 - v.1 * w.0
 }
 /// `Geometry::segments_intersect`
-fn cross([a, b]: [Pt; 2], [c, d]: [Pt; 2]) -> bool {
+pub fn cross([a, b]: [Pt; 2], [c, d]: [Pt; 2]) -> bool {
     let sides = |a: Pt, b: Pt, c: Pt, d: Pt| (cross_of(a, b, c).signum(), cross_of(a, b, d).signum());
     let (s, u) = (sides(a, b, c, d), sides(c, d, a, b));
     let (one, two) = (s.0 * s.1, u.0 * u.1);

@@ -525,7 +525,7 @@ const RAYS: usize = 5;
 impl Sight {
     pub fn of(volumes: &[Volume], place: &Place) -> Arc<Sight> {
         let key = || {
-            let mut k = Maker::new(8);
+            let mut k = Maker::new(19);
             let mut put = |p: &Place| p.iter().flatten().for_each(|v| k.word(v.to_bits()));
             put(place);
             volumes.iter().for_each(|v| put(&v.place));

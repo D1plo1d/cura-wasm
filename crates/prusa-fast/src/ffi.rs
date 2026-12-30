@@ -36,7 +36,7 @@ use crate::tree_space;
 use crate::trees;
 use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
-use crate::{seam_points, seams, sight};
+use crate::{curled, lifts, seam_points, seams, sight, ways};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -2016,4 +2016,201 @@ pub unsafe extern "C" fn fast_seams_chosen(
         Some(seams::Seams::Open(all)) => all.get(layer).into_iter().flatten().for_each(|o| give(None, &o.0)),
         None => {}
     }
+}
+
+/// The way from one line to the next: see `ways.rs`
+#[no_mangle]
+pub extern "C" fn fast_ways_new() -> *mut ways::Ways {
+    Box::into_raw(Box::default())
+}
+/// # Safety
+/// `w` has to be from `fast_ways_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ways_free(w: *mut ways::Ways) {
+    drop(Box::from_raw(w));
+}
+/// # Safety
+/// `w` has to be from `fast_ways_new`, and the shape as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ways_layer(w: *mut ways::Ways, slices: *const FastShape, width: f32) {
+    (*w).layer(&(*slices).islands(), width);
+}
+/// # Safety
+/// `w` has to be from `fast_ways_new`, and the shapes as they say. `below` may be missing.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ways_inside(
+    w: *mut ways::Ways,
+    slices: *const FastShape,
+    below: *const FastShape,
+    tops: *const FastShape,
+    spacing: f32,
+) {
+    let below = below.as_ref().map(|b| b.islands());
+    (*w).set_inside(&(*slices).islands(), below.as_ref(), &(*tops).islands(), spacing);
+}
+/// # Safety
+/// `w` has to be from `fast_ways_new`, and the shape as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ways_outside(w: *mut ways::Ways, holes: *const FastShape, spacing: f32) {
+    (*w).set_outside(&(*holes).islands().shape, spacing);
+}
+type TakeWay = extern "C" fn(*mut c_void, *const Pt, usize, i32);
+/// Gives the way, and whether the nozzle need not be wiped on it. Says 0 if what is around it has to be set first. `set`: that is done.
+///
+/// # Safety
+/// `w` has to be from `fast_ways_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ways_go(
+    w: *const ways::Ways,
+    t: *const ways::Travel,
+    set: i32,
+    take: TakeWay,
+    ctx: *mut c_void,
+) -> i32 {
+    let Some((way, smooth)) = (*w).go(&*t, set != 0) else { return 0 };
+    take(ctx, way.as_ptr(), way.len(), smooth as i32);
+    1
+}
+/// Islands, to ask whether a way stays on one of them
+///
+/// # Safety
+/// The shape has to be as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_inner_new(s: *const FastShape) -> *mut ways::Inner {
+    Box::into_raw(Box::new(ways::Inner::new(&(*s).islands())))
+}
+/// # Safety
+/// `s` has to be from `fast_inner_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_inner_free(s: *mut ways::Inner) {
+    drop(Box::from_raw(s));
+}
+/// # Safety
+/// `s` has to be from `fast_inner_new`, and there have to be `count` points.
+#[no_mangle]
+pub unsafe extern "C" fn fast_inner_holds(s: *const ways::Inner, way: *const Pt, count: usize) -> i32 {
+    (*s).holds(list(way, count)) as i32
+}
+
+/// Edges that have curled up: see `curled.rs`
+#[no_mangle]
+pub extern "C" fn fast_curled_new() -> *mut curled::Curled {
+    Box::into_raw(Box::default())
+}
+/// # Safety
+/// `c` has to be from `fast_curled_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_curled_free(c: *mut curled::Curled) {
+    drop(Box::from_raw(c));
+}
+/// # Safety
+/// `c` has to be from `fast_curled_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_curled_add(c: *mut curled::Curled, a: Pt, b: Pt) {
+    (*c).add(a, b);
+}
+/// # Safety
+/// `c` has to be from `fast_curled_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_curled_go(c: *const curled::Curled, a: Pt, b: Pt, take: TakeWay, ctx: *mut c_void) {
+    let way = (*c).go(a, b);
+    take(ctx, way.as_ptr(), way.len(), 0);
+}
+
+/// What the nozzle may run into, and how high it goes: see `lifts.rs`
+#[repr(C)]
+pub struct FastCopies {
+    slices: FastShape,
+    copies: *const Pt,
+    count: usize,
+}
+#[repr(C)]
+pub struct FastOuter {
+    key: u64,
+    object: i32,
+}
+/// # Safety
+/// The lists have to be as long as they say. There is a line for each wall.
+#[no_mangle]
+pub unsafe extern "C" fn fast_obstacles_new(
+    objects: *const FastCopies,
+    count: usize,
+    below: *const FastShape,
+    walls: *const FastOuter,
+    paths: *const Lines,
+) -> *mut lifts::Obstacles {
+    let of = |o: &FastCopies| lifts::Object { slices: o.slices.islands(), copies: list(o.copies, o.count).to_vec() };
+    let paths = (*paths).parts();
+    let walls: Vec<_> = list(walls, paths.len()).iter().zip(&paths).map(|(w, p)| (w.object, w.key, *p)).collect();
+    let objects = list(objects, count).iter().map(of).collect();
+    Box::into_raw(Box::new(lifts::Obstacles::new(objects, &(*below).islands(), &walls)))
+}
+/// # Safety
+/// `o` has to be from `fast_obstacles_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_obstacles_free(o: *mut lifts::Obstacles) {
+    drop(Box::from_raw(o));
+}
+/// An outer wall is there now.
+///
+/// # Safety
+/// `o` has to be from `fast_obstacles_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_obstacles_done(o: *mut lifts::Obstacles, object: i32, copy: i32, key: u64) {
+    (*o).mark((object, copy, key));
+}
+/// # Safety
+/// `o` has to be from `fast_obstacles_new`, or missing if there are none, and there have to be `count` points.
+#[no_mangle]
+pub unsafe extern "C" fn fast_rise(
+    o: *const lifts::Obstacles,
+    way: *const Pt,
+    count: usize,
+    set: *const lifts::Settings,
+) -> lifts::Rise {
+    match o.as_ref() {
+        Some(o) => o.rise(list(way, count), &*set),
+        None => lifts::Obstacles::default().rise(list(way, count), &*set),
+    }
+}
+/// # Safety
+/// `r` has to be valid.
+#[no_mangle]
+pub unsafe extern "C" fn fast_rise_at(r: *const lifts::Rise, far: f64) -> f64 {
+    (*r).at(far)
+}
+/// Points on a way at some more places, and how far along each is
+///
+/// # Safety
+/// The lists have to be as long as they say, and there has to be at least one point.
+#[no_mangle]
+pub unsafe extern "C" fn fast_sliced(
+    way: *const Pt,
+    count: usize,
+    places: *const f64,
+    more: usize,
+    take: extern "C" fn(*mut c_void, Pt, f64),
+    ctx: *mut c_void,
+) {
+    lifts::sliced(list(way, count), list(places, more)).into_iter().for_each(|(p, far)| take(ctx, p, far));
+}
+/// The way to a line, with heights
+///
+/// # Safety
+/// As `fast_rise`
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn fast_lifted(
+    o: *const lifts::Obstacles,
+    way: *const Pt,
+    count: usize,
+    z: f64,
+    origin: Pt,
+    set: *const lifts::Settings,
+    take: extern "C" fn(*mut c_void, *const [i32; 3], usize),
+    ctx: *mut c_void,
+) {
+    let none = lifts::Obstacles::default();
+    let out = o.as_ref().unwrap_or(&none).go(list(way, count), z, origin, &*set);
+    take(ctx, out.as_ptr(), out.len());
 }

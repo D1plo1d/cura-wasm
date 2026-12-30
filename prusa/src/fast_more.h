@@ -251,6 +251,42 @@ void       fast_seams_make(FastSeams *s);
 FastSeam   fast_seams_place(const FastSeams *s, size_t layer, const FastLoop *l, const FastScarf *how);
 void       fast_seams_chosen(const FastSeams *s, size_t layer, void (*take)(void *, const double *, size_t), void *ctx);
 
+// The way from one line to the next without crossing walls: see crates/prusa-fast/src/ways.rs. `fast_ways_go` says 0 if what is around it,
+// inside or outside, has to be set first. `set`: that is done.
+struct FastWays;
+struct FastTravel { FastPoint from, to; double detour; float spacing; int32_t percent, outside, support, lifts; };
+typedef void (*FastTakeWay)(void *, const FastPoint *, size_t, int32_t smooth);
+FastWays *fast_ways_new();
+void      fast_ways_free(FastWays *w);
+void      fast_ways_layer(FastWays *w, const FastShape *slices, float width);
+void      fast_ways_inside(FastWays *w, const FastShape *slices, const FastShape *below, const FastShape *tops, float spacing);
+void      fast_ways_outside(FastWays *w, const FastShape *holes, float spacing);
+int32_t   fast_ways_go(const FastWays *w, const FastTravel *t, int32_t set, FastTakeWay take, void *ctx);
+// Islands, to ask whether a way stays on one of them
+struct FastInner;
+FastInner *fast_inner_new(const FastShape *s);
+void       fast_inner_free(FastInner *s);
+int32_t    fast_inner_holds(const FastInner *s, const FastPoint *way, size_t count);
+// The way around edges that have curled up: see crates/prusa-fast/src/curled.rs
+struct FastCurled;
+FastCurled *fast_curled_new();
+void        fast_curled_free(FastCurled *c);
+void        fast_curled_add(FastCurled *c, FastPoint a, FastPoint b);
+void        fast_curled_go(const FastCurled *c, FastPoint a, FastPoint b, FastTakeWay take, void *ctx);
+// How high the nozzle goes, and what it may run into: see crates/prusa-fast/src/lifts.rs
+struct FastObstacles;
+struct FastCopies { FastShape slices; const FastPoint *copies; size_t count; };
+struct FastOuter { uint64_t key; int32_t object; };
+struct FastLift { double lift, most_lift, slope, below, above, speed[3], acceleration, acceleration_z, jerk_z; int32_t ramps, marlin; };
+struct FastRise { double height, end, blend; uint32_t steps; };
+FastObstacles *fast_obstacles_new(const FastCopies *objects, size_t count, const FastShape *below, const FastOuter *walls, const FastSpans *paths);
+void           fast_obstacles_free(FastObstacles *o);
+void           fast_obstacles_done(FastObstacles *o, int32_t object, int32_t copy, uint64_t key);
+FastRise       fast_rise(const FastObstacles *o, const FastPoint *way, size_t count, const FastLift *set);
+double         fast_rise_at(const FastRise *r, double far);
+void           fast_sliced(const FastPoint *way, size_t count, const double *places, size_t more, void (*take)(void *, FastPoint, double), void *ctx);
+void           fast_lifted(const FastObstacles *o, const FastPoint *way, size_t count, double z, FastPoint origin, const FastLift *set, void (*take)(void *, const int32_t (*)[3], size_t), void *ctx);
+
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);
 // The same for what all printers of a set have in common

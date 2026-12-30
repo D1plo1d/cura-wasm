@@ -79,7 +79,7 @@ impl Object {
         memo::known(|| self.key(), size, || self.make())
     }
     fn key(&self) -> memo::Key {
-        let mut k = Maker::new(9);
+        let mut k = Maker::new(18);
         k.word(self.place as u64);
         k.word(self.foot.to_bits());
         if self.place == Where::Aligned {
