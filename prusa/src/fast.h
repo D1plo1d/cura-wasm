@@ -23,21 +23,4 @@ double    fast_area(const FastPoint *points, size_t count);
 int32_t   fast_inside(const FastPoint *at, const FastPoint *points, size_t count);
 void      fast_bounds(const FastPoint *points, const FastPath *paths, size_t count, int32_t *to);
 FastFound fast_offset(const FastPoint *points, const FastLine *lines, size_t count, int32_t lowest, double delta, double miter, double arc, int32_t tree);
-
-struct FastStrategy {
-    int32_t outer, inner, transition_length, distribution_radius, min_feature, min_bead, outer_inset, max;
-    float   transition_angle;
-    double  split_middle, add_middle, min_variable_ratio;
-};
-struct FastWallSettings { FastStrategy beads; double small_area; int32_t filter_deviation; void (*dot)(int32_t radius, FastPoint *six); };
-struct FastWallLine { uint32_t list, inset; int32_t odd, closed; uint32_t junctions; };
-struct FastJunction { FastPoint p; int32_t w; uint32_t inset; };
-struct FastWalls {
-    const FastWallLine *lines; uint32_t count, lists;
-    const FastJunction *junctions;
-    const FastPoint *inner; const uint32_t *ends; uint32_t outlines;
-    // 0: made, 1: there is nothing to make walls in, 2: the original has to look at it
-    int32_t how;
-};
-FastWalls fast_walls(const FastPoint *points, const uint32_t *ends, size_t count, const FastWallSettings *settings);
 }

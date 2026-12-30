@@ -91,7 +91,7 @@ impl Bounds {
         !(self.0[2] < o.0[0] || self.0[0] > o.0[2] || self.0[3] < o.0[1] || self.0[1] > o.0[3])
     }
     /// `clip_clipper_polygon_with_subject_bbox`: without points that only matter far away
-    fn near(&self, p: &[Pt]) -> Vec<Pt> {
+    pub fn near(&self, p: &[Pt]) -> Vec<Pt> {
         let n = p.len();
         if n < 3 {
             return vec![];

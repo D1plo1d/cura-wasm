@@ -74,7 +74,7 @@ pub enum Walls {
     Made(Vec<Vec<Line>>, Shape),
     /// The outline has no area.
     None,
-    /// Something that only the original knows what to do with
+    /// There is no sound diagram of it, however it is turned.
     Odd,
 }
 
@@ -190,15 +190,14 @@ impl Tools {
         self.fill(&s, Fill::NonZero)
     }
 
-    /// `dot`: the corners of a dot of some radius
-    pub fn walls(&mut self, outline: &Shape, s: &Settings, dot: &dyn Fn(i32) -> [Pt; 6]) -> Walls {
+    pub fn walls(&mut self, outline: &Shape, s: &Settings) -> Walls {
         let settings = arachne::Settings {
             beads: &s.beads,
             step: 800_000,
             filter_dist: 100_000_000,
             filter_deviation: s.filter_deviation as C,
             propagation_dist: s.beads.transition_length,
-            dot,
+            dot: &crate::variable::dot,
         };
         let angle = s.beads.transition_angle;
         let known = |l: &Last| l.outline == *outline && l.small_area == s.small_area && l.angle == angle;
@@ -750,10 +749,10 @@ mod tests {
             min_variable_ratio: 0.5,
         };
         let settings = Settings { beads, small_area: 4e10, filter_deviation: 100_000 };
-        match Tools::default().walls(&s, &settings, &|_| [Pt::default(); 6]) {
+        match Tools::default().walls(&s, &settings) {
             Walls::Made(lines, inner) => (lines, inner),
             Walls::None => (vec![], Shape::default()),
-            Walls::Odd => panic!("left to the original"),
+            Walls::Odd => panic!("no sound diagram"),
         }
     }
 

@@ -5,10 +5,10 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 | | Piece | C++ lines | State |
 |---|---|---|---|
 | 1 | Clipper: cutting and offsetting outlines | 3,600 | Done: the original is no longer compiled, but to compare with |
-| 2 | Arachne walls, and the Voronoi diagrams under them | 5,000 | Done, but for outlines that need turning (left to the C++) |
+| 2 | Arachne walls, and the Voronoi diagrams under them | 5,000 | Done: `walls.rs`, `arachne.rs`, `beading.rs`, `variable.rs`. The diagrams (`diagram.rs`) are still in C++ for painted regions, piece 4 |
 | 3 | From the mesh to layers (`TriangleMeshSlicer`) | 2,100 | Done: `slices.rs` |
-| 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | Begun: elephant's foot (`elephant.rs`), with the grid of edges that others need too (`edges.rs`) |
-| 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `Feature`) | 5,000 | |
+| 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`, `Feature`) | 4,500 | Begun: elephant's foot (`elephant.rs`), with the grid of edges that others need too (`edges.rs`) |
+| 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `FuzzySkin`, `LineSegmentation`) | 4,000 | Done: `perimeters.rs`, with lines along the middle of narrow areas (`medial.rs`), the order of Arachne's walls (`nested.rs`), fuzzy skin (`fuzzy.rs`) and what is painted with it (`pieces.rs`). `plastic.rs` is how lines of plastic are kept from here on |
 | 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Mostly done: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`), how tops, bottoms and bridges grow into what is around them, and which way bridges go (`grow.rs`, `external.rs`), solid infill as bridges over sparse infill (`over.rs`). What is left in `PrintObject` passes things on, or belongs to other pieces |
 | 7 | Infill | 8,700 | Mostly done: everything in straight lines (`rows.rs`), which is also solid layers and supports; joining lines along the outline (`join.rs`); gyroid, both honeycombs, spirals, Hilbert's curve, zigzag lines and rings (`patterns.rs`); what keeps walls thick enough (`ensure.rs`), adaptive and support cubic (`cubes.rs`), lightning (`lightning.rs`). Not yet: `Fill.cpp`, which says what is filled how. It goes with the lists of layers and regions |
 | 8 | Supports: grid, snug, organic | 8,300 | |
@@ -23,7 +23,7 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 
 1. Its functions get a counterpart in `crates/prusa-fast`, called with plain lists: `ffi.rs` there, `prusa/src/fast_more.h` on the side of C++.
 2. `prusa/src/in_rust.cpp` stands for the C++ file, which is no longer compiled. With `cmake -DCOMPARE=ON` both are, every call goes to both, and the program stops where they differ.
-3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`. For infill, `compare-shapes` (`prusa/test/shapes.cpp`) also fills thousands of random areas and puts random lines in order, within minutes.
+3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`. For infill and walls, `compare-shapes` (`prusa/test/shapes.cpp`) also fills thousands of random areas and puts random lines in order, within minutes. Walls get random layers below and above them.
 4. Then the ordinary build is held against PrusaSlicer itself, natively and in WebAssembly, as on every change.
 
 A function that is only part of a C++ file stays there within `#ifdef COMPARE`, under a name that begins with `old_`.
@@ -41,4 +41,5 @@ As more is in Rust, whole stages call each other there, and the lists in between
 - **Orders that contradict themselves**, as that of the points for lightning infill: there the result depends on how `std::stable_sort` goes about it.
 - **`sin`, `atan2`** and the like come from the C library of the build, which for WebAssembly is glibc's (`prusa/libm`).
 - **Order in threads:** where the original leaves the order to chance, `same-each-time.patch` settles it in the original too.
+- **Diagrams that are not sound:** Boost makes one now and then, mostly where lines nearly touch. The original then turns the outline by 30, 36, 25.7 and 16.4 degrees until one is sound, and so does Rust. A side of a nanometre may vanish in that, which Boost keeps as a side without a length. Where none is sound, which takes thousands of random areas to come upon, the original goes on with what it has, and its lines depend on places that are not numbers. That is not copied: narrow areas get the lines of the last diagram, and walls are left to infill.
 - **Stack:** Safari has little, so nothing may call itself once for each point of an outline.

@@ -203,15 +203,16 @@ fn merge_bridges(
         let held = t.offset(&anchors, (0.0001f64 / 0.000001) as f32);
         for r in merged.each() {
             let one = merged.some(r);
-            let d = direction(t, &one.shape, &held);
+            let (d, _) = direction(t, &one.shape, &held);
             out.add(&one, kind::BOTTOM_BRIDGE, More { bridge_angle: PI + atan2(d.1, d.0), ..PLAIN });
         }
     }
     out
 }
 
-/// `detect_bridging_direction`: the one in which the fewest lines end over air. `held`: where they may end
-fn direction(t: &mut Tools, area: &Shape, held: &Shape) -> (f64, f64) {
+/// `detect_bridging_direction`: the one in which the fewest lines end over air, and how much of the edge that is. `held`: where
+/// they may end
+pub fn direction(t: &mut Tools, area: &Shape, held: &Shape) -> ((f64, f64), f64) {
     // The edges that nothing holds: `diff_pl`
     t.clipper.clear();
     for p in area.iter() {
@@ -227,13 +228,14 @@ fn direction(t: &mut Tools, area: &Shape, held: &Shape) -> (f64, f64) {
         edges.map(|w| (w[1].x.wrapping_sub(w[0].x) as f64, w[1].y.wrapping_sub(w[0].y) as f64)).collect();
     if edges.is_empty() {
         let d = narrow(area);
-        return if d == (0.0, 0.0) {
+        let d = if d == (0.0, 0.0) {
             (1.0, 0.0)
         } else {
             let z = d.0 * d.0 + d.1 * d.1;
             let l = if z > 0.0 { z.sqrt() } else { 1.0 };
             ((d.0 / l) as f64, (d.1 / l) as f64)
         };
+        return (d, 0.0);
     }
     let mut angles: Vec<u64> = vec![];
     let mut normals = vec![];
@@ -257,7 +259,7 @@ fn direction(t: &mut Tools, area: &Shape, held: &Shape) -> (f64, f64) {
             (best, least) = ((n.1, -n.0), cost);
         }
     }
-    best
+    (best, least)
 }
 
 /// The order in which one goes through GCC's `std::unordered_map` with these numbers as keys, put in one after the other.

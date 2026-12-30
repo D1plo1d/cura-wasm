@@ -179,22 +179,61 @@ impl Tools {
     pub fn simplify_ex(&mut self, s: &Islands, tolerance: f64) -> Islands {
         let mut out = Islands::default();
         for r in s.each() {
-            let mut few = Shape::default();
-            for k in r {
-                let p = s.shape.get(k);
-                let mut p = p.to_vec();
-                p.push(p[0]);
-                let mut p = douglas_peucker(&p, tolerance);
-                p.pop();
-                few.push(&p);
-            }
-            self.start(&few, &Shape::default());
-            self.clipper.strict = true;
-            self.clipper.execute(Op::Union, Fill::NonZero, Fill::NonZero, &mut self.out);
-            let simple = Shape::of(&self.out);
+            let simple = self.simplify(&s.some(r).shape, tolerance);
             out.append(&self.union_ex(&simple, Fill::NonZero));
         }
         out
+    }
+    /// `ExPolygon::simplify_p`
+    pub fn simplify(&mut self, island: &Shape, tolerance: f64) -> Shape {
+        let mut few = Shape::default();
+        for p in island.iter() {
+            let mut p = p.to_vec();
+            p.push(p[0]);
+            let mut p = douglas_peucker(&p, tolerance);
+            p.pop();
+            few.push(&p);
+        }
+        self.start(&few, &Shape::default());
+        self.clipper.strict = true;
+        self.clipper.execute(Op::Union, Fill::NonZero, Fill::NonZero, &mut self.out);
+        Shape::of(&self.out)
+    }
+    /// `intersection_pl` and `diff_pl` of outlines, whose pieces are joined again where they were cut open
+    pub fn cut_around(&mut self, op: Op, outlines: &Shape, area: &Shape) -> Vec<Vec<Pt>> {
+        let mut open = Shape::default();
+        for p in outlines.iter() {
+            open.points.extend(p);
+            open.push(&p[..1]);
+        }
+        let mut all: Vec<Vec<Pt>> = self.cut_open(op, &open, area).iter().map(<[Pt]>::to_vec).collect();
+        let mut i = 0;
+        while i < all.len() {
+            let mut j = i + 1;
+            while j < all.len() {
+                let ends = |p: &[Pt]| (p[0], p[p.len() - 1]);
+                let ((a, b), (c, d)) = (ends(&all[i]), ends(&all[j]));
+                if b == c || a != d && a != c && b == d {
+                    let mut p = all.remove(j);
+                    if b != c {
+                        p.reverse();
+                    }
+                    all[i].extend(&p[1..]);
+                } else if a == d || a == c {
+                    let mut p = all.remove(j);
+                    if a != d {
+                        p.reverse();
+                    }
+                    p.pop();
+                    p.append(&mut all[i]);
+                    all[i] = p;
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        all
     }
 }
 

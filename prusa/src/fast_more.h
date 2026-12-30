@@ -3,8 +3,6 @@
 #include "fast.h"
 
 extern "C" {
-// 1 if some point in the outlines, the first around all others, is for sure farther than d from all of them. 0 says nothing.
-int32_t fast_deeper(const FastPoint *points, const uint32_t *ends, size_t count, double d);
 
 // Work for all cores: calls `run(ctx, i)` for each i below `count`.
 void fast_threads(void (*each)(size_t count, const void *ctx, void (*run)(const void *, size_t)));
@@ -73,10 +71,15 @@ FastRowsHeld *fast_hatch(const FastShape *s, float angle, int32_t out, const Fas
 FastRowsHeld *fast_grid(const FastShape *s, int32_t spacing, int32_t left, int32_t right);
 // Gyroid, honeycombs, spirals and so on, in one area
 FastRowsHeld *fast_pattern(const FastShape *s, const FastPattern *how);
-// Both halves of FillEnsuring. What the first leaves open is in `outer`, with `holes`.
+// Lines whose width changes. ends: where the points of each end. width: two for each part of a line. caps: two for each line
 struct FastThick { const FastPoint *points; const uint32_t *ends; const double *width; const uint8_t *caps; size_t count; };
-FastRowsHeld *fast_ensure(const FastShape *s, double angle, int32_t width, double overlap, FastPoint *from);
-void          fast_ensure_end(const FastThick *lines, const FastPoint *from, int32_t width, double angle, void (*take)(void *, const FastThick *), void *ctx);
+// Rings that fill an area, for `take`: with `ensure` straight lines first, and rings where those do not fit. The settings are
+// in nanometres, and those of Arachne. See crates/prusa-fast/src/variable.rs.
+struct FastVariable { int32_t transition_length, distribution, min_feature, min_bead, transition_deviation; float transition_angle; };
+struct FastRings { int32_t width, ensure, clockwise; double height, open, angle, overlap; };
+void          fast_rings(const FastShape *s, const FastRings *how, const FastVariable *variable, void (*take)(void *, const FastThick *), void *ctx);
+// Lines along the middle of one area, for `take`. 0: it could not be done as in the original.
+int32_t       fast_axis(const FastShape *s, double least, double most, void (*take)(void *, const FastThick *), void *ctx);
 // Adaptive infill: cubes around a mesh and triangles of overhangs, and the lines along them. `up` may be null. turn: three rows
 struct FastCubes;
 FastCubes    *fast_cubes(const FastMesh *mesh, const double *more, size_t count, double gap, const double *up, const double *turn);
@@ -97,6 +100,31 @@ FastRowsHeld *fast_order(const FastShape *lines);
 size_t        fast_chain(const FastPoint *ends, size_t count, const uint8_t *turns, const FastPoint *start, uint32_t *out);
 FastRows      fast_rows_at(const FastRowsHeld *s);
 void          fast_rows_free(FastRowsHeld *s);
+
+// Lines of plastic. For each part what it is and how many follow: 0 a path (1 if it can be turned), 1 paths in a row, 2 a loop of
+// them, 3 one with no contour in it, 4 parts that stay in this order, 5 others. `counts`: how many walls, gaps and areas there are
+// after each surface. failed: 1 too little space, 2 too little plastic. See crates/prusa-fast/src/plastic.rs.
+struct FastFlow { float width, height, spacing, nozzle; int32_t bridge; };
+struct FastStroke { double volume; float width, height; uint16_t role, crossing; int32_t wall; };
+struct FastPlastic { const int32_t (*parts)[2]; size_t count; const FastStroke *how; const uint32_t *ends; size_t paths; const FastPoint *points; const uint32_t (*counts)[3]; FastShape fill; int32_t failed; };
+struct FastPlasticHeld;
+FastPlastic fast_plastic_at(const FastPlasticHeld *p);
+void        fast_plastic_free(FastPlasticHeld *p);
+// One line whose width changes, in pieces
+FastPlasticHeld *fast_pieces(const FastThick *line, uint16_t role, const FastFlow *flow, float step, float merge, int32_t wall);
+// The walls in a region of a layer: see crates/prusa-fast/src/perimeters.rs.
+struct FastFuzzy { int32_t kind; double thickness, distance; };
+struct FastPerimeters {
+    FastFlow  outer, inner, bridge, solid;
+    double    height, resolution, nozzle, overlap;
+    int32_t   overlap_percent, layer;
+    double    infill_width;
+    FastFuzzy fuzzy;
+    int32_t   walls, one_on_top, one_on_first, arachne, spiral, overhangs, detect, extra, gaps, thin, outer_first, brim, hollow;
+    FastVariable variable;
+};
+FastPlasticHeld *fast_perimeters(const FastShape *surfaces, const int32_t *more, const FastShape *lower, const FastShape *upper,
+                                  const FastShape *regions, const FastFuzzy *fuzzy, size_t count, const FastPerimeters *how);
 
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);

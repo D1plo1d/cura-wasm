@@ -36,6 +36,8 @@ for (let seed = from; seed <= to; seed++) {
         top_fill_pattern: ["monotonic", "monotoniclines", "rectilinear", "alignedrectilinear"][any(4)], bottom_fill_pattern: ["monotonic", "monotoniclines", "rectilinear"][any(3)],
         fill_pattern: ["grid", "rectilinear", "alignedrectilinear", "triangles", "stars", "cubic", "zigzag"][any(7)], fill_density: ["7%", "15%", "40%", "85%"][any(4)] };
     if (changes.spiral_vase) Object.assign(changes, { perimeters: 1, top_solid_layers: 0, fill_density: "0%", support_material: false });
+    Object.assign(changes, { perimeter_generator: ["classic", "arachne"][any(2)], thin_walls: any(2) === 0, top_one_perimeter_type: ["none", "top", "topmost"][any(3)], fuzzy_skin: ["none", "none", "external", "all"][any(4)],
+        extra_perimeters_on_overhangs: any(2) === 0, external_perimeters_first: any(2) === 0 });
     const calls = [["printer", { file: `${data}/printers/${printers[any(3)]}.json` }], ["changes", changes], ["add", { name: `${seed}.obj`, file: model }], ["slice", { objects: [{ model: 1, name: "m", place, nozzle: 0, own: {} }] }]];
     await writeFile(join(folder, "calls.json"), JSON.stringify(calls));
     const { status, signal, stderr } = spawnSync(program, ["run", join(folder, "calls.json"), folder], { env: { ...process.env, NO_PROJECTS: "1" }, encoding: "utf8" });

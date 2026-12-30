@@ -68,6 +68,19 @@ struct Rows {
     Polylines lines() const { return list<Polyline>(all.points, all.ends, all.count); }
     Polygons  outer() const { return list<Polygon>(all.outer, all.outer_ends, all.outer_count); }
 };
+// Lines whose width changes, for ThickPolylines
+inline void take_thick(void *to, const FastThick *all)
+{
+    const auto  *p = reinterpret_cast<const Point *>(all->points);
+    const double *w = all->width;
+    for (size_t i = 0, at = 0; i < all->count; at = all->ends[i], ++i) {
+        ThickPolyline &t = static_cast<ThickPolylines *>(to)->emplace_back();
+        t.points.assign(p + at, p + all->ends[i]);
+        t.width.assign(w, w + (t.points.size() - 1) * 2);
+        w += t.width.size();
+        t.endpoints = {all->caps[i * 2] != 0, all->caps[i * 2 + 1] != 0};
+    }
+}
 inline FastPoint fast(const Point &p) { return {p.x(), p.y()}; }
 
 } // namespace Slic3r
