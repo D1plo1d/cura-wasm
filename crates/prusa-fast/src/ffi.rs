@@ -6,6 +6,7 @@ use crate::cooling;
 use crate::cubes;
 use crate::elephant;
 use crate::ensure;
+use crate::estimate::{self, Estimate};
 use crate::external;
 use crate::fuzzy::Fuzzy;
 use crate::inside::{self, More};
@@ -1245,4 +1246,82 @@ pub unsafe extern "C" fn fast_replace(
     let out = done.unwrap_or_else(String::into_bytes);
     take(ctx, out.as_ptr(), out.len());
     fine
+}
+
+/// # Safety
+/// All have to be as long as it says next to them.
+#[no_mangle]
+pub unsafe extern "C" fn fast_estimate_new(
+    set: *const estimate::Settings,
+    nozzles: *const estimate::Nozzle,
+    count: usize,
+    loads: *const f32,
+    load_count: usize,
+    unloads: *const f32,
+    unload_count: usize,
+) -> *mut Estimate {
+    let (loads, unloads) = (list(loads, load_count), list(unloads, unload_count));
+    Box::into_raw(Box::new(Estimate::new(*set, list(nozzles, count), loads, unloads)))
+}
+/// # Safety
+/// `e` has to be from `fast_estimate_new`, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_estimate_free(e: *mut Estimate) {
+    drop(Box::from_raw(e));
+}
+/// # Safety
+/// `e` has to be from `fast_estimate_new`, and `text` `length` long.
+#[no_mangle]
+pub unsafe extern "C" fn fast_estimate(e: *mut Estimate, text: *const u8, length: usize) {
+    (*e).feed(list(text, length));
+}
+#[repr(C)]
+pub struct FastDone {
+    times: [f64; 2],
+    first_layers: [f32; 2],
+    /// For each nozzle, less than nothing if it did not come up: all, for the wipe tower and flushed, in mm³
+    used: *const f64,
+    tower: *const f64,
+    flush: *const f64,
+    /// For each nozzle: mm, cm³, g and what it costs
+    filament: [*const f64; 4],
+    grams: f64,
+    cost: f64,
+    moves: *const estimate::Move,
+    move_count: usize,
+}
+/// The end: `take` gets the G-code with times in it, and `wrong` the lines that change to tools that there are not, before `done`
+/// gets the rest.
+///
+/// # Safety
+/// `e` has to be from `fast_estimate_new`, and `text` `length` long.
+#[no_mangle]
+pub unsafe extern "C" fn fast_estimate_end(
+    e: *mut Estimate,
+    text: *const u8,
+    length: usize,
+    take: TakeText,
+    wrong: TakeText,
+    done: extern "C" fn(*mut c_void, *const FastDone),
+    ctx: *mut c_void,
+) {
+    let d = (*e).finish(list(text, length));
+    take(ctx, d.text.as_ptr(), d.text.len());
+    if !d.wrong.is_empty() {
+        wrong(ctx, d.wrong.as_ptr(), d.wrong.len());
+    }
+    let moves = (*e).moves();
+    let all = FastDone {
+        times: d.times,
+        first_layers: d.first_layers,
+        used: d.used.as_ptr(),
+        tower: d.tower.as_ptr(),
+        flush: d.flush.as_ptr(),
+        filament: [0, 1, 2, 3].map(|k: usize| d.filament[k].as_ptr()),
+        grams: d.grams,
+        cost: d.cost,
+        moves: moves.as_ptr(),
+        move_count: moves.len(),
+    };
+    done(ctx, &all);
 }

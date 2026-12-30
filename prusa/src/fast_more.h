@@ -163,6 +163,19 @@ struct FastReplace;
 FastReplace *fast_replace_new(const char *const *texts, const size_t *lengths, size_t count, FastTake take, void *ctx);
 void         fast_replace_free(FastReplace *r);
 int32_t      fast_replace(const FastReplace *r, const char *text, size_t length, FastTake take, void *ctx);
+// Follows G-code as a printer would, to know how long it takes and what it uses: see crates/prusa-fast/src/estimate.rs
+struct FastLimit { float v[2]; int32_t count; };
+struct FastLimits { FastLimit speed[4], acceleration[4], jerk[4], junction, least_print, least_travel, print, retract, travel; };
+struct FastFilament { float diameter, density, cost, offset[2]; int32_t temperature, first_temperature; };
+struct FastEstimating { FastLimits limits; int32_t flavor, filament, relative, silent, xl, remaining, volumetric; float parking, loading; double compensation; float first_height, z_offset; };
+struct FastMove { float to[3], width, height, speed, time; uint32_t layer; uint8_t kind, role, nozzle; };
+struct FastDone { double times[2]; float first_layers[2]; const double *used, *tower, *flush, *filament[4]; double grams, cost; const FastMove *moves; size_t move_count; };
+struct FastEstimate;
+FastEstimate *fast_estimate_new(const FastEstimating *how, const FastFilament *nozzles, size_t count, const float *loads, size_t load_count, const float *unloads, size_t unload_count);
+void          fast_estimate_free(FastEstimate *e);
+void          fast_estimate(FastEstimate *e, const char *text, size_t length);
+// The end: `take` gets the G-code with times in it, `wrong` lines that change to tools that there are not, and `done` the rest.
+void          fast_estimate_end(FastEstimate *e, const char *text, size_t length, FastTake take, FastTake wrong, void (*done)(void *, const FastDone *), void *ctx);
 
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);

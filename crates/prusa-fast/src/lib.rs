@@ -12,6 +12,7 @@ pub mod diagram;
 pub mod edges;
 pub mod elephant;
 pub mod ensure;
+pub mod estimate;
 pub mod external;
 mod ffi;
 mod fuzzy;
