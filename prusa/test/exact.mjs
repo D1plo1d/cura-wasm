@@ -61,7 +61,7 @@ for (const [i, [name, one]] of list.entries()) {
         const theirs = join(at, `${kind}.gcode`), key = kept && join(kept, `${name0}.${kind}`);
         if (key && existsSync(key)) { await copyFile(key, theirs); return [await body(key), ""]; }
         if (key && existsSync(`${key}.no`)) return [null, await readFile(`${key}.no`, "utf8")];
-        const said = (await run(program, ["-g", "--threads", "1", "--dont-arrange", "-o", theirs, project])).said.split("\n").slice(-4).join(" ").slice(0, 300), a = await body(theirs);
+        const said = (await run(program, ["-g", "--threads", "1", "--dont-arrange", "--no-ensure-on-bed", "-o", theirs, project])).said.split("\n").slice(-4).join(" ").slice(0, 300), a = await body(theirs);
         if (key) await (a ? writeFile(key, a) : writeFile(`${key}.no`, said));
         return [a, said];
     };
