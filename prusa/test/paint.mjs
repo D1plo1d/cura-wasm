@@ -13,6 +13,8 @@ for (let seed = a; seed <= b; seed++) {
     if (any(4) === 0) objects.push(["bar", objects[0][1], 0, { role: of(["change", "cut"]), size: 0.5, z: 3, own: { fill_density: "60%", perimeters: "4" } }]);
     const one = { printer: of(["prusa_research_xl5", "prusa_research_mk4smmu3"]), nozzles: 5, objects, changes: { layer_height: of(["0.2", "0.15", "0.25"]), top_solid_layers: of(["0", "1", "4", "7"]), bottom_solid_layers: of(["0", "2", "5"]),
         gap_fill_enabled: of(["0", "1"]), mmu_segmented_region_max_width: of(["0", "0", "1", "3"]), mmu_segmented_region_interlocking_depth: of(["0", "0", "0.8"]), interlocking_beam: of(["0", "0", "1"]), perimeter_generator: of(["classic", "arachne"]), slicing_mode: of(["regular", "even_odd"]) } };
+    // PrusaSlicer itself crashes on a painted model that is sunk into the bed when there are no solid layers at the top or bottom.
+    if (one.changes.top_solid_layers === "0" || one.changes.bottom_solid_layers === "0") for (const o of objects) if (o[3].z < 0) o[3].z = 0;
     writeFileSync(`${out}/calls.json`, JSON.stringify(calls(data, all, one)));
     const p = spawnSync(program, ["run", `${out}/calls.json`, out], { env: { ...process.env, TELL: "1" }, encoding: "utf8", maxBuffer: 1 << 29 });
     const last = {}; for (const m of p.stderr.matchAll(/^(.*segmentation.*|walls|interlock.*|slices.*): the same, (\d+)$/gm)) last[m[1]] = +m[2];

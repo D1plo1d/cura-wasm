@@ -896,7 +896,7 @@ fn shell(
     let nm = |v: f32| v / 0.000001f32;
     let (depth, lock) = (nm(s.depth), nm(s.interlock));
     let less = if lock > 0.0 { (depth - lock).max(0.0) } else { 0.0 };
-    let depth = if layer % 2 == 0 && less > 0.0 { less } else { depth };
+    let depth = if layer.is_multiple_of(2) && less > 0.0 { less } else { depth };
     if depth <= 0.0 {
         return made.to_vec();
     }
