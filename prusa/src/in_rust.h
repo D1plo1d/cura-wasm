@@ -6,6 +6,7 @@
 
 #include "fast_more.h"
 #include "libslic3r/ExPolygon.hpp"
+#include "libslic3r/Polyline.hpp"
 #include "libslic3r/Surface.hpp"
 
 namespace Slic3r {
@@ -48,5 +49,25 @@ inline ExPolygons islands(const FastShape &s)
     }
     return out;
 }
+
+// Lines that come from Rust
+struct Rows {
+    FastRowsHeld *held;
+    FastRows      all;
+    explicit Rows(FastRowsHeld *held) : held(held), all(fast_rows_at(held)) {}
+    Rows(const Rows &) = delete;
+    ~Rows() { fast_rows_free(held); }
+
+    template<class T> static std::vector<T> list(const FastPoint *points, const uint32_t *ends, size_t count)
+    {
+        std::vector<T> out(count);
+        const Point   *p = reinterpret_cast<const Point *>(points);
+        for (size_t i = 0, at = 0; i < count; at = ends[i], ++i) out[i].points.assign(p + at, p + ends[i]);
+        return out;
+    }
+    Polylines lines() const { return list<Polyline>(all.points, all.ends, all.count); }
+    Polygons  outer() const { return list<Polygon>(all.outer, all.outer_ends, all.outer_count); }
+};
+inline FastPoint fast(const Point &p) { return {p.x(), p.y()}; }
 
 } // namespace Slic3r

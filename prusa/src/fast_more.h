@@ -66,6 +66,10 @@ FastRowsHeld *fast_grid(const FastShape *s, int32_t spacing, int32_t left, int32
 // Joins lines along the outlines around them, or those of the base of supports. bounds: left, top, right, bottom
 FastRowsHeld *fast_join(const FastShape *lines, const FastShape *around, const int32_t *bounds, double spacing, float anchor, float most);
 FastRowsHeld *fast_hold(const FastShape *lines, const FastShape *around, const int32_t *bounds, double spacing, double gap, double first);
+// Lines in an order that has short ways between them
+FastRowsHeld *fast_order(const FastShape *lines);
+// The same for things that each begin and end at two of `ends`: gives twice their numbers, and one more if they are to be turned.
+size_t        fast_chain(const FastPoint *ends, size_t count, const uint8_t *turns, const FastPoint *start, uint32_t *out);
 FastRows      fast_rows_at(const FastRowsHeld *s);
 void          fast_rows_free(FastRowsHeld *s);
 

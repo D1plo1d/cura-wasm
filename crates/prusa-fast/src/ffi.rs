@@ -9,6 +9,7 @@ use crate::inside::{self, More};
 use crate::join;
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
+use crate::order;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::surfaces::{self, Surfaces};
@@ -716,6 +717,36 @@ pub unsafe extern "C" fn fast_hold(
 ) -> *mut Arc<rows::Lines> {
     let (lines, around) = ((*lines).islands().shape, (*around).islands().shape);
     Box::into_raw(Box::new(Arc::new(join::hold(&lines, &around, *(bounds as *const [i32; 4]), spacing, gap, first))))
+}
+/// Puts lines in order, and turns them so that the way between them is short
+///
+/// # Safety
+/// As `fast_rows`
+#[no_mangle]
+pub unsafe extern "C" fn fast_order(lines: *const FastShape) -> *mut Arc<rows::Lines> {
+    let lines = order::lines(&(*lines).islands().shape);
+    Box::into_raw(Box::new(Arc::new(rows::Lines { lines, ..rows::Lines::default() })))
+}
+/// The order for `count` things that each begin and end at `ends`. `turns`: for each whether it can be turned around, or null.
+/// `out`: twice the number of each, and one more if it is to be turned. Gives how many there are in it.
+///
+/// # Safety
+/// All lists have to be as long as that.
+#[no_mangle]
+pub unsafe extern "C" fn fast_chain(
+    ends: *const Pt,
+    count: usize,
+    turns: *const u8,
+    start: *const Pt,
+    out: *mut u32,
+) -> usize {
+    let turns = (!turns.is_null()).then(|| list(turns, count));
+    let all = order::chain(list(ends, count * 2), turns, start.as_ref().copied());
+    let out = std::slice::from_raw_parts_mut(out, if count == 0 { 0 } else { count });
+    for (to, (k, turned)) in out.iter_mut().zip(&all) {
+        *to = k * 2 + *turned as u32;
+    }
+    all.len().min(count)
 }
 /// # Safety
 /// `s` has to be from one of these above.
