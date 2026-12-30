@@ -345,7 +345,13 @@ impl Slicer {
             .collect();
         let sent = s.printer.machine(&plan, &self.materials)?.send();
         let limit = sent.limit.into_iter().map(|(k, n)| (k, json!(n))).collect();
-        let mut all = Settings { global: sent.global, extruders: sent.nozzles, limit, objects: sent.objects };
+        let mut all = Settings {
+            global: sent.global,
+            extruders: sent.nozzles,
+            limit,
+            objects: sent.objects,
+            ..Default::default()
+        };
         all.global.insert("comment_material".into(), self.note.into());
         Ok(all)
     }
