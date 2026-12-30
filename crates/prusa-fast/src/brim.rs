@@ -545,7 +545,7 @@ fn beside(lines: &[Vec<Pt>], skirt: &[Vec<Pt>; 2], spacing: f32, out: &mut Lines
     }
 }
 /// `offset` with round corners that are a tenth of a millimetre off at most
-fn rounded(t: &mut Tools, p: &[Pt], by: f32) -> Shape {
+pub fn rounded(t: &mut Tools, p: &[Pt], by: f32) -> Shape {
     let forward = crate::clipper::area(p) >= 0.0;
     let delta = if forward { by } else { -by } as f64;
     t.widen(p, Corner::Round, End::Polygon, delta, nm(0.1) as f64, (by as f64 * 0.005).abs());

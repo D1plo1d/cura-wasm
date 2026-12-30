@@ -30,6 +30,8 @@ struct Flat {
     std::vector<uint8_t>  holes, kinds;
 
     Flat() = default;
+    explicit Flat(const Polygons &list) { for (const Polygon &p : list) add(p.points, false); }
+    explicit Flat(const Polylines &list) { for (const Polyline &l : list) add(l.points, false); }
     explicit Flat(const ExPolygons &list) { for (const ExPolygon &e : list) add(e); }
     explicit Flat(const Surfaces &list) { for (const Surface &s : list) add(s); }
     explicit Flat(const SurfacesPtr &list) { for (const Surface *s : list) add(*s); }

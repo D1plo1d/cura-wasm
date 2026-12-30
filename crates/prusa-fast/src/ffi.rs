@@ -28,13 +28,17 @@ use crate::replace::Replace;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::spiral::Spiral;
+use crate::support_lines::{self, Parts};
+use crate::supports::{self, Supports};
 use crate::surfaces::{self, Surfaces};
 use crate::tower::{self, Tower};
+use crate::tree_space;
+use crate::trees;
 use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -1576,4 +1580,239 @@ pub unsafe extern "C" fn fast_skirt(
     let how = Skirt { count: rings, apart, spacing, least, flow: list(flow, nozzles) };
     let (lines, outer) = brim::skirt(list(points, count), &how);
     Box::into_raw(Box::new(Arc::new(rows::Lines { lines, outer, ..Default::default() })))
+}
+
+/// What is known about an object that gets supports
+#[derive(Default)]
+pub struct Supported {
+    levels: Vec<supports::Level>,
+}
+#[no_mangle]
+pub extern "C" fn fast_supports_new() -> *mut Supported {
+    Box::into_raw(Box::default())
+}
+/// # Safety
+/// `s` has to be from `fast_supports_new`, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_free(s: *mut Supported) {
+    drop(Box::from_raw(s));
+}
+/// The next layer of the object
+///
+/// # Safety
+/// `s` has to be from `fast_supports_new`, and the shapes as they say.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_level(
+    s: *mut Supported,
+    z: f64,
+    height: f64,
+    bridging: i32,
+    slices: *const FastShape,
+    enforced: *const FastShape,
+    blocked: *const FastShape,
+) {
+    let mut l = supports::Level { z, height, bridging: bridging != 0, ..Default::default() };
+    l.slices = (*slices).islands();
+    l.enforced = (*enforced).islands().shape;
+    l.blocked = (*blocked).islands().shape;
+    (*s).levels.push(l);
+}
+#[repr(C)]
+pub struct FastSupportRegion {
+    slices: FastShape,
+    tops: FastShape,
+    bridges: FastShape,
+    /// For each of the bridges whether it has a direction
+    directed: *const u8,
+    directed_count: usize,
+    walls: FastShape,
+    wall_width: *const f32,
+    all_walls: FastShape,
+    loose: FastShape,
+    thick: f64,
+    nozzle: f32,
+    bridge_width: f32,
+    width: i32,
+    overhangs: i32,
+}
+/// A region of the last layer
+///
+/// # Safety
+/// `s` has to be from `fast_supports_new` and have a layer, and the shapes as they say.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_region(s: *mut Supported, r: *const FastSupportRegion) {
+    let r = &*r;
+    let walls = r.walls.islands().shape;
+    let new = supports::Region {
+        slices: r.slices.islands().shape,
+        tops: r.tops.islands().shape,
+        bridges: r.bridges.islands(),
+        directed: list(r.directed, r.directed_count).to_vec(),
+        width: r.width,
+        thick: r.thick,
+        overhangs: r.overhangs != 0,
+        wall_width: list(r.wall_width, walls.ends.len()).to_vec(),
+        walls,
+        all_walls: r.all_walls.islands().shape,
+        loose: r.loose.islands().shape,
+        nozzle: r.nozzle,
+        bridge_width: r.bridge_width,
+    };
+    if let Some(l) = (*s).levels.last_mut() {
+        l.regions.push(new);
+    }
+}
+#[repr(C)]
+pub struct FastSupportLayer {
+    z: f64,
+    bottom: f64,
+    height: f64,
+    kind: i32,
+    /// The layers of the object that it touches, or -1
+    above: i32,
+    below: i32,
+    bridging: i32,
+    area: Lines,
+    /// Null where there is none
+    more: [*const Lines; 3],
+}
+/// Outlines or lines that Rust keeps
+#[repr(C)]
+pub struct Lines {
+    points: *const Pt,
+    ends: *const u32,
+    count: usize,
+}
+fn lines(s: &Shape) -> Lines {
+    Lines { points: s.points.as_ptr(), ends: s.ends.as_ptr(), count: s.ends.len() }
+}
+/// Finds where supports go. `fast_support_parts_print` makes lines of it.
+///
+/// # Safety
+/// `s` has to be from `fast_supports_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_make(s: *const Supported, set: *const supports::Settings) -> *mut Parts {
+    let mut out = Parts::default();
+    let [tops, bottoms, between] = Supports::new(&*set, &(*s).levels).make();
+    for (layers, to) in [(tops, 0), (bottoms, 1), (between, 2)] {
+        for l in layers {
+            let k = out.add(l);
+            out.list(to).push(k);
+        }
+    }
+    Box::into_raw(Box::new(out))
+}
+/// The same for supports that branch, or null if there are none. `blocked`: where the user wants none, without what is painted.
+/// `spacing`: see `Parts::print`. `dense`: whether dense layers have to be found
+///
+/// # Safety
+/// `s` has to be from `fast_supports_new`, and `blocked` as long as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_grow(
+    s: *const Supported,
+    set: *const tree_space::Settings,
+    lines: *const support_lines::Settings,
+    blocked: *const FastShape,
+    count: usize,
+    spacing: *mut f64,
+    dense: *mut i32,
+) -> *mut Parts {
+    let blocked = list(blocked, count).iter().map(|b| b.islands().shape).collect();
+    let first = Mutex::new(*spacing);
+    let made = trees::make(&tree_space::Set::new(*set), &*lines, &(*s).levels, blocked, &first);
+    *spacing = first.into_inner().unwrap_or_default();
+    match made {
+        Some((parts, find)) => {
+            *dense = find as i32;
+            Box::into_raw(Box::new(parts))
+        }
+        None => std::ptr::null_mut(),
+    }
+}
+/// # Safety
+/// `p` has to be from one of the two above, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_free(p: *mut Parts) {
+    drop(Box::from_raw(p));
+}
+/// How many there are in a list
+///
+/// # Safety
+/// `p` has to be from one of these.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_count(p: *mut Parts, of: i32) -> usize {
+    (*p).list(of).len()
+}
+type TakeSupport = extern "C" fn(*mut c_void, i32, *const FastSupportLayer);
+/// Shows all layers of the lists.
+///
+/// # Safety
+/// `p` has to be from one of these.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_each(p: *mut Parts, take: TakeSupport, ctx: *mut c_void) {
+    for to in 0..5 {
+        for k in (*p).list(to).clone() {
+            let l = &(&(*p).all)[k];
+            let some = [&l.contact, &l.overhang, &l.enforced].map(|s| s.as_ref().map(lines));
+            let out = FastSupportLayer {
+                z: l.z,
+                bottom: l.bottom,
+                height: l.height,
+                kind: l.kind,
+                above: l.above.map_or(-1, |k| k as i32),
+                below: l.below.map_or(-1, |k| k as i32),
+                bridging: l.bridging as i32,
+                area: lines(&l.area),
+                more: some.each_ref().map(|s| s.as_ref().map_or(std::ptr::null(), |s| s as *const Lines)),
+            };
+            take(ctx, to, &out);
+        }
+    }
+}
+/// A layer of supports as it is printed. `held`: its lines, and as `fill` where it is. Belongs to who takes it.
+#[repr(C)]
+pub struct FastSupportPrinted {
+    id: usize,
+    height: f64,
+    z: f64,
+    held: *mut Flattened,
+}
+type TakePrinted = extern "C" fn(*mut c_void, *const FastSupportPrinted);
+/// Lines for supports. `below`: the first layer of the object. `dense`: whether dense layers have to be found. `spacing`: see
+/// `Parts::print`; it is changed when it was 0. Gives 1 or 2 where lines are too thin.
+///
+/// # Safety
+/// `p` has to be from one of these, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_print(
+    p: *mut Parts,
+    set: *const support_lines::Settings,
+    below: *const FastShape,
+    dense: i32,
+    spacing: *mut f64,
+    take: TakePrinted,
+    ctx: *mut c_void,
+) -> i32 {
+    let mut p = *Box::from_raw(p);
+    if dense != 0 {
+        p.make_dense(&*set);
+    }
+    p.make_raft(&*set, &(*below).islands());
+    let first = Mutex::new(*spacing);
+    let made = p.print(&*set, &first);
+    *spacing = first.into_inner().unwrap_or_default();
+    let made = match made {
+        Ok(m) => m,
+        Err(TooThin::Spacing) => return 1,
+        Err(TooThin::Flow) => return 2,
+    };
+    for l in made {
+        let mut held = Flattened::default();
+        l.lines.iter().for_each(|e| held.add(e));
+        held.fill = l.islands.shape;
+        held.holes = l.islands.hole;
+        let held = Box::into_raw(Box::new(held));
+        take(ctx, &FastSupportPrinted { id: l.id, height: l.height, z: l.z, held });
+    }
+    0
 }
