@@ -426,13 +426,21 @@ fn ground(
         heights.each = outlines::adaptive(&real, c, tolerance(c));
         n = heights.each.len();
     }
+    if !cs.layers.is_empty() && belt.is_none() && n > 0 {
+        let real = meshes.iter().zip(&cs.models).filter(|m| m.1.printed());
+        let top = real.map(|m| m.0.max.z as C).max().unwrap_or(0);
+        heights.each = outlines::said(&cs.layers, c, top);
+        n = heights.each.len();
+    }
     if n == 0 {
         return Err("The model lies below the bed.".into());
     }
     if n > 100_000 {
         return Err("There are too many layers.".into());
     }
-    let at: Option<Vec<C>> = (!heights.each.is_empty()).then(|| heights.each.iter().map(|l| l.0).collect());
+    // Cura cuts layers that it has made of different height at their top, others in their middle.
+    let cut = |l: &(C, C)| if cs.layers.is_empty() { l.0 } else { l.0 - l.1 / 2 };
+    let at: Option<Vec<C>> = (!heights.each.is_empty()).then(|| heights.each.iter().map(cut).collect());
     let (mut outlines, mut open, mut sights) = (vec![], vec![], vec![]);
     for ((m, c), p) in meshes.iter().zip(&cs.models).zip(paints) {
         let cutting =

@@ -356,7 +356,9 @@ impl Slicer {
         let list = if job.is_array() { job } else { &job["objects"] };
         let objects = self.objects(list, k)?;
         let groups = Slicer::groups(&objects, job["each"] == true);
-        let settings = self.settings(&self.setups[k], &objects)?;
+        let mut settings = self.settings(&self.setups[k], &objects)?;
+        let thick = job["layers"].as_array().into_iter().flatten().filter_map(Json::as_f64);
+        settings.layers = thick.filter(|h| *h > 0.0).map(|h| (h * 1000.0).round() as i64).collect();
         // Only what is said about the models in each
         let some = |g: &Vec<usize>| Settings {
             objects: g.iter().map(|&k| settings.objects[k].clone()).collect(),
