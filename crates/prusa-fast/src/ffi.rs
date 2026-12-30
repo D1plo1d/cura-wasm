@@ -11,6 +11,7 @@ use crate::estimate::{self, Estimate};
 use crate::export;
 use crate::external;
 use crate::fuzzy::Fuzzy;
+use crate::hang;
 use crate::inside::{self, More};
 use crate::join;
 use crate::lightning;
@@ -908,6 +909,47 @@ pub unsafe extern "C" fn fast_rows_at(s: *const Arc<rows::Lines>) -> Rows {
 #[no_mangle]
 pub unsafe extern "C" fn fast_rows_free(s: *mut Arc<rows::Lines>) {
     drop(Box::from_raw(s));
+}
+
+/// What curls up in each layer: see `hang::curls`. `take` gets it with the number of the layer.
+///
+/// # Safety
+/// `data` has to be a list of what `hang::Layer::read` reads.
+#[no_mangle]
+pub unsafe extern "C" fn fast_curls(
+    data: *const u8,
+    length: usize,
+    support: i32,
+    take: extern "C" fn(*mut c_void, usize, *const hang::Curl, usize),
+    ctx: *mut c_void,
+) {
+    let layers = Stream(list(data, length)).list(hang::Layer::read);
+    for (i, c) in hang::curls(&layers, support != 0).iter().enumerate() {
+        take(ctx, i, c.as_ptr(), c.len());
+    }
+}
+/// Walls in pieces that each hang over by as much: see `hang::Under`. `take` gets all pieces, and how many each line has.
+///
+/// # Safety
+/// `data` has to be what `hang::Under::read` reads, and then a list of what `print::Part::read` reads.
+#[no_mangle]
+pub unsafe extern "C" fn fast_split(
+    data: *const u8,
+    length: usize,
+    take: extern "C" fn(*mut c_void, *const Pt, *const u32, *const [f32; 3], *const u32),
+    ctx: *mut c_void,
+) {
+    let mut s = Stream(list(data, length));
+    let under = hang::Under::read(&mut s);
+    let lines = s.list(|s| under.split_all(&print::Part::read(s, &mut 0))).concat();
+    let mut all = Shape::default();
+    let mut over = vec![];
+    for l in lines.iter().flatten() {
+        all.push(&l.points);
+        over.push(l.over.unwrap_or_default());
+    }
+    let counts: Vec<u32> = lines.iter().map(|l| l.len() as u32).collect();
+    take(ctx, all.points.as_ptr(), all.ends.as_ptr(), over.as_ptr(), counts.as_ptr());
 }
 
 /// Lines of plastic for C++: see `FastPlastic` in fast_more.h

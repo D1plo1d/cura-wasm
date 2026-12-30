@@ -115,6 +115,13 @@ impl Lines {
         }
         best
     }
+    /// Whether a point is in a box, and the square of how far it is from it
+    fn away(&self, p: Pt, k: usize) -> (bool, i32) {
+        let (_, b) = self.nodes[k];
+        let out = |v: i32, low: i32, high: i32| if low > v { low.wrapping_sub(v) } else { v.wrapping_sub(high).max(0) };
+        let (x, y) = (out(p.x, b[0], b[2]), out(p.y, b[1], b[3]));
+        (x == 0 && y == 0, x.wrapping_mul(x).wrapping_add(y.wrapping_mul(y)))
+    }
     fn nearer(&self, p: Pt, at: usize, best: &mut (f64, u32)) {
         let i = self.nodes[at].0;
         if i != INNER {
@@ -124,15 +131,8 @@ impl Lines {
             }
             return;
         }
-        let away = |k: usize| {
-            let (_, b) = self.nodes[k];
-            let out =
-                |v: i32, low: i32, high: i32| if low > v { low.wrapping_sub(v) } else { v.wrapping_sub(high).max(0) };
-            let (x, y) = (out(p.x, b[0], b[2]), out(p.y, b[1], b[3]));
-            (x == 0 && y == 0, x.wrapping_mul(x).wrapping_add(y.wrapping_mul(y)))
-        };
         let (a, b) = (at * 2 + 1, at * 2 + 2);
-        let ((in_a, da), (in_b, db)) = (away(a), away(b));
+        let ((in_a, da), (in_b, db)) = (self.away(p, a), self.away(p, b));
         for (k, within) in [(a, in_a), (b, in_b)] {
             if within {
                 self.nearer(p, k, best);
@@ -143,6 +143,23 @@ impl Lines {
                 self.nearer(p, k, best);
             }
         }
+    }
+    /// `all_lines_in_radius`: the numbers of those whose square of how far away they are is less than that
+    pub fn within(&self, p: Pt, most: f64) -> Vec<usize> {
+        let mut out = vec![];
+        let mut open = if self.nodes.is_empty() { vec![] } else { vec![0] };
+        while let Some(at) = open.pop() {
+            let i = self.nodes[at].0;
+            if i != INNER {
+                if distance2(p, self.all[i as usize]) < most {
+                    out.push(i as usize);
+                }
+                continue;
+            }
+            // The first one comes out first.
+            open.extend([at * 2 + 2, at * 2 + 1].into_iter().filter(|k| (self.away(p, *k).1 as f64) < most));
+        }
+        out
     }
     /// `intersections_with_line`, from its beginning on
     pub fn crossings(&self, line: Line) -> Vec<Pt> {

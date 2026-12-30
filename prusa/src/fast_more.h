@@ -317,6 +317,11 @@ int32_t     fast_export_layer(const FastExport *e, size_t run, size_t layer, Fas
 int32_t     fast_export_end(const FastExport *e, int32_t plain, FastTotals *totals, FastTakePiece take, void *ctx, FastTakeText wrong, void *why);
 void        fast_export_json(const FastExport *e, FastTakeText take, void *ctx);
 
+// What curls up in each layer, and walls in pieces that each hang over by as much: see crates/prusa-fast/src/hang.rs
+struct FastCurl { FastPoint line[2]; float height; };
+void fast_curls(const uint8_t *data, size_t length, int32_t support, void (*take)(void *, size_t, const FastCurl *, size_t), void *ctx);
+void fast_split(const uint8_t *data, size_t length, void (*take)(void *, const FastPoint *, const uint32_t *ends, const float (*over)[3], const uint32_t *counts), void *ctx);
+
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);
 // The same for what all printers of a set have in common
