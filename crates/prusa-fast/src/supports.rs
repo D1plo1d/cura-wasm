@@ -60,9 +60,12 @@ impl Tools {
     }
     /// Lines that are so wide, with square corners: `offset` of polylines
     pub fn thick(&mut self, lines: &Shape, by: f32) -> Shape {
+        self.thick_with(lines, by, Corner::Square)
+    }
+    pub fn thick_with(&mut self, lines: &Shape, by: f32, corner: Corner) -> Shape {
         let mut raw = Shape::default();
         for l in lines.iter() {
-            self.widen(l, Corner::Square, End::Butt, by as f64, 0.0, (by as f64 * 0.005).abs());
+            self.widen(l, corner, End::Butt, by as f64, 0.0, (by as f64 * 0.005).abs());
             join(&mut raw, &Shape::of(&self.out));
         }
         self.one(&raw)
@@ -1222,7 +1225,7 @@ fn holds(s: &Islands, p: Pt) -> bool {
     s.each().any(|r| point_in(p, s.shape.get(r.start)) != 0 && r.skip(1).all(|h| point_in(p, s.shape.get(h)) != 1))
 }
 /// `remove_bridges_from_contacts`
-fn without_bridges(t: &mut Tools, under: &Level, r: &Region, width: f32, area: Shape) -> Shape {
+pub fn without_bridges(t: &mut Tools, under: &Level, r: &Region, width: f32, area: Shape) -> Shape {
     let wide = t.square(|t| t.offset_islands(&under.slices, r.nozzle));
     let mut held = Shape::default();
     for l in t.cut_open(Op::Difference, &r.all_walls, &wide).iter().filter(|l| straight(l)) {

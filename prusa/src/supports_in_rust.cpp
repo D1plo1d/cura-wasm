@@ -3,13 +3,13 @@
 
 #include <array>
 #include <tuple>
-#include <unordered_map>
 
 #include "libslic3r/ExtrusionEntityCollection.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/Support/SupportCommon.hpp"
 #include "libslic3r/Support/SupportMaterial.hpp"
+#include "libslic3r/Support/TreeSupport.hpp"
 #ifdef COMPARE
 // The old one, under another name and with nothing hidden
 #define private public
@@ -77,12 +77,11 @@ struct To {
     }
 };
 static int32_t pattern(InfillPattern p) { return p == ipSupportBase ? 1 : p == ipHoneycomb ? 2 : p == ipConcentric ? 3 : 0; }
-// Makes all lines, and gives them to the object.
-static void print(PrintObject &object, const SupportParameters &s, const SlicingParameters &p, FastSupportParts *parts, bool dense)
+static FastSupportLines how(const PrintObject &object, const SupportParameters &s, const SlicingParameters &p)
 {
     const PrintObjectConfig &c     = object.config();
     const SupportMaterialStyle style = c.support_material_style.value;
-    const FastSupportLines   set{flat(s.first_layer_flow), flat(s.support_material_flow), flat(s.support_material_interface_flow), flat(s.support_material_bottom_interface_flow), flat(s.raft_interface_flow),
+    return {flat(s.first_layer_flow), flat(s.support_material_flow), flat(s.support_material_interface_flow), flat(s.support_material_bottom_interface_flow), flat(s.raft_interface_flow),
         s.gap_xy, s.interface_density, s.raft_interface_density, s.support_density, c.raft_first_layer_density.value, s.tree_branch_diameter_double_wall_area_scaled, p.first_print_layer_height, p.base_raft_layer_height, p.interface_raft_layer_height,
         p.raft_interface_top_z, p.raft_contact_top_z, c.raft_first_layer_expansion.value, c.brim_width.value, c.brim_separation.value, object.has_brim() ? int32_t(c.brim_type.value) : 0,
         s.base_angle, s.interface_angle, s.raft_angle_1st_layer, s.raft_angle_base, s.raft_angle_interface,
@@ -90,6 +89,11 @@ static void print(PrintObject &object, const SupportParameters &s, const Slicing
         pattern(s.base_fill_pattern), pattern(s.raft_interface_fill_pattern), pattern(s.contact_fill_pattern), style == smsGrid ? 0 : style == smsSnug ? 1 : style == smsOrganic ? 2 : 3,
         c.support_material_interface_layers.value != 0, c.support_material_bottom_interface_layers.value != 0, s.can_merge_support_regions, s.with_sheath, s.prefer_clockwise_movements,
         c.support_material_pattern.value == smpRectilinearGrid, c.support_material_interface_contact_loops.value};
+}
+// Makes all lines, and gives them to the object.
+static void print(PrintObject &object, const SupportParameters &s, const SlicingParameters &p, FastSupportParts *parts, bool dense)
+{
+    const FastSupportLines set = how(object, s, p);
     const Flat      below(object.layers().front()->lslices);
     const FastShape first  = below.shape();
     double          spacing = s.first_line_spacing->value.load();
@@ -165,62 +169,19 @@ static void compare(const Printed &was, const PrintObject &object, const Support
 }
 #endif
 
-namespace FFFSupport {
-void print_supports(PrintObject &object, const SupportParameters &s, const SlicingParameters &p, const SupportGeneratorLayersPtr &bottoms, const SupportGeneratorLayersPtr &tops, const SupportGeneratorLayersPtr &between, const SupportGeneratorLayersPtr &dense,
-    const SupportGeneratorLayersPtr &dense_base, bool find)
-{
-    FastSupportParts                                        *parts = fast_support_parts_new();
-    std::unordered_map<const SupportGeneratorLayer *, size_t> known;
-    int                                                       to = 0;
-    for (const SupportGeneratorLayersPtr *list : {&tops, &bottoms, &between, &dense, &dense_base}) {
-        for (const SupportGeneratorLayer *l : *list) {
-            auto [at, fresh] = known.try_emplace(l, 0);
-            if (fresh) {
-                const std::unique_ptr<Polygons> *more[] = {&l->contact_polygons, &l->overhang_polygons, &l->enforcer_polygons};
-                const Flat                       area(l->polygons);
-                Flat                             some[3];
-                FastSpans                        spans[3];
-                const auto                       of = [](const Flat &f) { const FastShape s = f.shape(); return FastSpans{s.points, s.ends, s.count}; };
-                FastSupportLayer                 out{l->print_z, l->bottom_z, l->height, int32_t(l->layer_type), -1, -1, l->bridging, of(area), {}};
-                for (int i = 0; i < 3; ++i)
-                    if (*more[i]) some[i] = Flat(**more[i]), spans[i] = of(some[i]), out.more[i] = &spans[i];
-                at->second = fast_support_parts_add(parts, &out);
-            }
-            fast_support_parts_list(parts, to, at->second);
-        }
-        ++to;
-    }
-#ifdef COMPARE
-    SupportGeneratorLayerStorage storage;
-    const Printed                was = original(object, s, p, tops, bottoms, between, dense, dense_base, find, storage);
-#endif
-    print(object, s, p, parts, find);
-#ifdef COMPARE
-    compare(was, object, s);
-#endif
-}
-} // namespace FFFSupport
 
-PrintObjectSupportMaterial::PrintObjectSupportMaterial(const PrintObject *object, const SlicingParameters &how)
-    : m_print_config(&object->print()->config()), m_object_config(&object->config()), m_slicing_params(how), m_support_params(*object)
-{}
-
-void PrintObjectSupportMaterial::generate(PrintObject &object)
+// What Rust has to know about an object. `thick`: whether bridges are
+using Known = std::unique_ptr<FastSupported, void (*)(FastSupported *)>;
+static Known known(PrintObject &object, bool thick)
 {
-    const PrintObjectConfig  &c = *m_object_config;
-    const SlicingParameters  &p = m_slicing_params;
-    const SupportParameters  &s = m_support_params;
-    const FastSupportSettings set{c.support_material_spacing.value + s.support_material_flow.spacing(), Geometry::deg2rad(c.support_material_angle.value), c.support_material_closing_radius.value, c.raft_expansion.value,
-        p.layer_height, p.max_suport_layer_height, s.support_layer_height_min, p.first_print_layer_height, p.contact_raft_layer_height, p.raft_interface_top_z, p.raft_contact_top_z, p.object_print_z_min, p.gap_support_object, p.gap_object_support,
-        s.gap_xy, s.support_material_bottom_interface_flow.height(), s.support_material_flow.width(), s.support_material_flow.spacing(), c.support_material_threshold.value, c.support_material_enforce_layers.value, int32_t(p.raft_layers()),
-        c.support_material_style.value == smsGrid, this->has_support(), c.support_material.value && c.support_material_auto.value, this->build_plate_only(), p.soluble_interface, c.thick_bridges.value, c.dont_support_bridges.value, this->synchronize_layers()};
+    const PrintObjectConfig &c     = object.config();
+    const PrintConfig       &print = object.print()->config();
     // What the user painted or put there to have supports, or to have none
     std::vector<Polygons> enforced = object.slice_support_enforcers(), blocked = object.slice_support_blockers();
     object.project_and_append_custom_facets(false, TriangleStateType::ENFORCER, enforced);
     object.project_and_append_custom_facets(false, TriangleStateType::BLOCKER, blocked);
 
-    const std::unique_ptr<FastSupported, void (*)(FastSupported *)> all(fast_supports_new(), fast_supports_free);
-    const bool thick = c.thick_bridges.value && !p.soluble_interface;
+    Known all(fast_supports_new(), fast_supports_free);
     for (size_t k = 0; k < object.layers().size(); ++k) {
         const Layer    &l = *object.layers()[k];
         const Flat      slices(l.lslices), on(k < enforced.size() ? enforced[k] : Polygons()), off(k < blocked.size() ? blocked[k] : Polygons());
@@ -239,7 +200,7 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
             FastSupportRegion region{};
             region.width = r->flow(frExternalPerimeter).scaled_width();
             if (thick) {
-                region.thick     = r->region().bridging_height_avg(*m_print_config);
+                region.thick     = r->region().bridging_height_avg(print);
                 region.overhangs = r->region().config().overhangs.value;
                 each_loop(r->perimeters(), [&](const ExtrusionLoop &l) {
                     for (const ExtrusionPath &p : l.paths)
@@ -250,7 +211,7 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
                 const Flow bridge   = r->bridging_flow(frPerimeter);
                 lines               = Flat(r->perimeters().as_polylines());
                 loose               = Flat(r->unsupported_bridge_edges());
-                region.nozzle       = 0.5f * float(scale_(m_print_config->nozzle_diameter.get_at(r->region().config().perimeter_extruder - 1)));
+                region.nozzle       = 0.5f * float(scale_(print.nozzle_diameter.get_at(r->region().config().perimeter_extruder - 1)));
                 region.bridge_width = float(0.5 * std::max(bridge.scaled_width(), bridge.scaled_spacing())) + scaled<float>(0.001);
             }
             region.slices = own.shape(), region.tops = tops.shape(), region.bridges = bottoms.shape(), region.walls = walls.shape(), region.all_walls = lines.shape(), region.loose = loose.shape();
@@ -258,7 +219,23 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
             fast_supports_region(all.get(), &region);
         }
     }
+    return all;
+}
 
+PrintObjectSupportMaterial::PrintObjectSupportMaterial(const PrintObject *object, const SlicingParameters &how)
+    : m_print_config(&object->print()->config()), m_object_config(&object->config()), m_slicing_params(how), m_support_params(*object)
+{}
+
+void PrintObjectSupportMaterial::generate(PrintObject &object)
+{
+    const PrintObjectConfig  &c = *m_object_config;
+    const SlicingParameters  &p = m_slicing_params;
+    const SupportParameters  &s = m_support_params;
+    const FastSupportSettings set{c.support_material_spacing.value + s.support_material_flow.spacing(), Geometry::deg2rad(c.support_material_angle.value), c.support_material_closing_radius.value, c.raft_expansion.value,
+        p.layer_height, p.max_suport_layer_height, s.support_layer_height_min, p.first_print_layer_height, p.contact_raft_layer_height, p.raft_interface_top_z, p.raft_contact_top_z, p.object_print_z_min, p.gap_support_object, p.gap_object_support,
+        s.gap_xy, s.support_material_bottom_interface_flow.height(), s.support_material_flow.width(), s.support_material_flow.spacing(), c.support_material_threshold.value, c.support_material_enforce_layers.value, int32_t(p.raft_layers()),
+        c.support_material_style.value == smsGrid, this->has_support(), c.support_material.value && c.support_material_auto.value, this->build_plate_only(), p.soluble_interface, c.thick_bridges.value, c.dont_support_bridges.value, this->synchronize_layers()};
+    const Known all = known(object, c.thick_bridges.value && !p.soluble_interface);
     std::unique_ptr<FastSupportParts, void (*)(FastSupportParts *)> parts(fast_supports_make(all.get(), &set), fast_support_parts_free);
 #ifdef COMPARE
     SupportGeneratorLayerStorage storage;
@@ -299,6 +276,106 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     const Printed was = original(object, s, p, to.lists[0], to.lists[1], to.lists[2], to.lists[3], to.lists[4], true, storage);
 #endif
     print(object, s, p, parts.release(), true);
+#ifdef COMPARE
+    compare(was, object, s);
+#endif
+}
+
+#ifdef COMPARE
+// The layers that the old one finds before it makes lines of them
+static thread_local std::vector<std::vector<SupportGeneratorLayer>> *seen = nullptr;
+static void see(std::initializer_list<const SupportGeneratorLayersPtr *> lists)
+{
+    if (seen == nullptr || !seen->empty()) return;
+    for (const SupportGeneratorLayersPtr *list : lists) {
+        seen->emplace_back();
+        for (const SupportGeneratorLayer *l : *list) {
+            SupportGeneratorLayer &to = seen->back().emplace_back();
+            to.layer_type = l->layer_type, to.print_z = l->print_z, to.bottom_z = l->bottom_z, to.height = l->height, to.polygons = l->polygons;
+        }
+    }
+}
+namespace FFFSupport {
+std::pair<SupportGeneratorLayersPtr, SupportGeneratorLayersPtr> seen_interface_layers(const PrintObjectConfig &c, const SupportParameters &s, const SupportGeneratorLayersPtr &bottoms, const SupportGeneratorLayersPtr &tops, SupportGeneratorLayersPtr &dense,
+    SupportGeneratorLayersPtr &dense_base, SupportGeneratorLayersPtr &between, SupportGeneratorLayerStorage &storage)
+{
+    see({&tops, &bottoms, &between, &dense, &dense_base});
+    return generate_interface_layers(c, s, bottoms, tops, dense, dense_base, between, storage);
+}
+SupportGeneratorLayersPtr seen_raft_base(const PrintObject &object, const SupportParameters &s, const SlicingParameters &p, const SupportGeneratorLayersPtr &tops, const SupportGeneratorLayersPtr &dense, const SupportGeneratorLayersPtr &dense_base,
+    const SupportGeneratorLayersPtr &between, SupportGeneratorLayerStorage &storage)
+{
+    const SupportGeneratorLayersPtr none;
+    see({&tops, &none, &between, &dense, &dense_base});
+    return generate_raft_base(object, s, p, tops, dense, dense_base, between, storage);
+}
+}
+void old_fff_tree_support_generate(PrintObject &object, std::function<void()> stop);
+#endif
+
+// Stands for TreeSupport.cpp, OrganicSupport.cpp and TreeModelVolumes.cpp: see crates/prusa-fast/src/trees.rs.
+void fff_tree_support_generate(PrintObject &object, std::function<void()> stop)
+{
+    const PrintConfig       &print = object.print()->config();
+    const PrintObjectConfig &c     = object.config();
+    const SlicingParameters &p     = object.slicing_parameters();
+    SupportParameters        s(object);
+    s.with_sheath = true;
+#ifdef COMPARE
+    std::vector<std::vector<SupportGeneratorLayer>> lists;
+    seen                = &lists;
+    const double before = s.first_line_spacing->value.load();
+    old_fff_tree_support_generate(object, stop);
+    seen              = nullptr;
+    const Printed was = all_of(object, s.first_line_spacing->value.load());
+    object.clear_support_layers();
+    s.first_line_spacing->value = before;
+#endif
+    double wall = 0.;
+    for (size_t k = 0; k < object.num_printing_regions(); ++k) wall = std::max(wall, double(object.printing_region(k).flow(object, frExternalPerimeter, c.layer_height).width()));
+    // Once an object has no gap below overhangs, the original takes it that those after it have none either.
+    bool touches = false;
+    for (const PrintObject *o : object.print()->objects()) {
+        const SupportMaterialStyle style = o->config().support_material_style.value;
+        touches |= o->has_support() && (style == smsTree || style == smsOrganic) && o->config().support_material_contact_distance < EPSILON;
+        if (o == &object) break;
+    }
+    const FastTrees set{c.layer_height.value, print.gcode_resolution.value, c.min_feature_size.value, wall, c.support_material_xy_spacing.get_abs_value(wall), p.gap_support_object, p.gap_object_support, c.support_material_interface_spacing.value,
+        c.support_tree_branch_distance.value, c.support_tree_angle.value, c.support_tree_angle_slow.value, c.support_tree_branch_diameter.value, c.support_tree_branch_diameter_angle.value, c.support_tree_tip_diameter.value, c.support_tree_top_rate.value,
+        p.object_print_z_min, p.first_object_layer_height, p.layer_height, p.max_suport_layer_height, p.first_print_layer_height, p.base_raft_layer_height, p.interface_raft_layer_height, p.raft_contact_top_z, c.raft_expansion.value,
+        support_material_flow(&object, c.layer_height).scaled_width(), support_material_interface_flow(&object, c.layer_height).scaled_width(), c.support_material_threshold.value, c.support_material_enforce_layers.value,
+        c.support_material.value && c.support_material_auto.value, c.dont_support_bridges.value, c.support_material_interface_layers.value, c.support_material_bottom_interface_layers.value, c.support_material_buildplate_only.value, touches, s.soluble_interface,
+        int32_t(p.base_raft_layers), int32_t(p.interface_raft_layers), pattern(s.interface_fill_pattern), c.support_material_style.value == smsOrganic};
+    const Known             all   = known(object, false);
+    const FastSupportLines  lines = how(object, s, p);
+    std::vector<Flat>       off;
+    std::vector<FastShape>  blocked;
+    for (const Polygons &b : object.slice_support_blockers()) off.emplace_back(b);
+    for (const Flat &b : off) blocked.push_back(b.shape());
+    stop();
+    double  spacing = s.first_line_spacing->value.load();
+    int32_t dense   = 0;
+    std::unique_ptr<FastSupportParts, void (*)(FastSupportParts *)> parts(fast_supports_grow(all.get(), &set, &lines, blocked.data(), blocked.size(), &spacing, &dense), fast_support_parts_free);
+    if (spacing != 0.) s.first_line_spacing->first(spacing);
+    stop();
+#ifdef COMPARE
+    SupportGeneratorLayerStorage storage;
+    To                           to{storage, {}};
+    if (parts) fast_support_parts_each(parts.get(), To::take, &to);
+    const char *names[] = {"trees, tops", "trees, bottoms", "trees, between", "trees, dense", "trees, dense of the base"};
+    for (size_t i = 0; i < lists.size(); ++i) {
+        const auto of = [](const SupportGeneratorLayer &l) { return std::make_tuple(int(l.layer_type), l.print_z, l.bottom_z, l.height, l.polygons); };
+        if (std::getenv("TELL"))
+            for (size_t k = 0; k < std::max(lists[i].size(), to.lists[i].size()); ++k) {
+                if (k >= lists[i].size() || k >= to.lists[i].size()) { std::fprintf(stderr, "%s: %zu layers, now %zu\n", names[i], lists[i].size(), to.lists[i].size()); break; }
+                const SupportGeneratorLayer &a = lists[i][k], &b = *to.lists[i][k];
+                if (of(a) != of(b)) std::fprintf(stderr, "%s, layer %zu of %zu: kind %d %d, z %.10g %.10g, areas %d: %zu %zu, %.12g %.12g\n", names[i], k, lists[i].size(), int(a.layer_type), int(b.layer_type), a.print_z, b.print_z, int(a.polygons == b.polygons), a.polygons.size(), b.polygons.size(), area(a.polygons), area(b.polygons));
+            }
+        check(names[i], lists[i].size(), to.lists[i].size());
+        for (size_t k = 0; k < lists[i].size(); ++k) check(names[i], of(lists[i][k]), of(*to.lists[i][k]));
+    }
+#endif
+    if (parts) Slic3r::print(object, s, p, parts.release(), dense != 0);
 #ifdef COMPARE
     compare(was, object, s);
 #endif

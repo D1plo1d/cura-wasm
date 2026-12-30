@@ -90,6 +90,11 @@ pub struct Settings {
     pub loops: i32,
 }
 impl Settings {
+    /// `connects_base_support`: whether a pattern may be the first of its kind
+    pub fn connects(&self) -> bool {
+        let supporting = [self.base_pattern, self.raft_pattern, self.contact_pattern];
+        supporting.contains(&(Pattern::Supporting as i32)) || self.dense_density <= 0.95
+    }
     fn raft_layers(&self) -> i32 {
         self.raft_base + self.raft_dense
     }
@@ -429,8 +434,7 @@ impl Parts {
         let mut out = self.printed();
         let raft = (s.raft_layers() - 1).max(0) as usize;
         let raft = raft.min(out.len());
-        let supporting = [s.base_pattern, s.raft_pattern, s.contact_pattern].contains(&(Pattern::Supporting as i32));
-        let needs = supporting || s.dense_density <= 0.95;
+        let needs = s.connects();
         let failed = Mutex::new(None);
         let fail = |e: TooThin| {
             if let Ok(mut f) = failed.lock() {
@@ -778,6 +782,14 @@ struct Draw<'a> {
     s: &'a Settings,
     spacing: &'a Mutex<f64>,
 }
+/// A pattern in an island. `angle`: with all that adds to it. `object`: what the pattern belongs to
+pub struct Laid {
+    pub angle: f32,
+    pub spacing: f64,
+    pub density: f32,
+    pub through: Pt,
+    pub object: [i32; 4],
+}
 fn path(points: Vec<Pt>, how: How, turns: bool) -> Option<Plastic> {
     (points.len() >= 2).then_some(Plastic::Path(Path { points, how }, turns))
 }
@@ -806,75 +818,15 @@ impl Draw<'_> {
         Ok(())
     }
     fn lines(&self, s: &Islands, p: Pattern, l: &Lines) -> Shape {
-        let angle = l.angle + (PI / 2.0) as f32;
-        let through = Pt::new(0, 0);
         let mm = whole32(scale(1.0));
-        let object = [-mm, -mm, mm, mm];
-        let spacing = l.spacing as f64;
-        let made = match p {
-            Pattern::Straight => rows::fill(
-                s,
-                &Row {
-                    angle,
-                    through,
-                    spacing,
-                    overlap: 0.0,
-                    density: l.density,
-                    longest: 0,
-                    adjust: 0,
-                    apart: 0,
-                    one_way: 0,
-                    steady: 0,
-                    object,
-                },
-            ),
-            Pattern::Honeycomb | Pattern::Rings => {
-                let how = patterns::Pattern {
-                    kind: if p == Pattern::Rings { 7 } else { 1 },
-                    angle,
-                    through,
-                    spacing,
-                    z: 0.0,
-                    resolution: 0.0125,
-                    open: 0.0,
-                    density: l.density,
-                    anchor: 1000.0,
-                    most: 1000.0,
-                    adjust: 0,
-                    odd: 0,
-                    clockwise: 0,
-                    object,
-                };
-                let inside = with(|t| t.offset_ex(s, scale(0.0 - 0.5 * spacing) as f32));
-                let mut out = Shape::default();
-                inside.each().for_each(|r| join(&mut out, &patterns::fill(&inside.some(r), &how).lines));
-                return out;
-            }
-            Pattern::Supporting => {
-                let step = whole32(scale(spacing) / l.density as f64);
-                let sweep = Sweep { turn: 0.0, through, back: 0.0, margin: 0, spacing: step, shift: 0 };
-                let made = rows::hatch(s, -angle, whole32(scale(0.0 - 0.5 * spacing) as f32 as f64), &[sweep]);
-                if made.failed || made.outer.ends.is_empty() {
-                    return Shape::default();
-                }
-                let gap = scale(spacing) / l.density as f64;
-                let first = self.spacing.lock().map_or(gap, |mut v| {
-                    if *v == 0.0 {
-                        *v = gap;
-                    }
-                    *v
-                });
-                let around = Bounds::of(&made.outer.points).0;
-                let mut out = joining::hold(&made.lines, &made.outer, around, spacing, gap, first).lines;
-                let (c, n) = (cosf(angle) as f64, sinf(angle) as f64);
-                out.points.iter_mut().for_each(|p| *p = turned(*p, c, n));
-                return out;
-            }
+        let laid = Laid {
+            angle: l.angle + (PI / 2.0) as f32,
+            spacing: l.spacing as f64,
+            density: l.density,
+            through: Pt::new(0, 0),
+            object: [-mm, -mm, mm, mm],
         };
-        if made.failed {
-            return Shape::default();
-        }
-        made.lines.clone()
+        lay(s, p, &laid, self.spacing)
     }
     /// `fill_expolygons_with_sheath_generate_paths`. `keep`: the order of lines within an island
     #[allow(clippy::too_many_arguments)]
@@ -926,8 +878,76 @@ impl Draw<'_> {
         Ok(())
     }
 }
+/// Lines of a pattern in an island. `first`: how far apart the first pattern for supports was, or 0
+pub fn lay(s: &Islands, p: Pattern, l: &Laid, first: &Mutex<f64>) -> Shape {
+    let &Laid { angle, spacing, density, through, object } = l;
+    let made = match p {
+        Pattern::Straight => rows::fill(
+            s,
+            &Row {
+                angle,
+                through,
+                spacing,
+                overlap: 0.0,
+                density,
+                longest: 0,
+                adjust: 0,
+                apart: 0,
+                one_way: 0,
+                steady: 0,
+                object,
+            },
+        ),
+        Pattern::Honeycomb | Pattern::Rings => {
+            let how = patterns::Pattern {
+                kind: if p == Pattern::Rings { 7 } else { 1 },
+                angle,
+                through,
+                spacing,
+                z: 0.0,
+                resolution: 0.0125,
+                open: 0.0,
+                density,
+                anchor: 1000.0,
+                most: 1000.0,
+                adjust: 0,
+                odd: 0,
+                clockwise: 0,
+                object,
+            };
+            let inside = with(|t| t.offset_ex(s, scale(0.0 - 0.5 * spacing) as f32));
+            let mut out = Shape::default();
+            inside.each().for_each(|r| join(&mut out, &patterns::fill(&inside.some(r), &how).lines));
+            return out;
+        }
+        Pattern::Supporting => {
+            let step = whole32(scale(spacing) / density as f64);
+            let sweep = Sweep { turn: 0.0, through, back: 0.0, margin: 0, spacing: step, shift: 0 };
+            let made = rows::hatch(s, -angle, whole32(scale(0.0 - 0.5 * spacing) as f32 as f64), &[sweep]);
+            if made.failed || made.outer.ends.is_empty() {
+                return Shape::default();
+            }
+            let gap = scale(spacing) / density as f64;
+            let start = first.lock().map_or(gap, |mut v| {
+                if *v == 0.0 {
+                    *v = gap;
+                }
+                *v
+            });
+            let around = Bounds::of(&made.outer.points).0;
+            let mut out = joining::hold(&made.lines, &made.outer, around, spacing, gap, start).lines;
+            let (c, n) = (cosf(angle) as f64, sinf(angle) as f64);
+            out.points.iter_mut().for_each(|p| *p = turned(*p, c, n));
+            return out;
+        }
+    };
+    if made.failed {
+        return Shape::default();
+    }
+    made.lines.clone()
+}
 /// `Polyline::clip_end`
-fn shorten(l: &mut Vec<Pt>, mut by: f64) {
+pub fn shorten(l: &mut Vec<Pt>, mut by: f64) {
     while by > 0.0 {
         let Some(end) = l.pop() else { break };
         let Some(&p) = l.last() else { break };

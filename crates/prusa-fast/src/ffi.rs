@@ -32,6 +32,8 @@ use crate::support_lines::{self, Parts};
 use crate::supports::{self, Supports};
 use crate::surfaces::{self, Surfaces};
 use crate::tower::{self, Tower};
+use crate::tree_space;
+use crate::trees;
 use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
 use std::cell::RefCell;
@@ -1700,50 +1702,38 @@ pub unsafe extern "C" fn fast_supports_make(s: *const Supported, set: *const sup
     }
     Box::into_raw(Box::new(out))
 }
-/// None yet, for `fast_support_parts_add`
+/// The same for supports that branch, or null if there are none. `blocked`: where the user wants none, without what is painted.
+/// `spacing`: see `Parts::print`. `dense`: whether dense layers have to be found
+///
+/// # Safety
+/// `s` has to be from `fast_supports_new`, and `blocked` as long as it says.
 #[no_mangle]
-pub extern "C" fn fast_support_parts_new() -> *mut Parts {
-    Box::into_raw(Box::default())
+pub unsafe extern "C" fn fast_supports_grow(
+    s: *const Supported,
+    set: *const tree_space::Settings,
+    lines: *const support_lines::Settings,
+    blocked: *const FastShape,
+    count: usize,
+    spacing: *mut f64,
+    dense: *mut i32,
+) -> *mut Parts {
+    let blocked = list(blocked, count).iter().map(|b| b.islands().shape).collect();
+    let first = Mutex::new(*spacing);
+    let made = trees::make(&tree_space::Set::new(*set), &*lines, &(*s).levels, blocked, &first);
+    *spacing = first.into_inner().unwrap_or_default();
+    match made {
+        Some((parts, find)) => {
+            *dense = find as i32;
+            Box::into_raw(Box::new(parts))
+        }
+        None => std::ptr::null_mut(),
+    }
 }
 /// # Safety
 /// `p` has to be from one of the two above, and is not used after this.
 #[no_mangle]
 pub unsafe extern "C" fn fast_support_parts_free(p: *mut Parts) {
     drop(Box::from_raw(p));
-}
-/// Adds a layer, which `fast_support_parts_list` then puts into lists, and gives its number.
-///
-/// # Safety
-/// `p` has to be from one of these, and the shapes as they say.
-#[no_mangle]
-pub unsafe extern "C" fn fast_support_parts_add(p: *mut Parts, l: *const FastSupportLayer) -> usize {
-    let l = &*l;
-    let of = |s: &Lines| {
-        let ends = list(s.ends, s.count).to_vec();
-        Shape { points: list(s.points, ends.last().map_or(0, |e| *e as usize)).to_vec(), ends }
-    };
-    let [contact, overhang, enforced] = l.more.map(|s| s.as_ref().map(of));
-    (*p).add(supports::Layer {
-        z: l.z,
-        bottom: l.bottom,
-        height: l.height,
-        kind: l.kind,
-        bridging: l.bridging != 0,
-        area: of(&l.area),
-        contact,
-        overhang,
-        enforced,
-        ..Default::default()
-    })
-}
-/// `to`: 0 what touches overhangs from below, 1 what stands on the object, 2 what is in between, 3 dense layers, 4 those of the
-/// base's material
-///
-/// # Safety
-/// `p` has to be from one of these and have that layer.
-#[no_mangle]
-pub unsafe extern "C" fn fast_support_parts_list(p: *mut Parts, to: i32, layer: usize) {
-    (*p).list(to).push(layer);
 }
 /// How many there are in a list
 ///

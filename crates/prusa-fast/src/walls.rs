@@ -50,6 +50,8 @@ pub struct Tools {
     pub far: bool,
     /// Or only 1.2, for the ends of branches
     pub tight: bool,
+    /// How far round corners may be off, or 0
+    pub arc: f64,
     path: Vec<Pt>,
     last: Option<Last>,
 }
@@ -134,7 +136,7 @@ impl Tools {
         let shortest = (delta as f64 * 0.005).abs();
         for p in s.iter() {
             let forward = !turn || clipper::area(p) >= 0.0;
-            self.widen(p, self.corner, End::Polygon, if forward { delta } else { -delta } as f64, 0.0, shortest);
+            self.widen(p, self.corner, End::Polygon, if forward { delta } else { -delta } as f64, self.arc, shortest);
             for (_, p) in self.out.iter() {
                 let at = all.points.len();
                 all.push(p);

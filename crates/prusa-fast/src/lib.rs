@@ -54,5 +54,8 @@ pub mod supports;
 pub mod surfaces;
 pub mod text;
 pub mod tower;
+pub mod tree_shapes;
+pub mod tree_space;
+pub mod trees;
 pub mod variable;
 pub mod walls;

@@ -80,7 +80,8 @@ file(GLOB_RECURSE ARACHNE ${L}/Arachne/*.cpp)
 set(WALLS ${L}/PerimeterGenerator.cpp ${L}/Feature/FuzzySkin/FuzzySkin.cpp ${L}/Algorithm/LineSegmentation/LineSegmentation.cpp ${L}/Geometry/MedialAxis.cpp)
 set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorithm/RegionExpansion.cpp ${L}/ElephantFootCompensation.cpp ${L}/ShortestPath.cpp
     ${L}/Fill/FillRectilinear.cpp ${L}/Fill/FillGyroid.cpp ${L}/Fill/FillHoneycomb.cpp ${L}/Fill/Fill3DHoneycomb.cpp ${L}/Fill/FillPlanePath.cpp ${L}/Fill/FillLine.cpp ${L}/Fill/FillConcentric.cpp ${L}/Fill/FillEnsuring.cpp ${L}/Fill/FillAdaptive.cpp
-    ${LIGHTNING} ${ARACHNE} ${WALLS} ${L}/MultiMaterialSegmentation.cpp ${VORONOI} ${BEAMS} ${L}/GCode/GCodeProcessor.cpp ${L}/GCode/WipeTower.cpp ${L}/Brim.cpp)
+    ${LIGHTNING} ${ARACHNE} ${WALLS} ${L}/MultiMaterialSegmentation.cpp ${VORONOI} ${BEAMS} ${L}/GCode/GCodeProcessor.cpp ${L}/GCode/WipeTower.cpp ${L}/Brim.cpp
+    ${L}/Support/SupportCommon.cpp ${L}/Support/TreeSupport.cpp ${L}/Support/TreeSupportCommon.cpp ${L}/Support/OrganicSupport.cpp ${L}/Support/TreeModelVolumes.cpp)
 # With COMPARE these are inside of what stands for them.
 list(REMOVE_ITEM CORE ${L}/Support/SupportMaterial.cpp ${L}/GCode/CoolingBuffer.cpp ${L}/GCode/PressureEqualizer.cpp ${L}/GCode/SpiralVase.cpp ${L}/GCode/FindReplace.cpp)
 if(COMPARE)
@@ -99,6 +100,7 @@ if(COMPARE)
     set_source_files_properties(${BEAMS} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "InterlockingGenerator=OldInterlockingGenerator")
     set_source_files_properties(${L}/GCode/WipeTower.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "WipeTower=OldWipeTower;WipeTowerWriter=OldWipeTowerWriter")
     set_source_files_properties(${L}/Brim.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "make_brim=old_make_brim")
+    set_source_files_properties(${L}/Support/TreeSupport.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "fff_tree_support_generate=old_fff_tree_support_generate;generate_interface_layers=seen_interface_layers;generate_raft_base=seen_raft_base")
     list(REMOVE_ITEM CORE ${L}/GCode/GCodeProcessor.cpp)
     set_source_files_properties(src/estimate_old.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "GCodeProcessor=OldGCodeProcessor;GCodeProcessorResult=OldGCodeProcessorResult;EMoveType=OldEMoveType;PrintEstimatedStatistics=OldPrintEstimatedStatistics;ConflictResult=OldConflictResult")
     set_source_files_properties(${L}/PerimeterGenerator.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "thick_polyline_to_multi_path=old_thick_polyline_to_multi_path")
