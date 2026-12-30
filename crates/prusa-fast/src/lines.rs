@@ -61,7 +61,7 @@ impl Lines {
         let mut l = Lines { nodes: vec![], all };
         if !l.all.is_empty() {
             // Each with its middle
-            let half = |a: i32, b: i32| whole32((a.wrapping_add(b) as f64 * 0.5).round());
+            let half = |a: i32, b: i32| a.wrapping_add(b) / 2;
             let mut list: Vec<(u32, [i32; 2])> =
                 (0..).zip(l.all.iter().map(|(a, b)| [half(a.x, b.x), half(a.y, b.y)])).collect();
             l.nodes = vec![(INNER, [0; 4]); list.len().next_power_of_two() * 2 - 1];
