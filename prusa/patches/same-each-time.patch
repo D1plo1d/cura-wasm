@@ -1,8 +1,20 @@
 diff --git a/src/libslic3r/Brim.cpp b/src/libslic3r/Brim.cpp
-index 90bc408..bff9055 100644
+index 90bc408..1cdfb04 100644
 --- a/src/libslic3r/Brim.cpp
 +++ b/src/libslic3r/Brim.cpp
-@@ -490,8 +490,9 @@ static void make_inner_brim(const Print                   &print,
+@@ -410,8 +410,10 @@ static Polylines connect_brim_lines(Polylines &&polylines, const Polygons &brim_
+     BoundingBox bbox = get_extents(polylines);
+     bbox.merge(get_extents(brim_area));
+ 
++    // The grid only knows where the points are, and lines that are joined below move away from there. So it gets lines that stay.
++    const Polylines as_they_were = polylines;
+     EdgeGrid::Grid grid(bbox.inflated(SCALED_EPSILON));
+-    grid.create(brim_area, polylines, coord_t(scale_(10.)));
++    grid.create(brim_area, as_they_were, coord_t(scale_(10.)));
+ 
+     struct Visitor
+     {
+@@ -490,8 +492,9 @@ static void make_inner_brim(const Print                   &print,
      Flow                             flow              = print.brim_flow();
      std::vector<InnerBrimExPolygons> inner_brims_ex    = inner_brim_area(print, top_level_objects_with_brim, bottom_layers_expolygons, float(flow.scaled_spacing()));
      Polygons                         loops;
@@ -14,7 +26,7 @@ index 90bc408..bff9055 100644
          for (size_t brim_idx = range.begin(); brim_idx < range.end(); ++brim_idx) {
              const InnerBrimExPolygons &inner_brim_ex = inner_brims_ex[brim_idx];
              auto                       num_loops     = size_t(floor(inner_brim_ex.brim_width / flow.spacing()));
-@@ -500,15 +501,14 @@ static void make_inner_brim(const Print                   &print,
+@@ -500,15 +503,14 @@ static void make_inner_brim(const Print                   &print,
                  for (ExPolygon &poly_ex : islands_ex)
                      poly_ex.douglas_peucker(scaled_resolution);
  

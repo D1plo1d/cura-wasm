@@ -4,6 +4,7 @@
 pub mod arachne;
 pub mod beading;
 pub mod beams;
+pub mod brim;
 pub mod clipper;
 pub mod cooling;
 pub mod cubes;
@@ -48,5 +49,6 @@ pub mod slices;
 pub mod spiral;
 pub mod surfaces;
 pub mod text;
+pub mod tower;
 pub mod variable;
 pub mod walls;

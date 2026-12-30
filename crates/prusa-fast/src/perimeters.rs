@@ -856,7 +856,7 @@ fn closed(s: &Shape) -> Shape {
     out
 }
 /// `convex_hull`
-fn hull(s: &Shape) -> Shape {
+pub fn hull(s: &Shape) -> Shape {
     let mut p = s.points.clone();
     p.sort_unstable_by_key(|p| (p.x, p.y));
     p.dedup();

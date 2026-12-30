@@ -10,6 +10,20 @@ index f05e522..7329032 100644
  };
  
  }} // namespace Slic3r::AABBTreeLines
+diff --git a/src/libslic3r/Brim.hpp b/src/libslic3r/Brim.hpp
+index b46007f..48d26bd 100644
+--- a/src/libslic3r/Brim.hpp
++++ b/src/libslic3r/Brim.hpp
+@@ -12,6 +12,9 @@ class Print;
+ // Produce brim lines around those objects, that have the brim enabled.
+ // Collect islands_area to be merged into the final 1st layer convex hull.
+ ExtrusionEntityCollection make_brim(const Print &print, PrintTryCancel try_cancel, Polygons &islands_area);
++// Rings around some points, for `Print::_make_skirt`. `filament`: how much of it each extruder takes for a mm
++void make_skirt(const Points &points, size_t count, const PrintConfig &config, const Flow &flow, float height, const std::vector<double> &filament, ExtrusionEntityCollection &skirt, Points &outline);
++void compare_brims(const char *what, const ExtrusionEntityCollection &old, const ExtrusionEntityCollection &now, const Points &old_outline, const Points &outline);
+ 
+ } // Slic3r
+ 
 diff --git a/src/libslic3r/ExPolygon.cpp b/src/libslic3r/ExPolygon.cpp
 index 4b52f7e..8a8d22a 100644
 --- a/src/libslic3r/ExPolygon.cpp
@@ -700,6 +714,26 @@ index 4b7088b..3da0213 100644
 +    std::shared_ptr<void> m_rust; // see prusa/src/gcode_in_rust.cpp
  };
  }
+ 
+diff --git a/src/libslic3r/GCode/WipeTower.hpp b/src/libslic3r/GCode/WipeTower.hpp
+index e0d83de..33d3ff2 100644
+--- a/src/libslic3r/GCode/WipeTower.hpp
++++ b/src/libslic3r/GCode/WipeTower.hpp
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <limits>
+ #include <vector>
++#include <memory>
+ #include <cstddef>
+ 
+ #include "libslic3r/Point.hpp"
+@@ -381,6 +382,7 @@ private:
+ 			: z{z_par}, height{layer_height_par}, depth{0} {}
+ 	};
+ 
++	std::shared_ptr<void> m_rust; // It is in Rust: see prusa/src/tower_in_rust.cpp.
+ 	std::vector<WipeTowerInfo> m_plan; 	// Stores information about all layers and toolchanges for the future wipe tower (filled by plan_toolchange(...))
+ 	std::vector<WipeTowerInfo>::iterator m_layer_info = m_plan.end();
  
 diff --git a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
 index 057105f..91099f7 100644
