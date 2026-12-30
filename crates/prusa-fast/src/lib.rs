@@ -18,6 +18,7 @@ pub mod memo;
 pub mod offset;
 pub mod ops;
 pub mod par;
+pub mod rows;
 pub mod slices;
 pub mod surfaces;
 pub mod walls;

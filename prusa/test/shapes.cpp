@@ -1,0 +1,73 @@
+// Fills random shapes with each pattern that is in Rust. Built with COMPARE, it does the same in C++ and stops where that gives
+// something else: cmake --build … --target compare-shapes && compare-shapes 0 6000
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/Fill/FillRectilinear.hpp"
+#include "libslic3r/Surface.hpp"
+using namespace Slic3r;
+
+struct Dice {
+    std::mt19937 g;
+    int operator()(int below) { return int(g() % below); }
+};
+static Polygon blob(Dice &any, int size, int corners, int r, bool rough)
+{
+    Polygon     p;
+    const Point c(any(size), any(size));
+    for (int i = 0; i < corners; ++i) {
+        const double a = 2 * M_PI * i / corners, q = rough ? r * (0.4 + any(100) / 100.) : r;
+        p.points.emplace_back(c.x() + int(q * cos(a)), c.y() + int(q * sin(a)));
+    }
+    return p;
+}
+static ExPolygons shape(Dice &any, int size)
+{
+    Polygons add, cut;
+    for (int k = 0, n = 1 + any(6); k < n; ++k) { const int corners = 3 + any(30); add.push_back(blob(any, size, corners, size / (1 + any(5)), true)); }
+    for (int k = 0, n = any(12); k < n; ++k) {
+        const int corners = 3 + any(8);
+        cut.push_back(blob(any, size, corners, 100000 + any(size / 4), false));
+        // Corners right on lines
+        if (any(3) == 0) for (Point &q : cut.back().points) { q.x() = q.x() / 450000 * 450000; q.y() = q.y() / 450000 * 450000; }
+    }
+    return diff_ex(union_(add), cut);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 3) return 1;
+    size_t n = 0, failed = 0;
+    for (int seed = std::atoi(argv[1]); seed < std::atoi(argv[2]); ++seed) {
+        Dice      any{std::mt19937(seed)};
+        const int size = 2000000 + any(20) * 1000000;
+        for (const ExPolygon &e : shape(any, size)) {
+            Surface s(stInternal, e);
+            s.bridge_angle     = any(4) ? -1 : any(628) / 100.;
+            s.thickness_layers = 1;
+            FillParams  p;
+            const float densities[] = {1.f, 1.f, 0.5f, 0.2f, 0.07f};
+            p.density           = densities[any(5)];
+            p.dont_adjust       = any(2);
+            p.anchor_length_max = any(4) ? 1000.f : any(2) ? 0.f : 3.f;
+            p.anchor_length     = std::min(1000.f, p.anchor_length_max);
+            const InfillPattern all[] = {ipRectilinear, ipMonotonic, ipMonotonic, ipMonotonic, ipMonotonicLines, ipZigZag, ipGrid, ipCubic, ipStars, ipTriangles, ipAlignedRectilinear, ipSupportBase};
+            const std::unique_ptr<Fill> f(Fill::new_from_type(all[any(12)]));
+            f->layer_id        = any(5);
+            f->angle           = any(3) * 0.785398f;
+            f->spacing         = 0.2 + any(100) / 150.;
+            f->overlap         = any(3) ? 0 : 0.05;
+            f->z               = 0.2 * any(100);
+            f->link_max_length = any(2) ? 0 : coord_t(scale_(3 * f->spacing));
+            f->loop_clipping   = 100000;
+            f->set_bounding_box(BoundingBox(Point(0, 0), Point(any(3) ? size : size / 2, size)));
+            if (std::getenv("TELL")) std::fprintf(stderr, "seed %d\n", seed);
+            ++n;
+            try { f->fill_surface(&s, p); } catch (InfillFailedException &) { ++failed; }
+        }
+    }
+    std::printf("%zu areas, all as in the C++, %zu of them cannot be filled\n", n, failed);
+}

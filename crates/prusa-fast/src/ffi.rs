@@ -8,6 +8,7 @@ use crate::external;
 use crate::inside::{self, More};
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
+use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::surfaces::{self, Surfaces};
 use crate::walls::{Settings, Shape, Tools, Walls};
@@ -635,4 +636,73 @@ pub unsafe extern "C" fn fast_external(all: *mut Stack, lines: *const external::
     let all = &mut *all;
     let lines = list(lines, all.len());
     external::external(all, lines);
+}
+
+#[repr(C)]
+pub struct Rows {
+    points: *const Pt,
+    ends: *const u32,
+    count: usize,
+    outer: *const Pt,
+    outer_ends: *const u32,
+    outer_count: usize,
+    spacing: f64,
+    failed: i32,
+}
+/// Infill in straight lines
+///
+/// # Safety
+/// `s` has to be as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_rows(s: *const FastShape, how: *const rows::Row) -> *mut Arc<rows::Lines> {
+    Box::into_raw(Box::new(rows::fill(&(*s).islands(), &*how)))
+}
+/// Only the lines, in several directions
+///
+/// # Safety
+/// As `fast_rows`. There have to be `count` sweeps.
+#[no_mangle]
+pub unsafe extern "C" fn fast_hatch(
+    s: *const FastShape,
+    angle: f32,
+    out: i32,
+    sweeps: *const rows::Sweep,
+    count: usize,
+) -> *mut Arc<rows::Lines> {
+    Box::into_raw(Box::new(rows::hatch(&(*s).islands(), angle, out, list(sweeps, count))))
+}
+/// Points of a grid, each a line of its own
+///
+/// # Safety
+/// As `fast_rows`
+#[no_mangle]
+pub unsafe extern "C" fn fast_grid(s: *const FastShape, spacing: i32, left: i32, right: i32) -> *mut Arc<rows::Lines> {
+    let mut all = rows::Lines::default();
+    match rows::grid(&(*s).islands(), spacing, left, right) {
+        Ok(p) => all.lines.push(&p),
+        Err(_) => all.failed = true,
+    }
+    Box::into_raw(Box::new(Arc::new(all)))
+}
+/// # Safety
+/// `s` has to be from one of the three above.
+#[no_mangle]
+pub unsafe extern "C" fn fast_rows_at(s: *const Arc<rows::Lines>) -> Rows {
+    let s = &**s;
+    Rows {
+        points: s.lines.points.as_ptr(),
+        ends: s.lines.ends.as_ptr(),
+        count: s.lines.ends.len(),
+        outer: s.outer.points.as_ptr(),
+        outer_ends: s.outer.ends.as_ptr(),
+        outer_count: s.outer.ends.len(),
+        spacing: s.spacing,
+        failed: s.failed as i32,
+    }
+}
+/// # Safety
+/// As `fast_rows_at`, and not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_rows_free(s: *mut Arc<rows::Lines>) {
+    drop(Box::from_raw(s));
 }
