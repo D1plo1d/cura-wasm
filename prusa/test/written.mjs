@@ -32,6 +32,7 @@ const all = {
     seam_position: ["nearest", "aligned", "random", "rear"],
     seam_gap_distance: ["15%", "0", "-0.1", "0.4"],
     scarf_seam_placement: ["nowhere", "contours", "everywhere"],
+    scarf_seam_start_height: ["0%", "35%", "100%"],
     scarf_seam_entire_loop: ["0", "0", "1"],
     scarf_seam_on_inner_perimeters: ["0", "1"],
     enable_dynamic_overhang_speeds: ["0", "1"],
