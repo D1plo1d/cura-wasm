@@ -29,7 +29,8 @@ All of it is to become Rust, one piece after the other: [rust.md](rust.md) has t
 | `surfaces.rs`, `inside.rs` | Which parts of a layer are tops, bottoms and inside, and what has to be solid |
 | `grow.rs`, `external.rs` | How tops, bottoms and bridges grow into what is around them, and which way bridges go |
 | `elephant.rs`, `edges.rs` | The first layer made smaller where it is pressed onto the bed |
-| `rows.rs`, `join.rs` | Infill in straight lines, also for solid layers and supports, and how lines are joined along the outline |
+| `rows.rs`, `join.rs`, `patterns.rs` | Infill: in straight lines, also for solid layers and supports, how lines are joined along the outline, and other patterns |
+| `order.rs`, `near.rs` | In which order lines are drawn, so that the ways between them are short |
 | `memo.rs` | Keeps results for shapes that come up again |
 | `ops.rs` | `ClipperUtils`: joining, cutting and growing islands with holes in them |
 | `par.rs` | Work for all cores, on the threads that C++ has |
@@ -47,7 +48,7 @@ It gives other G-code from one run to the next in these cases. There is no singl
 
 - **Fuzzy skin** takes its random numbers from the computer. *Here:* from the place on the outline.
 - **Lightning infill** shares `rand()` between threads, and reads a point that may never have been written.
-- **Lines in one direction** (monotonic) in an outline that pinches itself off, in about 2 of 10,000 random shapes: it reads what is in memory in front of a list. *Here:* it takes the line next to it that overlaps. This has not come up in a print.
+- **Lines in one direction** (monotonic) in an outline that pinches itself off, in about 2 of 10,000 random shapes: it reads what is in memory in front of a list, and may crash. *Here:* it takes the line next to it that overlaps. This has not come up in a print.
 - **Labels of objects** (for skipping one of them on the printer) are numbered in the order of memory addresses. *Here:* in the order of the models.
 - **With more than one thread**: the order of the lines a mesh is cut into, of inner brims, and the spacing of the first line of supports, which stays as the first thread to get there had it. The reference runs on one thread, where these are always the same.
 - `random()` in custom G-code stays random.
