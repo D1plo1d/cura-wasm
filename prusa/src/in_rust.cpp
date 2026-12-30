@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "fast_more.h"
+#include "in_rust.h"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ElephantFootCompensation.hpp"
 #include "libslic3r/Flow.hpp"
@@ -19,12 +19,6 @@ namespace Slic3r {
 
 #ifdef COMPARE
 #include "in_rust_old.h"
-template<class T> static void check(const char *what, const T &old, const T &now)
-{
-    static std::atomic<size_t> count{0};
-    if (!(old == now)) { std::fprintf(stderr, "%s: Rust gives something else\n", what); std::abort(); }
-    if (std::getenv("TELL")) std::fprintf(stderr, "%s: the same, %zu\n", what, ++count);
-}
 #endif
 
 static const bool threads = [] {
@@ -167,35 +161,6 @@ Polygons project_mesh(const indexed_triangle_set &mesh, const Transform3d &trafo
 
 // ---- Kinds of surfaces
 
-// Shapes as Rust takes them
-struct Flat {
-    Points                points;
-    std::vector<uint32_t> ends;
-    std::vector<uint8_t>  holes, kinds;
-
-    Flat() = default;
-    explicit Flat(const ExPolygons &list) { for (const ExPolygon &e : list) add(e); }
-    explicit Flat(const Surfaces &list) { for (const Surface &s : list) add(s); }
-    explicit Flat(const SurfacesPtr &list) { for (const Surface *s : list) add(*s); }
-    void add(const Points &p, bool hole) { append(points, p); ends.push_back(uint32_t(points.size())); holes.push_back(hole); }
-    void add(const ExPolygon &e)
-    {
-        add(e.contour.points, false);
-        for (const Polygon &h : e.holes) add(h.points, true);
-    }
-    void add(const Surface &s) { add(s.expolygon); kinds.push_back(uint8_t(s.surface_type)); }
-    FastShape shape() const { return {reinterpret_cast<const FastPoint *>(points.data()), ends.data(), holes.data(), kinds.empty() ? nullptr : kinds.data(), ends.size(), kinds.size()}; }
-};
-static ExPolygons islands(const FastShape &s)
-{
-    ExPolygons   out;
-    const Point *p = reinterpret_cast<const Point *>(s.points);
-    for (size_t i = 0, at = 0; i < s.count; at = s.ends[i], ++i) {
-        Points some(p + at, p + s.ends[i]);
-        if (s.holes[i]) out.back().holes.emplace_back(std::move(some)); else { out.emplace_back(); out.back().contour.points = std::move(some); }
-    }
-    return out;
-}
 static Surfaces surfaces(FastSurfacesHeld *held, const Surfaces &before)
 {
     const FastSurfaces s = fast_surfaces(held);

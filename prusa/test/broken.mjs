@@ -32,7 +32,9 @@ for (let seed = from; seed <= to; seed++) {
     if (seed % 3 === 0) for (let k = 0; k < 30; k++) out.push([0, 0, 0].map(() => corner([any(400) / 10, any(400) / 10, any(200) / 10])));
     const model = join(folder, `${seed}.obj`), place = [1, 0, 0, 0, 1, 0, 0, 0, 1, any(9), -any(9), seed % 5 ? 0 : -1.3];
     await writeFile(model, `${corners.map((c) => `v ${c}`).join("\n")}\n${out.map((f) => `f ${f.join(" ")}`).join("\n")}\n`);
-    const changes = { slicing_mode: ["regular", "even_odd", "close_holes"][any(3)], spiral_vase: any(8) === 0, slice_closing_radius: ["0.049", "0", "0.3"][any(3)], xy_size_compensation: ["0", "-0.1", "0.1"][any(3)], fill_density: "10%", enable_dynamic_overhang_speeds: false, elefant_foot_compensation: ["0", "0.2", "0.6"][any(3)] };
+    const changes = { slicing_mode: ["regular", "even_odd", "close_holes"][any(3)], spiral_vase: any(8) === 0, slice_closing_radius: ["0.049", "0", "0.3"][any(3)], xy_size_compensation: ["0", "-0.1", "0.1"][any(3)], fill_density: "10%", enable_dynamic_overhang_speeds: false, elefant_foot_compensation: ["0", "0.2", "0.6"][any(3)],
+        top_fill_pattern: ["monotonic", "monotoniclines", "rectilinear", "alignedrectilinear"][any(4)], bottom_fill_pattern: ["monotonic", "monotoniclines", "rectilinear"][any(3)],
+        fill_pattern: ["grid", "rectilinear", "alignedrectilinear", "triangles", "stars", "cubic", "zigzag"][any(7)], fill_density: ["7%", "15%", "40%", "85%"][any(4)] };
     if (changes.spiral_vase) Object.assign(changes, { perimeters: 1, top_solid_layers: 0, fill_density: "0%", support_material: false });
     const calls = [["printer", { file: `${data}/printers/${printers[any(3)]}.json` }], ["changes", changes], ["add", { name: `${seed}.obj`, file: model }], ["slice", { objects: [{ model: 1, name: "m", place, nozzle: 0, own: {} }] }]];
     await writeFile(join(folder, "calls.json"), JSON.stringify(calls));
