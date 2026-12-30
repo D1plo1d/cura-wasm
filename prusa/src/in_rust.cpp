@@ -26,56 +26,6 @@ static const bool threads = [] {
     return true;
 }();
 
-template<class Mesh> static FastMesh fast(const Mesh &m)
-{
-    static_assert(sizeof(stl_vertex) == 12 && sizeof(stl_triangle_vertex_indices) == 12);
-    FastMesh out{m.vertices.empty() ? nullptr : m.vertices.front().data(), m.indices.empty() ? nullptr : m.indices.front().data(), nullptr, m.vertices.size(), m.indices.size()};
-    if constexpr (std::is_same_v<Mesh, indexed_triangle_set_with_color>) out.colors = m.colors.data();
-    return out;
-}
-static void put(const Transform3d &from, double (&to)[3][4])
-{
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 4; ++c) to[r][c] = from(r, c);
-}
-
-struct Layers {
-    FastLayers *all;
-    explicit Layers(FastLayers *all) : all(all) {}
-    Layers(const Layers &) = delete;
-    ~Layers() { fast_layers_free(all); }
-
-    // `f(outline, whether it is a hole, its number, where its points begin)`
-    template<class F> void each(size_t k, const F &f) const
-    {
-        const FastLayer l = fast_layer(all, k);
-        for (size_t i = 0, at = 0; i < l.count; at = l.ends[i], ++i) {
-            const Point *p = reinterpret_cast<const Point *>(l.points);
-            f(Points(p + at, p + l.ends[i]), l.holes[i] != 0, l, at);
-        }
-    }
-    void get(size_t k, Polygons &to) const { each(k, [&](Points &&p, bool, const FastLayer &, size_t) { to.emplace_back(std::move(p)); }); }
-    void get(size_t k, ColorPolygons &to) const
-    {
-        each(k, [&](Points &&p, bool, const FastLayer &l, size_t at) {
-            ColorPolygon::Colors c(l.colors + at, l.colors + at + p.size());
-            to.emplace_back(std::move(p), std::move(c));
-        });
-    }
-    void get(size_t k, ExPolygons &to) const
-    {
-        each(k, [&](Points &&p, bool hole, const FastLayer &, size_t) {
-            if (hole) to.back().holes.emplace_back(std::move(p)); else { to.emplace_back(); to.back().contour.points = std::move(p); }
-        });
-    }
-    template<class T> std::vector<T> list(size_t from, size_t count) const
-    {
-        std::vector<T> out(count);
-        tbb::parallel_for(size_t(0), count, [&](size_t k) { get(from + k, out[k]); });
-        return out;
-    }
-};
-
 template<class T, class Mesh>
 static std::vector<T> slice(const Mesh &mesh, const std::vector<float> &zs, const MeshSlicingParams &p, const MeshSlicingParamsEx *ex, bool one, const std::function<void()> &stop)
 {

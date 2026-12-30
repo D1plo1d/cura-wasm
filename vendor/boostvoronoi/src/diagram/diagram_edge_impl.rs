@@ -274,14 +274,19 @@ impl Diagram {
     }
 
     /// Remove degenerate edge.
-    pub(super) fn remove_edge_(&mut self, edge: EdgeIndex) {
+    pub(super) fn remove_edge_(&mut self, edge: EdgeIndex) -> bool {
         // Update the endpoints of the incident edges to the second vertex.
         let vertex = self.edge_get_vertex0_(edge);
         let mut updated_edge = self
             .edge_get_twin_(edge)
             .and_then(|e| self.edge_rot_next(e));
 
+        let mut steps = 0;
         while updated_edge != self.edge_get_twin_(edge) {
+            steps += 1;
+            if steps > self.edges_.len() {
+                return false;
+            }
             if let Some(u_edge) = updated_edge {
                 self.edge_set_vertex0_(u_edge, vertex);
                 updated_edge = self.edge_rot_next(u_edge);
@@ -324,6 +329,7 @@ impl Diagram {
             //edge2_rot_next->twin()->next(edge1_rot_prev);
             self.edge_set_next_(nt, self.edge_rot_prev(edge1));
         }
+        true
     }
 
     pub(super) fn edge_set_vertex0_(&mut self, edge_id: EdgeIndex, vertex_id: Option<VertexIndex>) {

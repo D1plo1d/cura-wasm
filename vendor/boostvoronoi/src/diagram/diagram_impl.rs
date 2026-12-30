@@ -77,7 +77,9 @@ impl Diagram {
 
     /// Make sure the diagram is consistent. Removes degenerate edges, connects incident
     /// edges etc. etc
-    pub(crate) fn finish<I: InputType>(&mut self, whole: bool, events: &mut CircleEventQueue<I>) {
+    /// False if it is so broken that some way around never ends.
+    pub(crate) fn finish<I: InputType>(&mut self, whole: bool, events: &mut CircleEventQueue<I>) -> bool {
+        let most = self.edges_.len();
         // Remove degenerate edges.
         #[cfg(feature = "console_debug")]
         self.debug_print_edges("b4 degenerate");
@@ -102,7 +104,9 @@ impl Diagram {
                 };
 
                 if is_equal {
-                    self.remove_edge_(it);
+                    if !self.remove_edge_(it) {
+                        return false;
+                    }
                 } else {
                     if it != last_edge {
                         //edge_type * e1 = &(*last_edge = *it);
@@ -192,7 +196,12 @@ impl Diagram {
                     // Update all edges around this vertex to point to new location
                     if let Some(start_edge) = self.vertex_get_incident_edge(write_vertex) {
                         let mut edge = start_edge;
+                        let mut steps = 0;
                         loop {
+                            steps += 1;
+                            if steps > most {
+                                return false;
+                            }
                             self.edge_set_vertex0_(edge, Some(write_vertex));
                             match self.edge_rot_next(edge) {
                                 Some(next_edge) if next_edge != start_edge => {
@@ -255,8 +264,13 @@ impl Diagram {
                 // it is possible in the CW direction.
                 let mut left_edge = self.cell_get_incident_edge_(cell_it);
                 let terminal_edge = left_edge;
+                let mut steps = 0;
                 while let Some(new_left_edge) = left_edge.and_then(|e| self.edge_get_prev_(e)) {
                     left_edge = Some(new_left_edge);
+                    steps += 1;
+                    if steps > most {
+                        return false;
+                    }
                     // Terminate if this is not a boundary cell.
                     if left_edge == terminal_edge {
                         break;
@@ -270,12 +284,17 @@ impl Diagram {
                 let mut right_edge = self.cell_get_incident_edge_(cell_it);
                 while let Some(new_right_edge) = right_edge.and_then(|e| self.edge_get_next_(e)) {
                     right_edge = Some(new_right_edge);
+                    steps += 1;
+                    if steps > 2 * most {
+                        return false;
+                    }
                 }
 
                 let _ = left_edge.map(|le| self.edge_set_prev_(le, right_edge));
                 let _ = right_edge.map(|re| self.edge_set_next_(re, left_edge));
             }
         }
+        true
     }
 
     /// prints cells and vertices to the console

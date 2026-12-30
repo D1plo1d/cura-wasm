@@ -278,7 +278,9 @@ impl<I: InputType> Builder<I> {
         }
 
         // Finish the diagram construction.
-        output.finish(self.whole_, &mut self.circle_events_);
+        if !output.finish(self.whole_, &mut self.circle_events_) {
+            return Err(BvError::SelfIntersecting("the diagram has no order".to_string()));
+        }
         Ok((output, Events(self.circle_events_)))
     }
 

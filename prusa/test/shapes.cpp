@@ -43,6 +43,21 @@ static ExPolygons shape(Dice &any, int size)
     }
     return diff_ex(union_(add), cut);
 }
+// The same between straight cuts, as paint leaves them: rings, stars and strips, many ends of which are as far from each other
+static ExPolygons cuts(Dice &any, int size)
+{
+    ExPolygons  all = any(2) ? shape(any, size) : ExPolygons{ExPolygon(blob(any, 1, 12 + any(60), size / 2, false))};
+    const Point c   = any(2) ? Point(0, 0) : Point(any(size), any(size));
+    for (ExPolygon &e : all) if (any(2)) e.holes.clear();
+    all = union_ex(all);
+    if (any(2)) all = diff_ex(all, offset_ex(all, -float(100000 + any(3000000))));
+    Polygons wedges;
+    for (int k = 0, n = 2 + any(16), from = any(360); k < n; ++k) {
+        const double a = (from + 360. * k / n) * M_PI / 180, b = a + (0.2 + any(80) / 100.) * 2 * M_PI / n;
+        wedges.emplace_back(Points{c, c + Point(int(2e8 * cos(a)), int(2e8 * sin(a))), c + Point(int(2e8 * cos(b)), int(2e8 * sin(b)))});
+    }
+    return any(2) ? intersection_ex(all, wedges) : diff_ex(all, wedges);
+}
 
 // Puts random lines in order, many of them the same or as far from each other.
 static void order(Dice &any)
@@ -153,7 +168,7 @@ static void walls(Dice &any)
     const Flow   inner(width, height, 0.4f), outer(any(2) ? width : 0.45f, height, 0.4f), solid(0.45f, height, 0.4f);
     const Flow   bridge = any(2) ? Flow::bridging_flow(0.4f, 0.4f) : inner;
     Surfaces     surfaces;
-    for (const ExPolygon &e : shape(any, size)) surfaces.emplace_back(stInternal, e).extra_perimeters = any(5) == 0;
+    for (const ExPolygon &e : any(2) ? shape(any, size) : cuts(any, size)) surfaces.emplace_back(stInternal, e).extra_perimeters = any(5) == 0;
     // Often much of them is the same as the layer next to it.
     const auto other = [&] {
         ExPolygons all = shape(any, size);

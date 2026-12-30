@@ -240,12 +240,17 @@ impl Tools {
 /// Leaves out points that are near the line between those that stay.
 pub fn douglas_peucker(src: &[Pt], tolerance: f64) -> Vec<Pt> {
     let most = (tolerance * tolerance) as i64;
+    without(src, |_, _, far| far <= most).into_iter().map(|i| src[i]).collect()
+}
+/// Which points stay if those between two others go, wherever `leave` says so: it gets the numbers of both, and the square of how far
+/// the farthest between them is from their line.
+pub fn without(src: &[Pt], leave: impl Fn(usize, usize, i64) -> bool) -> Vec<usize> {
     if src.len() < 3 {
-        return src.to_vec();
+        return (0..src.len()).collect();
     }
     let sub = |a: Pt, b: Pt| (a.x.wrapping_sub(b.x) as i64, a.y.wrapping_sub(b.y) as i64);
     let sq = |v: (i64, i64)| v.0 * v.0 + v.1 * v.1;
-    let mut out = vec![src[0]];
+    let mut out = vec![0];
     let (mut anchor, mut floater) = (0, src.len() - 1);
     let mut stack = vec![floater];
     loop {
@@ -277,8 +282,8 @@ pub fn douglas_peucker(src: &[Pt], tolerance: f64) -> Vec<Pt> {
                 furthest = i;
             }
         }
-        if far.is_none_or(|d| d <= most) {
-            out.push(f);
+        if far.is_none_or(|d| leave(anchor, floater, d)) {
+            out.push(floater);
             anchor = floater;
             stack.pop();
             match stack.last() {

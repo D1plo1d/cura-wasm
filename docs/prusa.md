@@ -30,6 +30,7 @@ All of it is to become Rust, one piece after the other: [rust.md](rust.md) has t
 | `slices.rs` | From a mesh to the outlines of its layers: `TriangleMeshSlicer` |
 | `surfaces.rs`, `inside.rs` | Which parts of a layer are tops, bottoms and inside, and what has to be solid |
 | `grow.rs`, `external.rs` | How tops, bottoms and bridges grow into what is around them, and which way bridges go |
+| `painted.rs`, `beams.rs` | Which parts of a layer have which colour, and beams that hold two materials together |
 | `elephant.rs`, `edges.rs` | The first layer made smaller where it is pressed onto the bed |
 | `rows.rs`, `join.rs`, `patterns.rs` | Infill: in straight lines, also for solid layers and supports, how lines are joined along the outline, and other patterns |
 | `ensure.rs`, `cubes.rs`, `lightning.rs` | Infill that keeps walls thick enough, adaptive cubes, and lightning. `lines.rs` and `rstar.rs` find what is near |

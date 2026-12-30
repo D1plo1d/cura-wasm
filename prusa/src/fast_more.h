@@ -126,6 +126,18 @@ struct FastPerimeters {
 FastPlasticHeld *fast_perimeters(const FastShape *surfaces, const int32_t *more, const FastShape *lower, const FastShape *upper,
                                   const FastShape *regions, const FastFuzzy *fuzzy, size_t count, const FastPerimeters *how);
 
+// Painted parts of layers: see crates/prusa-fast/src/painted.rs. `faces`: a mesh for each colour, or null. `regions`: those of all
+// layers, with `region_ends`. Gives the layers one after the other, with an entry for each colour but the first.
+struct FastBody { double place[3][4]; FastMesh mesh; const FastMesh *faces; };
+struct FastPaintRegion { int32_t nozzle, top, bottom, gaps; float width, spacing; };
+struct FastPainting { size_t colors; float depth, interlock; int32_t beam, flat, tops, bottoms; };
+FastLayers *fast_painted(const FastShape *layers, const float *zs, size_t count, const FastPaintRegion *regions, const uint32_t *region_ends, const FastBody *bodies, size_t body_count, const FastPainting *how);
+// Beams that hold materials together: see crates/prusa-fast/src/beams.rs. `slices`: those of all regions of all layers. `wall`: how wide
+// outer walls are. Gives the slices back, changed.
+struct FastBeamRegion { int32_t nozzle, wall; };
+struct FastBeams { size_t regions; double turn; int32_t layers, depth, margin, width; };
+FastLayers *fast_beams(const FastShape *slices, size_t count, const FastBeamRegion *regions, const FastBeams *how);
+
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);
 }

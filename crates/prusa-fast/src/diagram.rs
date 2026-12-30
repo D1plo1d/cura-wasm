@@ -3,6 +3,7 @@
 use crate::clipper::Pt;
 use crate::geo::{sub, whole32};
 use crate::math::{cos, sin};
+use crate::walls::Shape;
 use boostvoronoi::builder::Events;
 use boostvoronoi::prelude::{Builder, Diagram, SourceCategory, Vertex};
 use smallvec::SmallVec;
@@ -50,6 +51,8 @@ pub struct Skeleton {
     pub sides: Vec<Side>,
     pub edges: Vec<Edge>,
     pub cells: Vec<Cell>,
+    /// An edge out of each
+    pub first: Vec<u32>,
     /// On whole units
     pub at: Vec<Pt>,
 }
@@ -140,6 +143,10 @@ impl Skeleton {
         }
     }
 
+    /// The last one there is, even if none is sound however the outline is turned
+    pub fn any(outline: &Shape) -> Option<Skeleton> {
+        Skeleton::new(outline.iter()).or_else(|| Exact::new(sides(outline.iter())).map(|e| e.s))
+    }
     /// None if there is no sound one
     pub fn new<'a>(outline: impl Iterator<Item = &'a [Pt]>) -> Option<Skeleton> {
         let sides = sides(outline);
@@ -192,7 +199,8 @@ impl Skeleton {
         };
         let spots: Vec<Spot> = d.vertices().iter().map(spot).collect();
         let at = spots.iter().map(|v| fit(v.x, v.y)).collect();
-        let s = Skeleton { cells: cells.collect(), sides: sides.to_vec(), edges, at };
+        let first = spots.iter().map(|v| v.edge).collect();
+        let s = Skeleton { cells: cells.collect(), sides: sides.to_vec(), edges, first, at };
         if s.edges.iter().any(|e| e.cell == NONE) || spots.iter().any(|v| v.edge == NONE) {
             return None;
         }
@@ -222,7 +230,7 @@ impl Skeleton {
             let (mut start, mut end) = (NONE, NONE);
             let (mut possible, mut after, mut early) = (false, false, false);
             let mut e = c.edge;
-            loop {
+            for step in 0.. {
                 if !self.infinite(e) {
                     if self.at[self.v0(e) as usize] == s.to && !after {
                         start = e;
@@ -236,6 +244,9 @@ impl Skeleton {
                     }
                 }
                 e = self.edges[e as usize].next;
+                if step > self.edges.len() {
+                    e = NONE;
+                }
                 if e == c.edge || e == NONE {
                     break;
                 }
@@ -259,8 +270,10 @@ impl Skeleton {
             let v = sub(s.to, s.from);
             let (vx, vy) = (v.x as f64, v.y as f64);
             let mut e = start;
+            let mut steps = 0;
             while e != end {
-                if self.infinite(e) {
+                steps += 1;
+                if e == NONE || self.infinite(e) || steps > self.edges.len() {
                     return false;
                 }
                 // Nothing may be on the other side of the outline.
@@ -287,7 +300,7 @@ impl Skeleton {
             let first = v.edge;
             around.clear();
             let mut e = first;
-            loop {
+            for step in 0.. {
                 if !self.infinite(e) {
                     around.push((e, self.way(e, spots)));
                 }
@@ -295,7 +308,7 @@ impl Skeleton {
                 if e == first {
                     break;
                 }
-                if e == NONE {
+                if e == NONE || step > self.edges.len() {
                     return false;
                 }
             }
@@ -405,12 +418,7 @@ pub struct Exact {
 }
 impl Exact {
     pub fn new(sides: Vec<Side>) -> Option<Exact> {
-        let first = Exact::straight(&sides)?;
-        if first.sound {
-            Some(first)
-        } else {
-            Exact::turned(sides)
-        }
+        Exact::straight(&sides).filter(|e| e.sound).or_else(|| Exact::turned(sides))
     }
     /// For another outline, after one that was not sound. The original takes the old diagram for the new one at first.
     pub fn again(mut self, sides: Vec<Side>) -> Option<Exact> {
@@ -453,7 +461,7 @@ impl Exact {
                 Pt::new(whole32(x.round()), whole32(y.round()))
             };
             let other: Vec<Side> = sides.iter().map(|s| Side { from: turn(s.from), to: turn(s.to), ..*s }).collect();
-            let mut e = Exact::straight(&other)?;
+            let Some(mut e) = Exact::straight(&other) else { continue };
             // Corners get back to where they were, all the rest is turned back.
             let mut corner: Vec<Option<Pt>> = vec![None; e.spots.all.len()];
             for c in e.s.cells.iter().filter(|c| c.start != NONE) {
