@@ -303,7 +303,8 @@ void FillConcentric::_fill_surface_single(const FillParams &params, unsigned int
         return;
     }
     const Point            size = area.contour.bounding_box().size();
-    Arachne::WallToolPaths paths(offset(area, float(width) / 2.f), width, width, std::max(size.x(), size.y()) / width + 1, 0, params.layer_height, *this->print_object_config, *this->print_config);
+    const Polygons         outline = offset(area, float(width) / 2.f); // Only referred to by the next
+    Arachne::WallToolPaths paths(outline, width, width, std::max(size.x(), size.y()) / width + 1, 0, params.layer_height, *this->print_object_config, *this->print_config);
     Point                  last(0, 0);
     for (const Arachne::VariableWidthLines &loop : paths.getToolPaths())
         for (const Arachne::ExtrusionLine &wall : loop) {
