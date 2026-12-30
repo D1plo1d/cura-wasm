@@ -10,14 +10,17 @@ mod c {
         pub fn acos(x: f64) -> f64;
         pub fn atan(x: f64) -> f64;
         pub fn atan2(y: f64, x: f64) -> f64;
+        pub fn sinf(x: f32) -> f32;
+        pub fn cosf(x: f32) -> f32;
     }
 }
 macro_rules! of_c {
-    ($($name:ident($($x:ident),*)),*) => {
-        $(pub fn $name($($x: f64),*) -> f64 {
+    ($t:ty: $($name:ident($($x:ident),*)),*) => {
+        $(pub fn $name($($x: $t),*) -> $t {
             // SAFETY: plain numbers in and out
             unsafe { c::$name($($x),*) }
         })*
     };
 }
-of_c!(sin(x), cos(x), tan(x), asin(x), acos(x), atan(x), atan2(y, x));
+of_c!(f64: sin(x), cos(x), tan(x), asin(x), acos(x), atan(x), atan2(y, x));
+of_c!(f32: sinf(x), cosf(x));

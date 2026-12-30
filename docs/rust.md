@@ -14,7 +14,7 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 | 8 | Supports: grid, snug, organic | 8,300 | |
 | 9 | Skirt, brim, wipe tower | 5,000 | |
 | 10 | Seams, and the way from one line to the next | 7,500 | Begun: the order of lines, areas and objects (`ShortestPath`, in `order.rs`), with the search tree and the queue that others need too (`near.rs`) |
-| 11 | G-code: writing it, cooling, pressure, and reading it again for times | 12,000 | |
+| 11 | G-code: writing it, cooling, pressure, and reading it again for times | 12,000 | Half done: everything that changes G-code once it is written. Slowing down for cooling and the fan (`cooling.rs`), slow changes of flow (`pressure.rs`), spirals (`spiral.rs`), the user's own replacements (`replace.rs`) with an engine for Perl's expressions (`regex.rs`), and following it as a printer would for times and filament (`estimate.rs`). Not yet: writing it (`GCode.cpp`, `GCodeWriter.cpp`) |
 | 12 | Settings, profiles, and the language in start codes | 14,000 | |
 | 13 | Files: STL, OBJ, 3MF, binary G-code; meshes | 9,000 | |
 | 14 | What stands around it (`prusa/src`), threads, and the last of the C++ libraries | | |
@@ -23,7 +23,7 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 
 1. Its functions get a counterpart in `crates/prusa-fast`, called with plain lists: `ffi.rs` there, `prusa/src/fast_more.h` on the side of C++.
 2. `prusa/src/in_rust.cpp` stands for the C++ file, which is no longer compiled. With `cmake -DCOMPARE=ON` both are, every call goes to both, and the program stops where they differ.
-3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`. For infill and walls, `compare-shapes` (`prusa/test/shapes.cpp`) also fills thousands of random areas and puts random lines in order, within minutes. Walls get random layers below and above them. `prusa/test/paint.mjs` slices models with spots of colour anywhere on them: what is left of outlines there has many ends that are as far from each other, which finds mistakes that nothing else does.
+3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`. For infill and walls, `compare-shapes` (`prusa/test/shapes.cpp`) also fills thousands of random areas and puts random lines in order, within minutes. Walls get random layers below and above them. `prusa/test/paint.mjs` slices models with spots of colour anywhere on them: what is left of outlines there has many ends that are as far from each other, which finds mistakes that nothing else does. `compare-text` (`prusa/test/text.cpp`) makes up G-code, with all that start and end codes may hold, and replacements with random expressions.
 4. Then the ordinary build is held against PrusaSlicer itself, natively and in WebAssembly, as on every change.
 
 A function that is only part of a C++ file stays there within `#ifdef COMPARE`, under a name that begins with `old_`.
@@ -43,4 +43,7 @@ As more is in Rust, whole stages call each other there, and the lists in between
 - **`sin`, `atan2`** and the like come from the C library of the build, which for WebAssembly is glibc's (`prusa/libm`).
 - **Order in threads:** where the original leaves the order to chance, `same-each-time.patch` settles it in the original too.
 - **Diagrams that are not sound:** Boost makes one now and then, mostly where lines nearly touch. The original then turns the outline by 30, 36, 25.7 and 16.4 degrees until one is sound, and so does Rust. A side of a nanometre may vanish in that, which Boost keeps as a side without a length. Where none is sound, which takes thousands of random areas to come upon, the original goes on with what it has, and its lines depend on places that are not numbers. That is not copied: narrow areas get the lines of the last diagram, and walls are left to infill.
+- **Boost's expressions** have habits of their own, which `regex.rs` shares: a repetition at the front lets the search skip ahead, now and then past a match; what brackets caught in `(?>…)` stays caught; a turn of a loop that takes nothing ends it. Left out are recursion, `\X`, `(?|` and names of characters, which it refuses. `($){2}` and references to a bracket from inside it can differ.
+- **What the original's viewer needs** and nobody else, such as the real speed along each move, `estimate.rs` leaves out. An arc is made of a million pieces at most: with a radius but no way to go, the original never ends.
+- **Eigen** adds four products as `(a + c) + (b + d)`.
 - **Stack:** Safari has little, so nothing may call itself once for each point of an outline.

@@ -138,6 +138,45 @@ struct FastBeamRegion { int32_t nozzle, wall; };
 struct FastBeams { size_t regions; double turn; int32_t layers, depth, margin, width; };
 FastLayers *fast_beams(const FastShape *slices, size_t count, const FastBeamRegion *regions, const FastBeams *how);
 
+// G-code. `take` gets what comes out.
+typedef void (*FastTake)(void *, const char *, size_t);
+// Slows a layer down so that it can cool, and sets the fan: see crates/prusa-fast/src/cooling.rs. `nozzles`: for each number that
+// one can have. `used`: those that print
+struct FastNozzle { float least_speed, slow_below, fan_below; double transition; int32_t cools, logic, least_fan, most_fan, bridge_fan, full_from, off_until, always; };
+struct FastCooling { const FastNozzle *nozzles; size_t nozzle_count; const uint32_t *used; size_t used_count; const char *change; size_t change_length; int32_t filament, relative, remarks, fan, layer; };
+struct FastCoolingState { float at[5]; int32_t fan; uint32_t nozzle; };
+void fast_cooling(const char *text, size_t length, const FastCooling *how, FastCoolingState *state, FastTake take, void *ctx);
+// Changes the flow of plastic slowly: see crates/prusa-fast/src/pressure.rs. Takes a layer, or null, and gives the one before if `give`.
+// 0: a number in it could not be read.
+struct FastPressure;
+FastPressure *fast_pressure_new(double rise, double fall, const double *filaments, size_t count, int32_t relative);
+void          fast_pressure_free(FastPressure *p);
+int32_t       fast_pressure(FastPressure *p, const char *text, size_t length, int32_t give, FastTake take, void *ctx);
+// Makes one spiral of the rings of layers: see crates/prusa-fast/src/spiral.rs. filament: the letter for it, or 0
+struct FastSpiral;
+FastSpiral *fast_spiral_new(float z, int32_t filament, int32_t relative, float reach);
+void        fast_spiral_free(FastSpiral *s);
+void        fast_spiral(FastSpiral *s, const char *text, size_t length, int32_t on, int32_t first, int32_t last, FastTake take, void *ctx);
+// The user's own replacements: see crates/prusa-fast/src/replace.rs. Four texts for each. If there is a mistake, `take` gets what it is,
+// and it gives null or 0.
+struct FastReplace;
+FastReplace *fast_replace_new(const char *const *texts, const size_t *lengths, size_t count, FastTake take, void *ctx);
+void         fast_replace_free(FastReplace *r);
+int32_t      fast_replace(const FastReplace *r, const char *text, size_t length, FastTake take, void *ctx);
+// Follows G-code as a printer would, to know how long it takes and what it uses: see crates/prusa-fast/src/estimate.rs
+struct FastLimit { float v[2]; int32_t count; };
+struct FastLimits { FastLimit speed[4], acceleration[4], jerk[4], junction, least_print, least_travel, print, retract, travel; };
+struct FastFilament { float diameter, density, cost, offset[2]; int32_t temperature, first_temperature; };
+struct FastEstimating { FastLimits limits; int32_t flavor, filament, relative, silent, xl, remaining, volumetric; float parking, loading; double compensation; float first_height, z_offset; };
+struct FastMove { float to[3], width, height, speed, time; uint32_t layer; uint8_t kind, role, nozzle; };
+struct FastDone { double times[2]; float first_layers[2]; const double *used, *tower, *flush, *filament[4]; double grams, cost; const FastMove *moves; size_t move_count; };
+struct FastEstimate;
+FastEstimate *fast_estimate_new(const FastEstimating *how, const FastFilament *nozzles, size_t count, const float *loads, size_t load_count, const float *unloads, size_t unload_count);
+void          fast_estimate_free(FastEstimate *e);
+void          fast_estimate(FastEstimate *e, const char *text, size_t length);
+// The end: `take` gets the G-code with times in it, `wrong` lines that change to tools that there are not, and `done` the rest.
+void          fast_estimate_end(FastEstimate *e, const char *text, size_t length, FastTake take, FastTake wrong, void (*done)(void *, const FastDone *), void *ctx);
+
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);
 }

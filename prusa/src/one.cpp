@@ -1,5 +1,6 @@
 #include "one.hpp"
 
+#include <unistd.h>
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -34,7 +35,7 @@ static std::string read_file(const std::string &path)
 static std::string own_path(const std::string &end)
 {
     static std::atomic<unsigned> count{0};
-    return "/tmp/prusa-" + std::to_string(count++) + end;
+    return "/tmp/prusa-" + std::to_string(getpid()) + "-" + std::to_string(count++) + end;
 }
 
 // Packed G-code as lines, as a print queue feeds them to a printer

@@ -66,6 +66,46 @@ index 4b52f7e..8a8d22a 100644
  
  void ExPolygon::medial_axis(double min_width, double max_width, Polylines* polylines) const
  {
+diff --git a/src/libslic3r/GCode/FindReplace.hpp b/src/libslic3r/GCode/FindReplace.hpp
+index 91a461a..a82ac6c 100644
+--- a/src/libslic3r/GCode/FindReplace.hpp
++++ b/src/libslic3r/GCode/FindReplace.hpp
+@@ -7,6 +7,7 @@
+ 
+ #include <boost/regex.hpp>
+ #include <boost/regex/v5/regex.hpp>
++#include <memory>
+ #include <string>
+ #include <vector>
+ 
+@@ -35,6 +36,7 @@ private:
+         bool            single_line { false };
+     };
+     std::vector<Substitution> m_substitutions;
++    std::shared_ptr<void>     m_rust; // see prusa/src/gcode_in_rust.cpp
+ };
+ 
+ }
+diff --git a/src/libslic3r/GCode/GCodeProcessor.hpp b/src/libslic3r/GCode/GCodeProcessor.hpp
+index 2de33ef..808a73d 100644
+--- a/src/libslic3r/GCode/GCodeProcessor.hpp
++++ b/src/libslic3r/GCode/GCodeProcessor.hpp
+@@ -16,6 +16,7 @@
+ #include <LibBGCode/binarize/binarize.hpp>
+ 
+ #include <cstdint>
++#include <memory>
+ #include <array>
+ #include <vector>
+ #include <string>
+@@ -595,6 +596,7 @@ namespace Slic3r {
+ 
+         Print* m_print{ nullptr };
+ 
++        std::shared_ptr<void> m_rust; // see prusa/src/estimate_in_rust.cpp
+         GCodeProcessorResult m_result;
+         static unsigned int s_result_id;
+ 
 diff --git a/src/libslic3r/GCode/ModelVisibility.cpp b/src/libslic3r/GCode/ModelVisibility.cpp
 index 0bc327e..2dcfd4f 100644
 --- a/src/libslic3r/GCode/ModelVisibility.cpp
@@ -275,6 +315,26 @@ index da12b81..fe50c78 100644
      float mesh_samples_radius;
  
      float calculate_point_visibility(const Vec3f &position) const;
+diff --git a/src/libslic3r/GCode/PressureEqualizer.hpp b/src/libslic3r/GCode/PressureEqualizer.hpp
+index 73370d0..8dbd4fd 100644
+--- a/src/libslic3r/GCode/PressureEqualizer.hpp
++++ b/src/libslic3r/GCode/PressureEqualizer.hpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <string>
++#include <memory>
+ #include <vector>
+ #include <cassert>
+ #include <cstddef>
+@@ -220,6 +221,7 @@ public:
+     std::queue<LayerResult*> m_layer_results;
+ 
+     std::vector<GCodeLine> m_gcode_lines;
++    std::shared_ptr<void>  m_rust; // see prusa/src/gcode_in_rust.cpp
+ };
+ 
+ } // namespace Slic3r
 diff --git a/src/libslic3r/GCode/SeamPerimeters.cpp b/src/libslic3r/GCode/SeamPerimeters.cpp
 index c90ebab..7a99f18 100644
 --- a/src/libslic3r/GCode/SeamPerimeters.cpp
@@ -621,6 +681,26 @@ index a0fe472..53c1680 100644
  };
  
  } // namespace Slic3r::Seams
+diff --git a/src/libslic3r/GCode/SpiralVase.hpp b/src/libslic3r/GCode/SpiralVase.hpp
+index 4b7088b..3da0213 100644
+--- a/src/libslic3r/GCode/SpiralVase.hpp
++++ b/src/libslic3r/GCode/SpiralVase.hpp
+@@ -13,6 +13,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include <memory>
+ #include "libslic3r/libslic3r.h"
+ #include "libslic3r/GCodeReader.hpp"
+ #include "libslic3r/Point.hpp"
+@@ -53,6 +54,7 @@ private:
+     // Whether to interpolate XY coordinates with the previous layer. Results in no seam at layer changes
+     bool                m_smooth_spiral = true;
+     std::vector<Vec2f>  m_previous_layer;
++    std::shared_ptr<void> m_rust; // see prusa/src/gcode_in_rust.cpp
+ };
+ }
+ 
 diff --git a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
 index 057105f..91099f7 100644
 --- a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
