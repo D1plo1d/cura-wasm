@@ -541,8 +541,9 @@ type D3 = [f64; 3];
 fn each3<T: Copy>(f: impl Fn(usize) -> T) -> [T; 3] {
     [f(0), f(1), f(2)]
 }
+/// Eigen adds the squares of doubles in another order than those of floats.
 fn to_unit(v: D3) -> D3 {
-    let l2 = v[0] * v[0] + (v[1] * v[1] + v[2] * v[2]);
+    let l2 = (v[0] * v[0] + v[1] * v[1]) + v[2] * v[2];
     if l2 > 0.0 {
         each3(|i| v[i] / l2.sqrt())
     } else {
