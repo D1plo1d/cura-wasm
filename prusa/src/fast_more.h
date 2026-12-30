@@ -199,6 +199,19 @@ struct FastBrimObject { const FastShape *regions; size_t region_count; const Fas
 FastRowsHeld *fast_brim(const FastBrimObject *objects, size_t count, float spacing, double resolution, const FastShape *skirt, float skirt_spacing);
 FastRowsHeld *fast_skirt(const FastPoint *points, size_t count, size_t rings, double apart, float spacing, double least, const double *flow, size_t nozzles);
 
+// Where supports go, on a grid or snug: see crates/prusa-fast/src/supports.rs. First come the layers of the object, each with its regions.
+struct FastSpans { const FastPoint *points; const uint32_t *ends; size_t count; };
+struct FastSupportSettings { double spacing, angle, closing, raft_expansion, layer_height, most_height, least_height, first_height, contact_height, raft_interface_top, raft_contact_top, object_bottom, gap_below, gap_above, gap_xy, bottom_height;
+    float line_width, line_spacing; int32_t threshold, enforce_layers, raft_layers, grid, some, automatic, plate_only, soluble, thick_bridges, skip_bridges, together; };
+struct FastSupportRegion { FastShape slices, tops, bridges; const uint8_t *directed; size_t directed_count; FastShape walls; const float *wall_width; FastShape all_walls, loose; double thick; float nozzle, bridge_width; int32_t width, overhangs; };
+struct FastSupportLayer { double z, bottom, height; int32_t kind, above, below, bridging; FastSpans area; const FastSpans *more[3]; };
+struct FastSupported;
+FastSupported *fast_supports_new();
+void           fast_supports_free(FastSupported *s);
+void           fast_supports_level(FastSupported *s, double z, double height, int32_t bridging, const FastShape *slices, const FastShape *enforced, const FastShape *blocked);
+void           fast_supports_region(FastSupported *s, const FastSupportRegion *r);
+void           fast_supports_make(const FastSupported *s, const FastSupportSettings *set, void (*take)(void *, int32_t list, const FastSupportLayer *), void *ctx);
+
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);
 }

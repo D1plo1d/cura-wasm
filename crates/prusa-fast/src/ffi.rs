@@ -28,6 +28,7 @@ use crate::replace::Replace;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::spiral::Spiral;
+use crate::supports::{self, Supports};
 use crate::surfaces::{self, Surfaces};
 use crate::tower::{self, Tower};
 use crate::variable::{size_of, Rings, Variable};
@@ -1576,4 +1577,140 @@ pub unsafe extern "C" fn fast_skirt(
     let how = Skirt { count: rings, apart, spacing, least, flow: list(flow, nozzles) };
     let (lines, outer) = brim::skirt(list(points, count), &how);
     Box::into_raw(Box::new(Arc::new(rows::Lines { lines, outer, ..Default::default() })))
+}
+
+/// What is known about an object that gets supports
+#[derive(Default)]
+pub struct Supported {
+    levels: Vec<supports::Level>,
+}
+#[no_mangle]
+pub extern "C" fn fast_supports_new() -> *mut Supported {
+    Box::into_raw(Box::default())
+}
+/// # Safety
+/// `s` has to be from `fast_supports_new`, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_free(s: *mut Supported) {
+    drop(Box::from_raw(s));
+}
+/// The next layer of the object
+///
+/// # Safety
+/// `s` has to be from `fast_supports_new`, and the shapes as they say.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_level(
+    s: *mut Supported,
+    z: f64,
+    height: f64,
+    bridging: i32,
+    slices: *const FastShape,
+    enforced: *const FastShape,
+    blocked: *const FastShape,
+) {
+    let mut l = supports::Level { z, height, bridging: bridging != 0, ..Default::default() };
+    l.slices = (*slices).islands();
+    l.enforced = (*enforced).islands().shape;
+    l.blocked = (*blocked).islands().shape;
+    (*s).levels.push(l);
+}
+#[repr(C)]
+pub struct FastSupportRegion {
+    slices: FastShape,
+    tops: FastShape,
+    bridges: FastShape,
+    /// For each of the bridges whether it has a direction
+    directed: *const u8,
+    directed_count: usize,
+    walls: FastShape,
+    wall_width: *const f32,
+    all_walls: FastShape,
+    loose: FastShape,
+    thick: f64,
+    nozzle: f32,
+    bridge_width: f32,
+    width: i32,
+    overhangs: i32,
+}
+/// A region of the last layer
+///
+/// # Safety
+/// `s` has to be from `fast_supports_new` and have a layer, and the shapes as they say.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_region(s: *mut Supported, r: *const FastSupportRegion) {
+    let r = &*r;
+    let walls = r.walls.islands().shape;
+    let new = supports::Region {
+        slices: r.slices.islands().shape,
+        tops: r.tops.islands().shape,
+        bridges: r.bridges.islands(),
+        directed: list(r.directed, r.directed_count).to_vec(),
+        width: r.width,
+        thick: r.thick,
+        overhangs: r.overhangs != 0,
+        wall_width: list(r.wall_width, walls.ends.len()).to_vec(),
+        walls,
+        all_walls: r.all_walls.islands().shape,
+        loose: r.loose.islands().shape,
+        nozzle: r.nozzle,
+        bridge_width: r.bridge_width,
+    };
+    if let Some(l) = (*s).levels.last_mut() {
+        l.regions.push(new);
+    }
+}
+#[repr(C)]
+pub struct FastSupportLayer {
+    z: f64,
+    bottom: f64,
+    height: f64,
+    kind: i32,
+    /// The layers of the object that it touches, or -1
+    above: i32,
+    below: i32,
+    bridging: i32,
+    area: Lines,
+    /// Null where there is none
+    more: [*const Lines; 3],
+}
+/// Outlines or lines that Rust keeps
+#[repr(C)]
+pub struct Lines {
+    points: *const Pt,
+    ends: *const u32,
+    count: usize,
+}
+fn lines(s: &Shape) -> Lines {
+    Lines { points: s.points.as_ptr(), ends: s.ends.as_ptr(), count: s.ends.len() }
+}
+type TakeSupport = extern "C" fn(*mut c_void, i32, *const FastSupportLayer);
+/// Gives three lists of layers: what touches overhangs from below, what stands on the object, and what is in between.
+///
+/// # Safety
+/// `s` has to be from `fast_supports_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_supports_make(
+    s: *const Supported,
+    set: *const supports::Settings,
+    take: TakeSupport,
+    ctx: *mut c_void,
+) {
+    let all = Supports::new(&*set, &(*s).levels).make();
+    for (i, layers) in (0..).zip(&all) {
+        for l in layers {
+            let some = [&l.contact, &l.overhang, &l.enforced].map(|s| s.as_ref().map(lines));
+            let out = FastSupportLayer {
+                z: l.z,
+                bottom: l.bottom,
+                height: l.height,
+                kind: l.kind,
+                above: l.above.map_or(-1, |k| k as i32),
+                below: l.below.map_or(-1, |k| k as i32),
+                bridging: l.bridging as i32,
+                area: lines(&l.area),
+                more: some.each_ref().map(|s| s.as_ref().map_or(std::ptr::null(), |s| s as *const Lines)),
+            };
+            take(ctx, i, &out);
+        }
+    }
 }
