@@ -287,6 +287,36 @@ double         fast_rise_at(const FastRise *r, double far);
 void           fast_sliced(const FastPoint *way, size_t count, const double *places, size_t more, void (*take)(void *, FastPoint, double), void *ctx);
 void           fast_lifted(const FastObstacles *o, const FastPoint *way, size_t count, double z, FastPoint origin, const FastLift *set, void (*take)(void *, const int32_t (*)[3], size_t), void *ctx);
 
+// Writes G-code: see crates/prusa-fast/src/export.rs. First a print, its objects and their layers, packed as print.rs reads them, then
+// `fast_export_ready`. `fast_export_fit` can be called by several threads at once, all else by one at a time.
+struct FastExport;
+struct FastText { const char *text; size_t length; };
+struct FastVar { FastText name; int32_t kind, count; double value; };
+struct FastState { double at[3], (*nozzles)[5]; size_t count; };
+struct FastHost {
+    void *ctx;
+    int32_t (*code)(void *ctx, FastText name, FastText text, uint32_t nozzle, const FastVar *vars, size_t count, FastState *state, void *to);
+    void (*failed)(void *ctx, FastText name, FastText why);
+    void (*set)(void *ctx, FastText name, int32_t value);
+    void (*warn)(void *ctx, int32_t critical, FastText text);
+};
+struct FastMade { size_t id; int32_t spiral, flush; };
+struct FastTotals { double filament, volume, weight, cost, tower_filament, tower_weight, tower_cost, highest; };
+typedef void (*FastTakeText)(void *, const char *, size_t);
+typedef void (*FastTakePiece)(void *, int32_t replace, const char *, size_t);
+void        fast_give(void *to, const char *text, size_t length);
+FastExport *fast_export_new(const uint8_t *data, size_t length, const FastHost *host);
+void        fast_export_free(FastExport *e);
+void        fast_export_add(FastExport *e, int32_t layer, const uint8_t *data, size_t length);
+int32_t     fast_export_ready(FastExport *e, FastTakeText wrong, void *why);
+void        fast_export_begin(const FastExport *e, uint32_t layers, FastTakePiece take, void *ctx);
+int32_t     fast_export_start(const FastExport *e, size_t run, FastTakePiece take, void *ctx, FastTakeText wrong, void *why);
+void        fast_export_at(const FastExport *e, double *at);
+void        fast_export_fit(const FastExport *e, size_t run, size_t layer);
+int32_t     fast_export_layer(const FastExport *e, size_t run, size_t layer, FastMade *made, FastTakeText take, void *ctx);
+int32_t     fast_export_end(const FastExport *e, int32_t plain, FastTotals *totals, FastTakePiece take, void *ctx, FastTakeText wrong, void *why);
+void        fast_export_json(const FastExport *e, FastTakeText take, void *ctx);
+
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);
 // The same for what all printers of a set have in common

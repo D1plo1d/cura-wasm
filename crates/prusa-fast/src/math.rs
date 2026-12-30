@@ -14,6 +14,7 @@ mod c {
         pub fn sinf(x: f32) -> f32;
         pub fn cosf(x: f32) -> f32;
         pub fn tanf(x: f32) -> f32;
+        pub fn asinf(x: f32) -> f32;
     }
 }
 macro_rules! of_c {
@@ -25,4 +26,4 @@ macro_rules! of_c {
     };
 }
 of_c!(f64: sin(x), cos(x), tan(x), asin(x), acos(x), atan(x), atan2(y, x), hypot(x, y));
-of_c!(f32: sinf(x), cosf(x), tanf(x));
+of_c!(f32: sinf(x), cosf(x), tanf(x), asinf(x));

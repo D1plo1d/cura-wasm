@@ -68,6 +68,21 @@ index 4b52f7e..8a8d22a 100644
  
  void ExPolygon::medial_axis(double min_width, double max_width, Polylines* polylines) const
  {
+diff --git a/src/libslic3r/GCode.hpp b/src/libslic3r/GCode.hpp
+index 3367fac..6514a66 100644
+--- a/src/libslic3r/GCode.hpp
++++ b/src/libslic3r/GCode.hpp
+@@ -113,6 +113,10 @@ public:
+     // throws std::runtime_exception on error,
+     // throws CanceledException through print->throw_if_canceled().
+     void            do_export(Print* print, const char* path, GCodeProcessorResult* result = nullptr, ThumbnailsGeneratorCallback thumbnail_cb = nullptr);
++#ifdef COMPARE
++    void            old_do_export(Print* print, const char* path, GCodeProcessorResult* result, ThumbnailsGeneratorCallback thumbnail_cb);
++#endif
++    friend struct GCodeInRust;
+ 
+     // Exported for the helper classes (OozePrevention, Wipe) and for the Perl binding for unit tests.
+     const Vec2d&    origin() const { return m_origin; }
 diff --git a/src/libslic3r/GCode/AvoidCrossingPerimeters.hpp b/src/libslic3r/GCode/AvoidCrossingPerimeters.hpp
 index 6db5e3e..fb6f1be 100644
 --- a/src/libslic3r/GCode/AvoidCrossingPerimeters.hpp

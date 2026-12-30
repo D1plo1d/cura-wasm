@@ -85,10 +85,11 @@ set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorit
     ${L}/Fill/FillRectilinear.cpp ${L}/Fill/FillGyroid.cpp ${L}/Fill/FillHoneycomb.cpp ${L}/Fill/Fill3DHoneycomb.cpp ${L}/Fill/FillPlanePath.cpp ${L}/Fill/FillLine.cpp ${L}/Fill/FillConcentric.cpp ${L}/Fill/FillEnsuring.cpp ${L}/Fill/FillAdaptive.cpp
     ${LIGHTNING} ${ARACHNE} ${WALLS} ${L}/MultiMaterialSegmentation.cpp ${VORONOI} ${BEAMS} ${L}/GCode/GCodeProcessor.cpp ${L}/GCode/WipeTower.cpp ${L}/Brim.cpp
     ${L}/Support/SupportCommon.cpp ${L}/Support/TreeSupport.cpp ${L}/Support/TreeSupportCommon.cpp ${L}/Support/OrganicSupport.cpp ${L}/Support/TreeModelVolumes.cpp
-    ${SEAMS} ${L}/ShortEdgeCollapse.cpp ${L}/TriangleSetSampling.cpp)
+    ${SEAMS} ${L}/ShortEdgeCollapse.cpp ${L}/TriangleSetSampling.cpp
+    ${L}/GCode/Wipe.cpp ${L}/GCode/SmoothPath.cpp ${L}/GCode/ExtrusionOrder.cpp ${L}/GCode/SeamScarf.cpp ${L}/GCode/WipeTowerIntegration.cpp)
 # With COMPARE these are inside of what stands for them.
 list(REMOVE_ITEM CORE ${L}/Support/SupportMaterial.cpp ${L}/GCode/CoolingBuffer.cpp ${L}/GCode/PressureEqualizer.cpp ${L}/GCode/SpiralVase.cpp ${L}/GCode/FindReplace.cpp ${L}/GCode/SeamPlacer.cpp
-    ${L}/GCode/AvoidCrossingPerimeters.cpp ${L}/GCode/RetractWhenCrossingPerimeters.cpp ${L}/GCode/Travels.cpp ${L}/JumpPointSearch.cpp)
+    ${L}/GCode/AvoidCrossingPerimeters.cpp ${L}/GCode/RetractWhenCrossingPerimeters.cpp ${L}/GCode/Travels.cpp ${L}/JumpPointSearch.cpp ${L}/GCode.cpp)
 if(COMPARE)
     add_compile_definitions(COMPARE)
     set_source_files_properties(${L}/TriangleMeshSlicer.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "slice_mesh=old_slice_mesh;slice_mesh_ex=old_slice_mesh_ex;slice_mesh_slabs=old_slice_mesh_slabs;project_mesh=old_project_mesh")
@@ -119,9 +120,10 @@ if(COMPARE)
 else()
     list(REMOVE_ITEM CORE ${IN_RUST})
 endif()
-add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp src/seams_in_rust.cpp src/ways_in_rust.cpp)
+add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp src/seams_in_rust.cpp src/export_in_rust.cpp)
 if(COMPARE)
-    target_sources(core PRIVATE src/clipper_old.cpp src/estimate_old.cpp)
+    # Those of ways are only called by the C++ that wrote G-code.
+    target_sources(core PRIVATE src/clipper_old.cpp src/estimate_old.cpp src/ways_in_rust.cpp)
     set_source_files_properties(src/clipper_old.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "OLD_CLIPPER=\"${P}/src/clipper/clipper.cpp\"")
 endif()
 target_precompile_headers(core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${L}/pchheader.hpp>")
