@@ -98,6 +98,11 @@ impl Mixed {
         let (id, parts) = (s.size(), s.list(part));
         Mixed { id, parts, fade: s.flag().then(|| Fade { from: maybe(s), to: maybe(s), stops: s.list(part) }) }
     }
+    /// `expand_virtual_extruders`: all filaments it can be
+    pub fn used(&self) -> impl Iterator<Item = usize> + '_ {
+        let of = |p: &(usize, f64)| p.0;
+        self.fade.as_ref().map_or(&self.parts, |f| &f.stops).iter().map(of)
+    }
     /// Which filament each layer gets, or 0 for the mixed one itself. `used`: in which layers it is
     pub fn layers(&self, z: &[f64], used: impl Fn(usize) -> bool) -> Vec<usize> {
         if let Some(f) = &self.fade {

@@ -8,10 +8,9 @@ This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/
 | `prusa/patches/nothing-kept.patch` | A print keeps nothing for the next one: PrusaSlicer has values that stay as the first print of the program had them |
 | `prusa/patches/same-each-time.patch` | Where the original gives something else each time, one of its answers, always the same (below) |
 | `prusa/patches/faster.patch`, `patches/boost` | Calls to the parts in Rust, and the same results sooner: what nothing asks for is left out, and results that come up again are looked up |
-| `crates/prusa-fast` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them, and `prusa/src/in_rust.cpp` stands for files that are Rust as a whole |
+| `crates/prusa-fast` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them. `process_in_rust.cpp` hands a print over, `export_in_rust.cpp` has its G-code written |
 | `prusa/shim/tbb*` | One pool of threads for all prints in place of oneTBB |
 | `prusa/shim/clipper` | Clipper's names for C++, with the work done in Rust |
-| `prusa/shim/memo.h` | Where results are kept, under all that goes into them |
 | `prusa/shim/wasm` | GCC's sorting, hash tables and random numbers, whose order ends up in the G-code |
 | `prusa/libm` | glibc's sine, power and so on, taken from its source: other libraries differ in the last digit, and a corner then goes to another micron |
 | `prusa/src` | What the page calls: printers and profiles, models, painting, several printers at once, the list of settings |
@@ -23,6 +22,7 @@ All of it is to become Rust, one piece after the other: [rust.md](rust.md) has t
 | | |
 |---|---|
 | `clipper.rs`, `offset.rs` | Clipper: cutting, joining and offsetting outlines. `prusa/shim/clipper` gives the C++ that is left what it used to get from the original |
+| `whole.rs`, `object.rs`, `print.rs` | A print from its models to all that G-code is made from, an object with its layers, and a print as those who write G-code see it |
 | `diagram.rs`, `vendor/boostvoronoi` | The Voronoi diagram of an outline, and whether it is sound. Where it is not, the outline is turned a little and tried again |
 | `arachne.rs`, `beading.rs`, `walls.rs`, `variable.rs` | From an outline to walls whose width changes, and rings of those as infill: PrusaSlicer's `WallToolPaths` |
 | `perimeters.rs`, `nested.rs`, `medial.rs`, `fuzzy.rs`, `pieces.rs` | The walls of a layer: which there are and in which order, thin ones and gaps, those over air, and rough ones |

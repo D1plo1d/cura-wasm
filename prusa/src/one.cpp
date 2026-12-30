@@ -16,6 +16,7 @@
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/OBJ.hpp"
 #include "libslic3r/Print.hpp"
+#include "process_in_rust.h"
 
 namespace prusa {
 using namespace Slic3r;
@@ -311,14 +312,28 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
     if (print.empty())
         throw std::runtime_error("Nothing to print.");
 
+#ifndef COMPARE
+    std::unique_ptr<WholeInRust> whole;
+#endif
     try {
+#ifdef COMPARE
         print.process();
+#else
+        whole = std::make_unique<WholeInRust>(print);
+#endif
     } catch (const CanceledException &) { throw std::runtime_error("Stopped."); }
     const auto write = [&] {
         GCodeProcessorResult result;
         const std::string    path = own_path(".gcode");
         try {
+#ifdef COMPARE
             print.export_gcode(path, &result, [](const ThumbnailsParams &) { return ThumbnailsList(); });
+            for (const auto &object : print.objects()) made.layers = std::max(made.layers, object->layer_count());
+#else
+            export_in_rust(print, *whole, path, result);
+            made.layers = fast_whole_told(whole->held).tallest;
+            whole.reset();
+#endif
         } catch (const CanceledException &) {
             std::remove(path.c_str());
             throw std::runtime_error("Stopped.");
@@ -341,8 +356,6 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
         made.time     = result.print_statistics.modes[0].time;
         made.filament = all.total_used_filament;
         made.grams    = all.total_weight;
-        for (const auto &object : print.objects())
-            made.layers = std::max(made.layers, object->layer_count());
         if (with_preview)
             preview(made, result, room.bed_center());
         owned.reset();

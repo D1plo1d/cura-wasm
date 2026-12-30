@@ -160,8 +160,7 @@ pub type Span = std::ops::Range<usize>;
 /// `LayerIsland`
 #[derive(Clone, Debug, PartialEq)]
 pub struct Island {
-    /// Where its outline begins
-    pub start: Pt,
+    pub outline: Islands,
     pub region: usize,
     pub walls: Span,
     pub gaps: Span,
@@ -226,6 +225,13 @@ impl Heap {
     }
 }
 
+fn nozzle_of(r: &OfRegion, what: For) -> i32 {
+    match what {
+        For::Outer | For::Inner => r.perimeter_extruder,
+        For::Sparse => r.infill_extruder,
+        For::Solid | For::Top => r.solid_infill_extruder,
+    }
+}
 impl Source<'_> {
     pub fn read<'a>(s: &mut Stream, meshes: &[Mesh<'a>]) -> Source<'a> {
         let fixed = Arc::new(Fixed::new(&Table::read(s)));
@@ -284,16 +290,33 @@ impl Source<'_> {
     }
     /// `PrintRegion::extruder`, from 1
     pub fn nozzle(&self, region: usize, what: For) -> i32 {
+        nozzle_of(&self.regions[region], what)
+    }
+    /// `collect_object_printing_extruders`: which nozzles print a region, from 0
+    pub fn nozzles_of(&self, region: usize, brim: bool) -> Vec<usize> {
         let r = &self.regions[region];
-        match what {
-            For::Outer | For::Inner => r.perimeter_extruder,
-            For::Sparse => r.infill_extruder,
-            For::Solid | For::Top => r.solid_infill_extruder,
+        let count = self.fixed.nozzle_diameter.0.len();
+        let mut out = vec![];
+        for (yes, n) in [
+            (r.perimeters > 0 || brim, r.perimeter_extruder),
+            (r.fill_density > 0.0, r.infill_extruder),
+            (r.top_solid_layers > 0 || r.bottom_solid_layers > 0, r.solid_infill_extruder),
+        ] {
+            let n = n.max(0) as usize;
+            match self.filaments.iter().find(|m| m.id == n && n > count) {
+                _ if !yes => {}
+                Some(m) => out.extend(m.used().map(|n| n - 1)),
+                None => out.push(Some(n.saturating_sub(1)).filter(|n| *n < count).unwrap_or(0)),
+            }
         }
+        out
+    }
+    pub fn flow(&self, region: usize, what: For, height: f64, first: bool) -> Result<Flow, TooThin> {
+        self.flow_of(&self.regions[region], what, height, first)
     }
     /// `PrintRegion::flow`
-    pub fn flow(&self, region: usize, what: For, height: f64, first: bool) -> Result<Flow, TooThin> {
-        let (f, r) = (&self.fixed, &self.regions[region]);
+    pub fn flow_of(&self, r: &OfRegion, what: For, height: f64, first: bool) -> Result<Flow, TooThin> {
+        let f = &self.fixed;
         let mut width = match what {
             _ if first && f.first_layer_extrusion_width.value > 0.0 => f.first_layer_extrusion_width,
             For::Outer => r.external_perimeter_extrusion_width,
@@ -305,7 +328,7 @@ impl Source<'_> {
         if width.value == 0.0 {
             width = self.set.extrusion_width;
         }
-        let nozzle = *f.nozzle_diameter.at((self.nozzle(region, what) as usize).wrapping_sub(1)) as f32;
+        let nozzle = *f.nozzle_diameter.at((nozzle_of(r, what) as usize).wrapping_sub(1)) as f32;
         let height = height as f32;
         let wide = if !width.percent && width.value == 0.0 {
             if what == For::Top {
@@ -1046,7 +1069,7 @@ impl Object<'_> {
                     out.islands(&p.shared);
                 }
                 for i in l.islands.iter().flatten() {
-                    out.point(i.start);
+                    out.point(i.outline.shape.points[0]);
                     out.size(i.region);
                     out.span(&i.walls);
                     out.span(&i.gaps);

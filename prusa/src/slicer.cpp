@@ -1,4 +1,3 @@
-#include <memo.h>
 #include "fast_more.h"
 #include "slicer.hpp"
 
@@ -255,18 +254,11 @@ json Slicer::slice(const json &job)
     std::vector<size_t> group; // How many of the same layers are still to come, with each in line
     const auto layers = [&](size_t at) { const std::string &s = alike[line[at]]; size_t p = 0; for (int k = 0; k < 5 && p != s.npos; ++k) p = s.find('/', p + 1); return s.substr(0, p); };
     for (size_t at = 0; at < line.size(); ++at) group.push_back(at > 0 && layers(at) == layers(at - 1) ? 1 : at + 1 < line.size() && layers(at) == layers(at + 1) ? 2 : 0);
-    const auto tell = [] {
-        if (!memo::store.on() || !std::getenv("TELL")) return;
-        for (unsigned k = 0; k < memo::store.KINDS; ++k)
-            if (memo::store.new_ones(k)) std::fprintf(stderr, "%u: %zu found, %zu new\n", k, memo::store.again(k), memo::store.new_ones(k));
-        std::fprintf(stderr, "%zu kB\n", memo::store.bytes() / 1000);
-    };
     if (tasks.size() > 1) fast_memo_lasting(MOST_KEPT / 4);
     std::function<void(size_t)> from = [&](size_t at) {
         for (bool next = false; at < tasks.size() && !next; ++at) {
             // 2: the first of some, 1: one more of them, 0: one of its own kind
-            tell();
-            if (group[at] == 2) { memo::store.open(MOST_KEPT); fast_memo(MOST_KEPT / 2); } else if (group[at] == 0) { memo::store.close(); fast_memo(0); }
+            if (group[at] == 2) fast_memo(MOST_KEPT / 2); else if (group[at] == 0) fast_memo(0);
             const size_t i = line[at];
             Task &t = tasks[i];
             try {
@@ -296,8 +288,6 @@ json Slicer::slice(const json &job)
         }
     };
     from(0);
-    tell();
-    memo::store.close();
     fast_memo(0);
     fast_memo_lasting(0);
 

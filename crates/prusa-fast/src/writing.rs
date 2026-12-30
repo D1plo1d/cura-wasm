@@ -13,7 +13,6 @@ use crate::ops::Islands;
 use crate::plastic::{length, role, How};
 use crate::print::{around, as_a, is, Layer, Print, SKIRT};
 use crate::rows::scale;
-use crate::seams::{Loop, ScarfHow, Seam};
 use crate::surfaces::with;
 use crate::text::general;
 use crate::walls::Shape;
@@ -45,7 +44,6 @@ pub trait Host: Sync {
     /// A value for all that come after
     fn set(&self, name: &str, value: i32);
     fn warn(&self, critical: bool, text: &str);
-    fn seam(&self, seams: usize, layer: usize, l: &Loop, how: &ScarfHow, last: Pt) -> Seam;
 }
 
 /// `GCodeExtrusionRole`

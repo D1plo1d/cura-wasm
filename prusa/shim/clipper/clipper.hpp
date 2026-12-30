@@ -13,7 +13,6 @@
 #include <oneapi/tbb/scalable_allocator.h>
 
 #include <fast.h>
-#include <memo.h>
 
 #ifdef CLIPPERLIB_NAMESPACE_PREFIX
 namespace CLIPPERLIB_NAMESPACE_PREFIX {
@@ -89,9 +88,7 @@ public:
     int    Total() const;
     // If there is just one outline that nothing is around, what is in it takes its place. Else nothing stays.
     void   RemoveOutermostPolygon();
-    void   CopyTo(PolyTree &to) const;
     void   Take(const Found &found);
-    size_t Bytes() const;
 
 private:
     PolyTree(const PolyTree &)            = delete;
@@ -139,10 +136,6 @@ private:
     std::vector<FastPath> m_paths;
     std::vector<IntPoint> m_points;
     bool                  m_preserve_collinear = false, m_reverse = false, m_strict = false;
-    // For results that are known already. Whether to look is settled with the first path, as other threads may open or close
-    // the store at any time.
-    memo::Key m_added{1};
-    enum { lUnsettled, lYes, lNo } m_look = lUnsettled;
 };
 #ifdef CLIPPERLIB_USE_XYZ
 using ZFillCallback = Clipper::Fill;
@@ -162,7 +155,6 @@ public:
     double MiterLimit, ArcTolerance, ShortestEdgeLength;
 
 private:
-    bool  Known(int kind, double delta, memo::Key &key) const;
     Found Run(double delta, bool tree) const;
 
     std::vector<FastLine> m_lines;

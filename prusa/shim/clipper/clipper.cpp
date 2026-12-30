@@ -32,22 +32,6 @@ void PolyTree::RemoveOutermostPolygon()
     } else
         Clear();
 }
-void PolyTree::CopyTo(PolyTree &to) const
-{
-    to.Clear();
-    to.AllNodes.reserve(AllNodes.size());
-    for (const PolyNode &n : AllNodes) {
-        to.AllNodes.emplace_back();
-        to.AllNodes.back().Contour  = n.Contour;
-        to.AllNodes.back().m_IsOpen = n.m_IsOpen;
-    }
-    const auto put = [&](const PolyNode &from, PolyNode &at) {
-        at.Childs.reserve(from.Childs.size());
-        for (const PolyNode *c : from.Childs) at.AddChild(to.AllNodes[c - AllNodes.data()]);
-    };
-    for (size_t i = 0; i < AllNodes.size(); ++i) put(AllNodes[i], to.AllNodes[i]);
-    put(*this, to);
-}
 void PolyTree::Take(const Found &found)
 {
     Clear();
@@ -60,12 +44,6 @@ void PolyTree::Take(const Found &found)
     }
     for (uint32_t i = 0; i < found.count; ++i)
         (found.heads[i].parent < 0 ? static_cast<PolyNode &>(*this) : AllNodes[found.heads[i].parent]).AddChild(AllNodes[i]);
-}
-size_t PolyTree::Bytes() const
-{
-    size_t n = sizeof(*this);
-    for (const PolyNode &p : AllNodes) n += sizeof(p) + p.Contour.capacity() * sizeof(IntPoint) + p.Childs.capacity() * sizeof(void *);
-    return n;
 }
 static void take(const Found &found, Paths &to)
 {
@@ -105,14 +83,6 @@ int PointInPolygon(const IntPoint &pt, const Path &path) { return fast_inside(re
 
 bool Clipper::AddPath(const Path &path, PolyType kind, bool closed)
 {
-#ifdef CLIPPERLIB_USE_XYZ
-    m_look = lNo;
-#endif
-    if (m_look == lUnsettled) m_look = memo::store.on() ? lYes : lNo;
-    if (m_look == lYes) {
-        m_added.word(uint64_t(kind) * 4 + closed * 2 + m_preserve_collinear);
-        m_added.list(path);
-    }
     m_paths.push_back({int32_t(kind), closed, m_preserve_collinear, uint32_t(path.size())});
     m_points.insert(m_points.end(), path.begin(), path.end());
     return !path.empty();
@@ -121,8 +91,6 @@ void Clipper::Clear()
 {
     m_paths.clear();
     m_points.clear();
-    m_added = memo::Key{1};
-    m_look  = lUnsettled;
 }
 Found Clipper::Run(ClipType what, PolyFillType subject, PolyFillType clip, bool tree)
 {
@@ -153,58 +121,24 @@ Found Clipper::Run(ClipType what, PolyFillType subject, PolyFillType clip, bool 
 #ifndef CLIPPERLIB_USE_XYZ
 IntRect Clipper::GetBounds()
 {
-    memo::Key key = m_added;
-    if (m_look == lYes) {
-        key.word(10);
-        if (const auto known = memo::store.find<IntRect>(key.done())) return *known;
-    }
     int32_t at[4];
     fast_bounds(dots(m_points), m_paths.data(), m_paths.size(), at);
-    const IntRect r{at[0], at[1], at[2], at[3]};
-    if (m_look == lYes) memo::store.keep<IntRect>(key.done(), std::make_shared<const IntRect>(r), sizeof(r));
-    return r;
-}
-static size_t bytes(const Paths &paths)
-{
-    size_t n = sizeof(paths) + paths.capacity() * sizeof(Path);
-    for (const Path &p : paths) n += p.capacity() * sizeof(IntPoint);
-    return n;
+    return {at[0], at[1], at[2], at[3]};
 }
 #endif
 bool Clipper::Execute(ClipType what, Paths &solution, PolyFillType subject, PolyFillType clip)
 {
     solution.clear();
-    // Shapes of a few points are done faster than looked up.
-    const bool look = m_look == lYes && m_points.size() > 12;
-    memo::Key  key  = m_added;
-    if (look) {
-        key.numbers(2, what, subject, clip, m_reverse, m_strict);
-        if (const auto known = memo::store.find<Paths>(key.done())) { solution = *known; return true; }
-    }
     for (const FastPath &p : m_paths)
         if (!p.closed && p.points > 1) throw clipperException("Error: PolyTree struct is needed for open path clipping.");
     const Found found = Run(what, subject, clip, false);
     take(found, solution);
-#ifndef CLIPPERLIB_USE_XYZ
-    if (found.fine && look) memo::store.keep<Paths>(key.done(), std::make_shared<const Paths>(solution), bytes(solution));
-#endif
     return found.fine;
 }
 bool Clipper::Execute(ClipType what, PolyTree &solution, PolyFillType subject, PolyFillType clip)
 {
-    const bool look = m_look == lYes && m_points.size() > 12;
-    memo::Key  key  = m_added;
-    if (look) {
-        key.numbers(3, what, subject, clip, m_reverse, m_strict);
-        if (const auto known = memo::store.find<PolyTree>(key.done())) { known->CopyTo(solution); return true; }
-    }
     const Found found = Run(what, subject, clip, true);
     if (found.fine) solution.Take(found);
-    if (found.fine && look) {
-        auto kept = std::make_shared<PolyTree>();
-        solution.CopyTo(*kept);
-        memo::store.keep<PolyTree>(key.done(), kept, kept->Bytes());
-    }
     return found.fine;
 }
 
@@ -244,14 +178,6 @@ void ClipperOffset::AddPath(const Path &path, JoinType join, EndType end)
         m_low    = low;
     }
 }
-bool ClipperOffset::Known(int kind, double delta, memo::Key &key) const
-{
-    if (!memo::store.on()) return false;
-    for (const FastLine &l : m_lines) key.numbers(l.corner, l.end, l.points);
-    key.list(m_points);
-    key.numbers(kind, delta, MiterLimit, ArcTolerance, m_lowest);
-    return m_points.size() > 6;
-}
 Found ClipperOffset::Run(double delta, bool tree) const
 {
     const Found found = fast_offset(dots(m_points), m_lines.data(), m_lines.size(), m_lowest, delta, MiterLimit, ArcTolerance, tree);
@@ -260,28 +186,14 @@ Found ClipperOffset::Run(double delta, bool tree) const
 #endif
     return found;
 }
-void ClipperOffset::Execute(Paths &solution, double delta)
-{
-    memo::Key  key{4};
-    const bool look = Known(4, delta, key);
-    if (look) if (const auto known = memo::store.find<Paths>(key.done())) { solution = *known; return; }
-    take(Run(delta, false), solution);
-    if (look) memo::store.keep<Paths>(key.done(), std::make_shared<const Paths>(solution), bytes(solution));
-}
+void ClipperOffset::Execute(Paths &solution, double delta) { take(Run(delta, false), solution); }
 void ClipperOffset::Execute(PolyTree &solution, double delta)
 {
-    memo::Key  key{5};
-    const bool look = Known(5, delta, key);
-    if (look) if (const auto known = memo::store.find<PolyTree>(key.done())) { known->CopyTo(solution); return; }
     solution.Clear();
     const Found found = Run(delta, true);
     if (found.fine) solution.Take(found);
     // The frame around it
     if (delta <= 0) solution.RemoveOutermostPolygon();
-    if (!look) return;
-    auto kept = std::make_shared<PolyTree>();
-    solution.CopyTo(*kept);
-    memo::store.keep<PolyTree>(key.done(), kept, kept->Bytes());
 }
 #endif
 

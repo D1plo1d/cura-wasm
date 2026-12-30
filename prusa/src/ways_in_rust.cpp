@@ -39,7 +39,7 @@ namespace Slic3r {
 template<class T, void (*FREE)(T *), class OLD> struct Held {
     T *fast;
 #ifdef COMPARE
-    OLD old;
+    OLD old{};
 #endif
     explicit Held(T *fast) : fast(fast) {}
     Held(const Held &) = delete;

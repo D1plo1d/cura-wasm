@@ -51,7 +51,8 @@ struct Bytes {
             text(key);
             std::vector<std::string> texts;
             switch (o->type()) {
-            case coFloat: case coPercent: size(1), number(o->getFloat()); break;
+            case coFloat: size(1), number(o->getFloat()); break;
+            case coPercent: size(1), number(o->getFloat(), true); break;
             case coInt: case coEnum: size(1), number(o->getInt()); break;
             case coBool: size(1), number(o->getBool()); break;
             case coFloatOrPercent: { const auto *v = static_cast<const ConfigOptionFloatOrPercent *>(o); size(1), number(v->value, v->percent); break; }

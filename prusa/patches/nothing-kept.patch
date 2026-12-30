@@ -266,10 +266,10 @@ index a725317..599da4f 100644
  	friend class cereal::access;
  	friend class Slic3r::UndoRedo::StackImpl;
 diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
-index 1b75bf9..76d8c6c 100644
+index 1b75bf9..cb8d33f 100644
 --- a/src/libslic3r/Print.cpp
 +++ b/src/libslic3r/Print.cpp
-@@ -903,10 +903,22 @@ void Print::auto_assign_extruders(ModelObject* model_object) const
+@@ -903,10 +903,31 @@ void Print::auto_assign_extruders(ModelObject* model_object) const
      }
  }
  
@@ -284,16 +284,25 @@ index 1b75bf9..76d8c6c 100644
 +    return 0.f;
 +}
 +
++#ifdef COMPARE
++// Has Rust make the same objects, and compares them.
++void compare_objects(Print &print);
++#endif
++
++#ifdef COMPARE
  // Slicing process, running at a background thread.
  void Print::process()
  {
 -    name_tbb_thread_pool_threads_set_locale();
++#ifdef COMPARE
++    compare_objects(*this);
++#endif
 +    // name_tbb_thread_pool_threads_set_locale() holds every thread until all are there, which never happens with several
 +    // prints at once. There is only the C locale here.
  
      BOOST_LOG_TRIVIAL(info) << "Starting the slicing process." << log_memory_info();
  
-@@ -919,20 +931,16 @@ void Print::process()
+@@ -919,20 +940,16 @@ void Print::process()
      }, tbb::simple_partitioner());
  
      // The following step writes to m_shared_regions, it should not run in parallel.
@@ -318,7 +327,7 @@ index 1b75bf9..76d8c6c 100644
  
      if (this->set_started(psWipeTower)) {
          m_wipe_tower_data.clear();
-@@ -989,13 +997,7 @@ void Print::process()
+@@ -989,13 +1006,7 @@ void Print::process()
          m_wipe_tower_data.position = model().wipe_tower().position;
          m_wipe_tower_data.rotation_angle = model().wipe_tower().rotation;
      }
@@ -333,7 +342,7 @@ index 1b75bf9..76d8c6c 100644
  
      BOOST_LOG_TRIVIAL(info) << "Slicing process finished." << log_memory_info();
  }
-@@ -1091,8 +1093,6 @@ void Print::_make_skirt()
+@@ -1091,8 +1102,6 @@ void Print::_make_skirt()
          return;
      
      this->throw_if_canceled();
@@ -342,7 +351,7 @@ index 1b75bf9..76d8c6c 100644
      // Skirt may be printed on several layers, having distinct layer heights,
      // but loops must be aligned so can't vary width/spacing
      // TODO: use each extruder's own flow
-@@ -1118,6 +1118,13 @@ void Print::_make_skirt()
+@@ -1118,6 +1127,13 @@ void Print::_make_skirt()
      if (this->has_infinite_skirt() && n_skirts == 0)
          n_skirts = 1;
  
@@ -356,7 +365,7 @@ index 1b75bf9..76d8c6c 100644
      // Initial offset of the brim inner edge from the object (possible with a support & raft).
      // The skirt will touch the brim if the brim is extruded.
      auto   distance = float(scale_(m_config.skirt_distance.value - spacing/2.));
-@@ -1174,6 +1181,8 @@ void Print::_make_skirt()
+@@ -1174,6 +1190,8 @@ void Print::_make_skirt()
      // Remember the outer edge of the last skirt line extruded as m_skirt_convex_hull.
      for (Polygon &poly : offset(convex_hull, distance + 0.5f * float(scale_(spacing)), ClipperLib::jtRound, float(scale_(0.1))))
          append(m_skirt_convex_hull, std::move(poly.points));
@@ -365,10 +374,11 @@ index 1b75bf9..76d8c6c 100644
  }
  
  
-@@ -1241,158 +1250,6 @@ void Print::finalize_first_layer_convex_hull()
+@@ -1240,158 +1258,10 @@ void Print::finalize_first_layer_convex_hull()
+     append(m_first_layer_convex_hull.points, this->first_layer_wipe_tower_corners());
      m_first_layer_convex_hull = Geometry::convex_hull(m_first_layer_convex_hull.points);
  }
- 
+-
 -void Print::alert_when_supports_needed()
 -{
 -    if (this->set_started(psAlertWhenSupportsNeeded)) {
@@ -520,12 +530,31 @@ index 1b75bf9..76d8c6c 100644
 -        this->set_done(psAlertWhenSupportsNeeded);
 -    }
 -}
--
++#else
++// All of it is in Rust: see prusa/src/process_in_rust.cpp.
++void Print::process() {}
++#endif
+ 
  // Wipe tower support.
  bool Print::has_wipe_tower() const
+@@ -1402,6 +1272,7 @@ bool Print::has_wipe_tower() const
+         m_config.nozzle_diameter.values.size() > 1;
+ }
+ 
++#ifdef COMPARE
+ const WipeTowerData& Print::wipe_tower_data(size_t extruders_cnt) const
  {
+     // If the wipe tower wasn't created yet, make sure the depth and brim_width members are set to default.
+@@ -1571,6 +1442,7 @@ void Print::_make_wipe_tower()
+     m_wipe_tower_data.first_layer_height = config().first_layer_height;
+     m_wipe_tower_data.cone_angle = config().wipe_tower_cone_angle;
+ }
++#endif
+ 
+ // Generate a recommended G-code output file name based on the format template, default extension, and template parameters
+ // (timestamps, object placeholders derived from the model, current placeholder prameters and print statistics.
 diff --git a/src/libslic3r/Print.hpp b/src/libslic3r/Print.hpp
-index 16081cf..6c22c01 100644
+index 16081cf..12351ba 100644
 --- a/src/libslic3r/Print.hpp
 +++ b/src/libslic3r/Print.hpp
 @@ -21,6 +21,7 @@
@@ -551,7 +580,27 @@ index 16081cf..6c22c01 100644
      void process_external_surfaces();
      void discover_vertical_shells();
      void bridge_over_infill();
-@@ -722,6 +731,10 @@ public:
+@@ -473,8 +482,10 @@ private:
+     // so that next call to make_perimeters() performs a union() before computing loops
+     bool                    				m_typed_slices = false;
+ 
++#ifdef COMPARE
+     std::pair<FillAdaptive::OctreePtr, FillAdaptive::OctreePtr> m_adaptive_fill_octrees;
+     FillLightning::GeneratorPtr m_lightning_generator;
++#endif
+ };
+ 
+ 
+@@ -715,13 +726,19 @@ public:
+     // If zero, then the print is empty and the print shall not be executed.
+     unsigned int                num_object_instances() const;
+ 
++#ifdef COMPARE
+     const ExtrusionEntityCollection& skirt() const { return m_skirt; }
+     const ExtrusionEntityCollection& brim() const { return m_brim; }
++#endif
+     // Convex hull of the 1st layer extrusions, for bed leveling and placing the initial purge line.
+     // It encompasses the object extrusions, support extrusions, skirt, brim, wipe tower.
      // It does NOT encompass user extrusions generated by custom G-code,
      // therefore it does NOT encompass the initial purge line.
      // It does NOT encompass MMU/MMU2 starting (wipe) areas.
@@ -562,7 +611,17 @@ index 16081cf..6c22c01 100644
      const Polygon&                   first_layer_convex_hull() const { return m_first_layer_convex_hull; }
  
      const PrintStatistics&      print_statistics() const { return m_print_statistics; }
-@@ -783,6 +796,7 @@ private:
+@@ -775,14 +792,17 @@ private:
+     FullSpectrum::VirtualExtruders          m_virtual_extruders;
+ 
+     // Ordered collections of extrusion paths to build skirt loops and brim.
++#ifdef COMPARE
+     ExtrusionEntityCollection               m_skirt;
+     ExtrusionEntityCollection               m_brim;
++#endif
+     // Convex hull of the 1st layer extrusions.
+     // It encompasses the object extrusions, support extrusions, skirt, brim, wipe tower.
+     // It does NOT encompass user extrusions generated by custom G-code,
      // therefore it does NOT encompass the initial purge line.
      // It does NOT encompass MMU/MMU2 starting (wipe) areas.
      Polygon                                 m_first_layer_convex_hull;
@@ -623,36 +682,10 @@ index a96a6ef..5a71d0c 100644
  
  } // namespace Slic3r
 diff --git a/src/libslic3r/PrintObjectSlice.cpp b/src/libslic3r/PrintObjectSlice.cpp
-index 2059589..968819e 100644
+index 2059589..078362b 100644
 --- a/src/libslic3r/PrintObjectSlice.cpp
 +++ b/src/libslic3r/PrintObjectSlice.cpp
-@@ -85,7 +85,25 @@ static std::vector<ExPolygons> slice_volume(
-             params2.trafo = params2.trafo * volume.get_matrix();
-             if (params2.trafo.rotation().determinant() < 0.)
-                 its_flip_triangles(its);
-+            memo::Key key(7);
-+            const bool look = memo::store.on();
-+            if (look) {
-+                key.list(its.vertices);
-+                key.list(its.indices);
-+                key.list(zs);
-+                key.bytes(params2.trafo.matrix().data(), 16 * sizeof(double));
-+                key.numbers(params2.mode, params2.slicing_mode_normal_below_layer, params2.mode_below, params2.closing_radius, params2.extra_offset, params2.resolution);
-+                if (const auto known = memo::store.find<std::vector<ExPolygons>>(key.done())) return *known;
-+            }
-             layers = slice_mesh_ex(its, zs, params2, throw_on_cancel_callback);
-+            if (look) {
-+                size_t bytes = 0;
-+                for (const ExPolygons &l : layers) {
-+                    bytes += sizeof(l);
-+                    for (const ExPolygon &e : l) bytes += sizeof(e) + e.holes.size() * sizeof(Polygon) + count_points(e) * sizeof(Point);
-+                }
-+                memo::store.keep(key.done(), std::make_shared<const std::vector<ExPolygons>>(layers), bytes);
-+            }
-             throw_on_cancel_callback();
-         }
-     }
-@@ -564,15 +582,7 @@ void PrintObject::slice()
+@@ -564,15 +564,7 @@ void PrintObject::slice()
                  layer.backup_untyped_slices();
              }
          });
@@ -669,7 +702,7 @@ index 2059589..968819e 100644
      if (m_layers.empty())
          throw Slic3r::SlicingError("No layers were detected. You might want to repair your STL file(s) or check their size or thickness and retry.\n");    
      this->set_done(posSlice);
-@@ -1004,7 +1014,7 @@ void PrintObject::slice_volumes()
+@@ -1004,7 +996,7 @@ void PrintObject::slice_volumes()
  	                    if (xy_compensation_scaled < 0.f || elfoot > 0.f) {
  	                        // Apply the negative XY compensation.
  	                        Polygons trimming;

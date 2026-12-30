@@ -65,6 +65,42 @@ pub enum Seams {
     Open(Vec<Vec<(Outline, Frame)>>),
 }
 const DETOUR: f64 = 1.0;
+/// An object with its seams
+pub struct Placed {
+    object: Object,
+    seams: Arc<Seams>,
+}
+impl Placed {
+    pub fn new(object: Object) -> Placed {
+        let seams = object.seams();
+        // What they were made from
+        let object = Object { layers: vec![], volumes: vec![], painted: Painted::default(), ..object };
+        Placed { object, seams }
+    }
+    pub fn place(&self, layer: usize, l: &Loop, how: &ScarfHow, last: Pt) -> Seam {
+        self.object.place(&self.seams, layer, l, how, last)
+    }
+    /// What was chosen for a layer, to compare
+    pub fn told(&self, layer: usize) -> Vec<Vec<f64>> {
+        let give = |spot: Option<&Spot>, o: &Outline| {
+            let mut v = spot.map_or(vec![], |s| vec![s.from as f64, s.to as f64, s.at.0, s.at.1]);
+            v.push(o.hole as i32 as f64);
+            for i in 0..o.points.len() {
+                let kinds = o.worth(i) as f64 * 3.0 + o.bends[i] as i32 as f64;
+                v.extend([o.points[i].0, o.points[i].1, o.angles[i], kinds]);
+            }
+            v
+        };
+        match &*self.seams {
+            Seams::Chosen(all) => all[layer].iter().map(|c| give(Some(&c.spot), &c.outline)).collect(),
+            Seams::Open(all) => all[layer].iter().map(|o| give(None, &o.0)).collect(),
+        }
+    }
+    pub fn how(&self) -> (f64, bool, bool, &[u32]) {
+        let o = &self.object;
+        (o.foot, o.staggered, o.thick_bridges, &o.counts)
+    }
+}
 
 impl Object {
     /// `Placer::init`

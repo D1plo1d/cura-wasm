@@ -204,7 +204,8 @@ impl<'a> Turns<'a, '_> {
             outer_first: r.external_perimeters_first as i32,
         };
         let o = &g.print.objects[at.object];
-        let seam = g.host.seam(o.seams, o.layers[at.layer].id - o.rafts, &own, &how, last);
+        let seam =
+            o.seams.as_ref().map_or(Seam::At(last), |s| s.place(o.layers[at.layer].id - o.rafts, &own, &how, last));
         let scarf =
             Scarf { longest_piece: how.longest_piece, start_height: how.start_height, whole_loop: how.whole_loop != 0 };
         (seam, scarf)

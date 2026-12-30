@@ -417,14 +417,19 @@ impl Layer {
         }
         self.parts[g.region].walls = made.walls.clone();
         self.parts[g.region].gaps = made.gaps.clone();
-        let mut slices = g.slices.islands.each();
-        let starts: Vec<Pt> =
-            std::iter::from_fn(|| slices.next()).map(|r| g.slices.islands.shape.get(r.start)[0]).collect();
+        let outlines = g.slices.islands.apart();
         let mut shared = 0;
         let mut put = |to: &mut Layer, island: usize, i: usize| {
             let [walls, gaps, inside] = spans[i].clone();
-            let mut one =
-                Island { start: starts[i], region: g.region, walls, gaps, fills: vec![], areas: 0..0, whose: Some(0) };
+            let mut one = Island {
+                outline: outlines[i].clone(),
+                region: g.region,
+                walls,
+                gaps,
+                fills: vec![],
+                areas: 0..0,
+                whose: Some(0),
+            };
             if !inside.is_empty() {
                 one.areas = inside.clone();
                 one.whose = Some(g.region);

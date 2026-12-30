@@ -1,5 +1,5 @@
 // Stands for GCode.cpp of PrusaSlicer and for what it uses: Wipe, SmoothPath, ExtrusionOrder, SeamScarf and WipeTowerIntegration. The work is
-// done in crates/prusa-fast/src/export.rs. What is here packs a print for it, and does what is not in Rust yet: the user's own G-code,
+// done in crates/prusa-fast/src/export.rs. What is here does what is not in Rust yet: the user's own G-code,
 // pictures, the settings at the end of a file, and the threads.
 #include <cstring>
 #include <map>
@@ -7,13 +7,20 @@
 #include <set>
 #include <sstream>
 #include <vector>
-// The names of objects and what Rust knows of their seams are asked for here.
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <set>
+#include <thread>
+// What the user's own G-code can ask for is only told to PrusaSlicer's own classes.
 #define private public
-#include "libslic3r/GCode/LabelObjects.hpp"
-#include "libslic3r/GCode/SeamPlacer.hpp"
+#define protected public
+#include "libslic3r/Print.hpp"
 #undef private
+#undef protected
 
 #include "bytes_in_rust.h"
+#include "process_in_rust.h"
 
 #include <boost/filesystem/path.hpp>
 #include <boost/filesystem/operations.hpp>
@@ -67,18 +74,6 @@ void GCodeGenerator::append_full_config(const Print &print, std::string &str)
     for (const auto &[key, value] : config) str += "; " + key + " = " + value + "\n";
 }
 
-std::vector<const PrintInstance *> sort_object_instances_by_model_order(const Print &print)
-{
-    std::map<const ModelInstance *, const PrintInstance *> all;
-    for (const PrintObject *o : print.objects())
-        for (const PrintInstance &i : o->instances()) all.emplace(i.model_instance, &i);
-    std::vector<const PrintInstance *> out;
-    for (const ModelObject *o : print.model().objects)
-        for (const ModelInstance *i : o->instances)
-            if (const auto it = all.find(i); it != all.end()) out.push_back(it->second);
-    return out;
-}
-
 bool GCodeGenerator::GCodeOutputStream::is_error() const { return ::ferror(this->f); }
 void GCodeGenerator::GCodeOutputStream::flush() { ::fflush(this->f); }
 void GCodeGenerator::GCodeOutputStream::close()
@@ -106,10 +101,8 @@ struct GCodeInRust {
     GCodeGenerator &g;
     Print          &print;
     const Warn     &warn;
+    WholeInRust    &whole;
     FastExport     *e{nullptr};
-    // All together, or one copy of an object after the other
-    struct Run { const PrintInstance *only; unsigned first; ToolOrdering tools; };
-    std::vector<Run> runs;
 
     ~GCodeInRust() { if (e) fast_export_free(e); }
 
@@ -180,128 +173,6 @@ struct GCodeInRust {
     static void set(void *ctx, FastText name, int32_t value) { static_cast<GCodeInRust *>(ctx)->integration().parser.set(str(name), value); }
     static void tell(void *ctx, int32_t critical, FastText text) { static_cast<GCodeInRust *>(ctx)->warn(critical != 0, str(text)); }
 
-    // The print
-    void pack()
-    {
-        const PrintConfig &c = print.config();
-        Bytes              b;
-        b.settings(g.config());
-        b.size(print.num_print_regions());
-        for (size_t i = 0; i < print.num_print_regions(); ++i) b.settings(print.get_print_region(i).config());
-        const auto part = [&b](const ExtrusionEntity *e) { b.part(*e); };
-        b.list(print.skirt().entities, part);
-        b.list(print.brim().entities, part);
-        const Flow f = print.skirt_flow();
-        b.put(f.width()), b.put(f.height()), b.put(f.spacing()), b.put(f.nozzle_diameter()), b.put(int32_t(f.bridge()));
-        const bool tower = !runs.front().only && print.has_wipe_tower() && runs.front().tools.has_wipe_tower();
-        b.put(tower);
-        if (tower) {
-            const WipeTowerData &d      = print.wipe_tower_data();
-            const auto           change = [&b](const WipeTower::ToolChangeResult &c) { b.change(c); };
-            b.put(print.model().wipe_tower().position.x()), b.put(print.model().wipe_tower().position.y()), b.put(double(print.model().wipe_tower().rotation));
-            b.list(d.priming ? *d.priming : std::vector<WipeTower::ToolChangeResult>(), change);
-            b.list(d.tool_changes, [&](const auto &some) { b.list(some, change); });
-            change(*d.final_purge);
-            b.list(d.used_filament_until_layer, [&b](const auto &u) { b.put(u.first), b.list(u.second, [&b](float v) { b.put(v); }); });
-        }
-        std::map<const PrintInstance *, size_t> label;
-        b.list(g.m_label_objects.m_label_data, [&](const auto &l) { label.emplace(l.pi, label.size()), b.text(l.name), b.text(l.center), b.text(l.polygon), b.put(int32_t(l.unique_id)); });
-        const auto number = [&b](unsigned i) { b.size(i); };
-        b.list(g.m_writer.extruder_ids(), number);
-        // How wide lines are
-        const PrintObject &first = *print.objects().front();
-        const double       h = first.config().layer_height.value;
-        const bool         binary = print.full_print_config().option<ConfigOptionBool>("binary_gcode")->value;
-        b.size(binary ? 0 : print.num_print_regions());
-        for (size_t i = 0; !binary && i < print.num_print_regions(); ++i) {
-            const PrintRegion &r = print.get_print_region(i);
-            b.size(7);
-            for (FlowRole role : {frExternalPerimeter, frPerimeter, frInfill, frSolidInfill, frTopSolidInfill}) b.put(r.flow(first, role, h).width());
-            b.put(print.has_support_material() ? support_material_flow(&first).width() : -1.f);
-            b.put(c.first_layer_extrusion_width.value > 0 ? r.flow(first, frPerimeter, c.first_layer_height.value, true).width() : -1.f);
-        }
-        b.list(print.extruders(), number);
-        b.points(get_bed_shape(c));
-        std::map<const PrintObject *, size_t> place;
-        for (const PrintObject *o : print.objects()) place.emplace(o, place.size());
-        b.list(runs, [&](const Run &r) {
-            b.put(r.only != nullptr);
-            if (r.only) b.size(place.at(r.only->print_object)), b.size(r.only - r.only->print_object->instances().data());
-            b.size(r.first);
-            const auto &tools = const_cast<ToolOrdering &>(r.tools).layer_tools();
-            b.list(tools, [&](const LayerTools &t) {
-                b.put(t.print_z), b.list(t.extruders, number), b.size(t.extruder_override), b.size(t.extruder_needed_for_color_changer);
-                b.put(t.has_skirt), b.put(t.has_wipe_tower), b.put(t.wiping_extrusions().is_anything_overridden()), b.put(t.custom_gcode != nullptr);
-                if (const CustomGCode::Item *i = t.custom_gcode) b.put(int32_t(i->type)), b.put(int32_t(i->extruder)), b.text(i->color), b.text(i->extra);
-            });
-        });
-        const FastHost host{this, code, failed, set, tell};
-        e = fast_export_new(b.data(), b.s.size(), &host);
-        for (const PrintObject *o : print.objects()) {
-            b.s.clear();
-            b.text(o->model_object()->name), b.settings(o->config());
-            b.list(o->instances(), [&](const PrintInstance &i) { b.point(i.shift), b.size(label.empty() ? 0 : label.at(&i)); });
-            b.size(o->slicing_parameters().raft_layers()), b.list(o->object_extruders(), number), b.put(o->has_brim());
-            b.put(uint64_t(reinterpret_cast<uintptr_t>(g.m_seam_placer.objects.at(o).get())));
-            fast_export_add(e, 0, b.data(), b.s.size());
-            for (const Layer *l : o->layers()) pack(*l, nullptr);
-            for (const SupportLayer *l : o->support_layers()) pack(*l, l);
-        }
-        std::string wrong;
-        if (!fast_export_ready(e, take, &wrong)) throw Slic3r::SlicingError(wrong);
-    }
-    void pack(const Layer &l, const SupportLayer *support)
-    {
-        const PrintConfig &c      = print.config();
-        const bool         around = c.avoid_crossing_perimeters, inside = c.only_retract_when_crossing_perimeters;
-        const bool         ahead  = std::any_of(c.travel_lift_before_obstacle.values.begin(), c.travel_lift_before_obstacle.values.end(), [](auto v) { return v != 0; });
-        const LayerTools  *tools  = nullptr;
-        if (!runs.front().only)
-            if (const LayerTools &t = runs.front().tools.tools_for_layer(l.print_z); t.wiping_extrusions().is_anything_overridden()) tools = &t;
-        const size_t copies = l.object()->instances().size();
-        Bytes        b;
-        const auto   all = [&](const ExtrusionEntityCollection &some) {
-            b.put(int32_t(some.no_sort ? 4 : 5)), b.size(0);
-            b.list(some.entities, [&](const ExtrusionEntity *one) {
-                b.part(*one, [&](const ExtrusionEntityCollection &eec) {
-                    std::vector<int32_t> over;
-                    for (size_t i = 0; tools && i < copies; ++i) over.push_back(tools->wiping_extrusions().get_extruder_override(&eec, i));
-                    if (std::all_of(over.begin(), over.end(), [](int v) { return v == -1; })) over.clear();
-                    b.list(over, [&b](int32_t v) { b.put(v); });
-                });
-            });
-        };
-        b.size(l.id()), b.put(l.print_z), b.put(l.height);
-        const auto surfaces = [&b](const Surfaces &some, bool on, const auto &which) {
-            ExPolygons out;
-            for (const Surface &s : some) if (on && which(s)) out.push_back(s.expolygon);
-            return out;
-        };
-        b.list(l.regions(), [&](const LayerRegion *r) {
-            b.size(r->region().print_region_id()), all(r->perimeters()), all(r->fills());
-            b.islands(surfaces(r->slices().surfaces, inside, [](const Surface &s) { return s.is_internal(); }));
-        });
-        const auto range = [&b](const LayerExtrusionRange &r) { b.size(r.region()), b.size(*r.begin()), b.size(*r.end()); };
-        b.list(support ? std::vector<size_t>() : std::vector<size_t>(l.lslice_indices_sorted_by_print_order.begin(), l.lslice_indices_sorted_by_print_order.end()), [&](size_t i) {
-            b.list(l.lslices_ex[i].islands, [&](const LayerIsland &i) { b.point(i.boundary.contour.first_point()), range(i.perimeters), b.list(i.fills, range); });
-        });
-        b.islands(around || ahead ? l.lslices : ExPolygons());
-        ExPolygons tops;
-        for (const LayerRegion *r : l.regions()) append(tops, surfaces(r->fill_surfaces().surfaces, around, [](const Surface &s) { return s.is_top(); }));
-        b.islands(tops);
-        b.list(c.avoid_crossing_curled_overhangs ? l.curled_lines : CurledLines(), [&b](const CurledLine &c) { b.point(c.a), b.point(c.b); });
-        for (const FlowRole role : {frExternalPerimeter, frPerimeter}) {
-            float  sum   = 0.f;
-            size_t count = 0;
-            for (const LayerRegion *r : l.regions())
-                if (around && !r->slices().empty()) sum += float(role == frPerimeter ? r->flow(role).scaled_spacing() : r->flow(role).scaled_width()), ++count;
-            b.put(sum), b.size(count);
-        }
-        b.put(support != nullptr);
-        if (support) all(support->support_fills), b.list(support->support_islands, [&b](const ExPolygon &e) { b.islands({e}); });
-        fast_export_add(e, 1, b.data(), b.s.size());
-    }
-
     // `replace`: once the user's replacements are for it
     struct Writes { Output &file; };
     static void write(void *ctx, int32_t replace, const char *text, size_t length)
@@ -361,38 +232,6 @@ struct GCodeInRust {
         std::snprintf(buf, sizeof(buf), mask.c_str(), v);
         return buf;
     }
-    // Which nozzles print when
-    void plan()
-    {
-        constexpr unsigned none = unsigned(-1);
-        if (!print.config().complete_objects) {
-            ToolOrdering t = print.tool_ordering();
-            t.assign_custom_gcodes(print);
-            if (t.all_extruders().empty()) throw Slic3r::SlicingError(_u8L("No extrusions were generated for objects."));
-            const bool back = print.has_wipe_tower() && t.has_wipe_tower() && !print.config().single_extruder_multi_material_priming;
-            unsigned   first = back ? t.all_extruders().back() : t.first_extruder();
-            runs.push_back({nullptr, first == none ? 0 : first, std::move(t)});
-            return;
-        }
-        const auto   all = sort_object_instances_by_model_order(print);
-        ToolOrdering t;
-        auto         it = all.begin();
-        for (; it != all.end(); ++it)
-            if (t = ToolOrdering(*(*it)->print_object, none); t.first_extruder() != none) break;
-        if (it == all.end()) throw Slic3r::SlicingError(_u8L("No extrusions were generated for objects."));
-        unsigned           first = t.first_extruder(), last = t.last_extruder();
-        const PrintObject *before = (*it)->print_object;
-        for (; it != all.end(); ++it) {
-            const PrintObject *o = (*it)->print_object;
-            if (o != before || t.first_extruder() != last) {
-                t = ToolOrdering(*o, last);
-                if (t.first_extruder() == none) continue;
-                first = t.first_extruder(), last = t.last_extruder();
-            }
-            runs.push_back({*it, first, t});
-            before = o;
-        }
-    }
     void go(Output &file, ThumbnailsGeneratorCallback thumbnail_cb)
     {
         const PrintConfig &c      = print.config();
@@ -437,23 +276,17 @@ struct GCodeInRust {
             file.write("\n");
             pictures([&](auto &list) { GCodeThumbnails::export_thumbnails_to_file(thumbnail_cb, list, [&file](const char *sz) { file.write(sz); }, stop); });
         }
-        plan();
-        const ToolOrdering &tools = runs.front().tools;
-        const bool          tower = !runs.front().only && print.has_wipe_tower() && tools.has_wipe_tower();
-        unsigned            count = unsigned(const_cast<ToolOrdering &>(tools).layer_tools().size());
-        if (c.complete_objects) {
-            count = 0;
-            for (const PrintObject *o : print.objects()) {
-                std::set<coordf_t> zs;
-                for (const Layer *l : o->layers()) zs.insert(l->print_z);
-                for (const Layer *l : o->support_layers()) zs.insert(l->print_z);
-                count += unsigned(o->instances().size() * zs.size());
-            }
-        }
-        g.set_extruders(c.complete_objects ? print.extruders() : tools.all_extruders());
+        const FastHost host{this, code, failed, set, tell};
+        std::string    wrong;
+        e = fast_whole_export(whole.held, &host, take, &wrong);
+        if (!e) throw Slic3r::SlicingError(wrong);
+        const FastTold              told  = fast_whole_told(whole.held);
+        const bool                  tower = told.tower != 0;
+        const unsigned              count = unsigned(told.layers);
+        const std::vector<unsigned> tools(told.all, told.all + told.all_count);
+        g.set_extruders(std::vector<unsigned>(told.nozzles, told.nozzles + told.nozzle_count));
         g.m_cooling_buffer = make_unique<CoolingBuffer>(g);
-        g.m_cooling_buffer->set_current_extruder(runs.front().first);
-        g.m_label_objects.init(print.objects(), c.gcode_label_objects, c.gcode_flavor);
+        g.m_cooling_buffer->set_current_extruder(told.runs[0][0]);
 
         // What the user's own G-code can ask for
         auto &p  = integration();
@@ -463,12 +296,12 @@ struct GCodeInRust {
         p.context.global_config = std::make_unique<DynamicConfig>();
         placeholders(p.parser.config_writable());
         init_code(g.m_writer.extruders());
-        for (const char *key : {"initial_tool", "initial_extruder", "current_extruder"}) p.parser.set(key, runs.front().first);
+        for (const char *key : {"initial_tool", "initial_extruder", "current_extruder"}) p.parser.set(key, told.runs[0][0]);
         p.parser.set("total_layer_count", count);
         p.parser.set("current_object_idx", 0);
         p.parser.set("has_wipe_tower", tower);
         p.parser.set("has_single_extruder_multi_material_priming", tower && c.single_extruder_multi_material_priming);
-        p.parser.set("total_toolchanges", tools.toolchanges_count());
+        p.parser.set("total_toolchanges", int(told.runs[0][1]));
         const auto box = [&p](const std::string &name, BoundingBoxf b, bool zero) {
             if (zero && !b.defined) b.min = b.max = Vec2d::Zero();
             const Vec2d size = b.size();
@@ -478,31 +311,29 @@ struct GCodeInRust {
         };
         box("print_bed", BoundingBoxf(c.bed_shape.values), true);
         auto hull = std::make_unique<ConfigOptionPoints>();
-        for (const Point &pt : print.first_layer_convex_hull().points) hull->values.emplace_back(unscale(pt));
+        for (size_t i = 0; i < told.hull_count; ++i) hull->values.emplace_back(unscale(told.hull[i].x, told.hull[i].y));
         box("first_layer_print", BoundingBoxf(hull->values), false);
         p.parser.set("first_layer_print_convex_hull", hull.release());
         p.parser.set("num_extruders", int(c.nozzle_diameter.values.size()));
         std::vector<unsigned char> used(std::max(size_t(255), c.nozzle_diameter.size()), 0);
-        for (unsigned i : tools.all_extruders()) used[i] = true;
+        for (unsigned i : tools) used[i] = true;
         p.parser.set("is_extruder_used", new ConfigOptionBools(used));
 
-        g.m_seam_placer.init(print.objects(), Seams::Placer::get_params(print.full_print_config()), stop);
         stop();
-        pack();
+        if (!fast_export_ready(e, take, &wrong)) throw Slic3r::SlicingError(wrong);
         Writes to{file};
         fast_export_begin(e, count, write, &to);
-        std::string wrong;
-        for (size_t i = 0; i < runs.size(); ++i) {
+        for (size_t i = 0; i < told.run_count; ++i) {
             stop();
             const int32_t n = fast_export_start(e, i, write, &to, take, &wrong);
             if (n < 0) throw Slic3r::RuntimeError(wrong);
-            if (runs[i].only) {
+            if (c.complete_objects) {
                 double at[3];
                 fast_export_at(e, at);
                 g.m_cooling_buffer->reset(Vec3d(at[0], at[1], at[2]));
-                g.m_cooling_buffer->set_current_extruder(runs[i].first);
+                g.m_cooling_buffer->set_current_extruder(told.runs[i][0]);
             } else if (tower && n > 0 && c.single_extruder_multi_material_priming)
-                g.m_cooling_buffer->set_current_extruder(tools.all_extruders().back());
+                g.m_cooling_buffer->set_current_extruder(tools.back());
             layers(i, n, file);
         }
         FastTotals sum;
@@ -512,8 +343,8 @@ struct GCodeInRust {
         // `update_print_stats_and_format_filament_stats`
         PrintStatistics &s = const_cast<PrintStatistics &>(print.print_statistics());
         s.clear();
-        s.total_toolchanges   = runs.back().tools.toolchanges_count();
-        s.initial_extruder_id = runs.back().first;
+        s.total_toolchanges   = int(told.runs[told.run_count - 1][1]);
+        s.initial_extruder_id = told.runs[told.run_count - 1][0];
         s.total_used_filament = sum.filament, s.total_extruded_volume = sum.volume, s.total_weight = sum.weight, s.total_cost = sum.cost;
         s.total_wipe_tower_filament = sum.tower_filament, s.total_wipe_tower_filament_weight = sum.tower_weight, s.total_wipe_tower_cost = sum.tower_cost;
         std::vector<std::string> types;
@@ -603,10 +434,10 @@ struct GCodeInRust {
         }
         if (count > 0) warn(false, _u8L("In the custom G-code were found reserved keywords:") + "\n" + report + _u8L("This may cause problems in g-code visualization and printing time estimation."));
     }
-    static void whole(GCodeGenerator &g, Print &print, const std::string &path, GCodeProcessorResult *result, ThumbnailsGeneratorCallback thumbnail_cb, const Warn &warn, const std::function<void(DynamicConfig &)> &placeholders, const std::function<void()> &stop)
+    static void make(GCodeGenerator &g, Print &print, WholeInRust &whole, const std::string &path, GCodeProcessorResult *result, ThumbnailsGeneratorCallback thumbnail_cb, const Warn &warn, const std::function<void(DynamicConfig &)> &placeholders, const std::function<void()> &stop)
     {
         CNumericLocalesSetter locales_setter;
-        GCodeInRust           r{g, print, warn};
+        GCodeInRust           r{g, print, warn, whole};
         r.placeholders = placeholders, r.stop = stop;
         r.look_for_tags();
         boost::nowide::remove(path.c_str());
@@ -655,31 +486,51 @@ static std::string read(const std::string &path)
 }
 #endif
 
+static void nothing(bool, const std::string &) {}
+static void export_in_rust(GCodeGenerator &g, Print &print, WholeInRust &whole, const std::string &path, GCodeProcessorResult *result, ThumbnailsGeneratorCallback thumbnail_cb)
+{
+    GCodeInRust::make(g, print, whole, path, result, thumbnail_cb, nothing, [&print](DynamicConfig &c) { print.update_object_placeholders(c, ".gcode"); }, [&print] { print.throw_if_canceled(); });
+}
+
+#ifdef COMPARE
+FastExport *packed(GCodeGenerator &old, Print &print, const FastHost &host);
+
 void GCodeGenerator::do_export(Print *print, const char *path, GCodeProcessorResult *result, ThumbnailsGeneratorCallback thumbnail_cb)
 {
-    const auto placeholders = [print](DynamicConfig &c) { print->update_object_placeholders(c, ".gcode"); };
-    const auto stop = [print] { print->throw_if_canceled(); };
-#ifdef COMPARE
     this->old_do_export(print, path, result, thumbnail_cb);
     // This step is done, so it takes no more warnings.
     const std::string other = std::string(path) + ".new";
     for (const auto &[key, value] : m_processor.get_binary_data().file_metadata.raw_data)
         if (key == "Produced on") GCodeInRust::when = value;
-    GCodeGenerator    now(print);
-    GCodeInRust::whole(now, *print, other, nullptr, thumbnail_cb, [](bool, const std::string &) {}, placeholders, stop);
+    {
+        // What both are to write
+        GCodeInRust::Warn warn = nothing;
+        WholeInRust       whole(*print);
+        GCodeInRust       r{*this, *print, warn, whole};
+        const FastHost    host{&r, GCodeInRust::code, GCodeInRust::failed, GCodeInRust::set, GCodeInRust::tell};
+        FastExport       *was = packed(*this, *print, host), *now = nullptr;
+        std::string       where;
+        now = fast_whole_export(whole.held, &host, GCodeInRust::take, &where);
+        if (!now) throw Slic3r::SlicingError(where);
+        const int32_t     not_same = fast_export_differs(was, now, GCodeInRust::take, &where);
+        if (not_same && std::getenv("TELL")) std::fprintf(stderr, "%s\n", where.c_str());
+        check("whole print", 0, not_same);
+        fast_export_free(was), fast_export_free(now);
+    }
+    GCodeGenerator now(print);
+    WholeInRust    whole(*print);
+    export_in_rust(now, *print, whole, other, nullptr, thumbnail_cb);
     const std::string a = read(path), b = read(other);
     if (a == b || !std::getenv("TEXT")) boost::nowide::remove(other.c_str());
     check("G-code", a, b);
-#else
-    {
-        const PrintStateBase::StateWithTimeStamp state = print->step_state_with_timestamp(psGCodeExport);
-        if (!state.enabled || (state.is_done() && boost::filesystem::exists(boost::filesystem::path(path)))) return;
-    }
-    print->set_started(psGCodeExport);
-    const auto warn = [print](bool critical, const std::string &text) { print->active_step_add_warning(critical ? PrintStateBase::WarningLevel::CRITICAL : PrintStateBase::WarningLevel::NON_CRITICAL, text); };
-    GCodeInRust::whole(*this, *print, path, result, thumbnail_cb, warn, placeholders, stop);
-    print->set_done(psGCodeExport);
+}
 #endif
+
+void export_in_rust(Print &print, WholeInRust &whole, const std::string &path, GCodeProcessorResult &result)
+{
+    print.set_status(90, "");
+    GCodeGenerator g(&print);
+    export_in_rust(g, print, whole, path, &result, [](const ThumbnailsParams &) { return ThumbnailsList(); });
 }
 
 } // namespace Slic3r

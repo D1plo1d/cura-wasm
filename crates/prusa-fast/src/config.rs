@@ -21,7 +21,7 @@ impl Share {
     }
 }
 /// One for each nozzle
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Each<T>(pub Vec<T>);
 impl<T> Each<T> {
     /// `get_at`: the first one if there is none for that nozzle
@@ -115,7 +115,7 @@ macro_rules! kind {
 macro_rules! settings {
     ($(#[$doc:meta])* $name:ident: $($kind:ident { $($key:ident)* })*) => {
         $(#[$doc])*
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, PartialEq)]
         pub struct $name { $($(pub $key: kind!($kind),)*)* }
         impl $name {
             pub fn new(t: &Table) -> $name {
@@ -189,14 +189,14 @@ settings! {
     }
     int {
         brim_type interlocking_beam_layer_count interlocking_boundary_avoidance interlocking_depth perimeter_generator raft_layers
-        slicing_mode support_material_bottom_interface_layers support_material_enforce_layers support_material_extruder
+        seam_position slicing_mode support_material_bottom_interface_layers support_material_enforce_layers support_material_extruder
         support_material_interface_extruder support_material_interface_layers support_material_interface_pattern
         support_material_pattern support_material_style support_material_threshold wall_distribution_count
     }
     yes {
         dont_support_bridges interface_shells interlocking_beam support_material support_material_auto
         support_material_buildplate_only support_material_interface_contact_loops support_material_synchronize_layers
-        support_material_with_sheath thick_bridges
+        support_material_with_sheath thick_bridges wipe_into_objects
     }
     share {
         extrusion_width first_layer_speed_over_raft min_bead_width min_feature_size support_material_extrusion_width
@@ -219,7 +219,7 @@ settings! {
     yes {
         automatic_infill_combination enable_dynamic_overhang_speeds external_perimeters_first extra_perimeters
         extra_perimeters_on_overhangs gap_fill_enabled ironing only_one_perimeter_first_layer overhangs scarf_seam_entire_loop
-        scarf_seam_on_inner_perimeters scarf_seam_only_on_smooth thin_walls
+        scarf_seam_on_inner_perimeters scarf_seam_only_on_smooth thin_walls wipe_into_infill
     }
     share {
         automatic_infill_combination_max_layer_height external_perimeter_extrusion_width external_perimeter_speed infill_anchor
@@ -227,6 +227,26 @@ settings! {
         overhang_speed_2 overhang_speed_3 perimeter_extrusion_width scarf_seam_start_height small_perimeter_speed
         solid_infill_extrusion_width solid_infill_speed top_infill_extrusion_width top_solid_infill_speed
     }
+}
+settings! {
+    /// Of the wipe tower, the bed and the file
+    OfTower:
+    num {
+        cooling_tube_length cooling_tube_retraction extra_loading_move multimaterial_purging parking_pos_retraction
+        wipe_tower_bridging wipe_tower_brim_width wipe_tower_cone_angle wipe_tower_extra_flow wipe_tower_extra_spacing
+        wipe_tower_width
+    }
+    int { toolchange_ordering wipe_tower_extruder }
+    yes { binary_gcode high_current_on_filament_swap wiping_volumes_use_custom_matrix }
+    texts { filament_ramming_parameters }
+    points { bed_shape }
+    nums {
+        filament_cooling_final_speed filament_cooling_initial_speed filament_loading_speed filament_loading_speed_start
+        filament_minimal_purge_on_wipe_tower filament_multitool_ramming_flow filament_multitool_ramming_volume
+        filament_purge_multiplier filament_stamping_distance filament_stamping_loading_speed filament_toolchange_delay
+        filament_unloading_speed filament_unloading_speed_start wiping_volumes_matrix
+    }
+    ints { filament_cooling_moves }
 }
 impl OfObject {
     pub fn has_support(&self) -> bool {

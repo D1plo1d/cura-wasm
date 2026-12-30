@@ -332,6 +332,18 @@ int32_t     fast_object_go(FastObject *o, int32_t step, FastTakeText wrong, void
 // Supports, and what curls up or hangs over
 int32_t     fast_object_hold(FastObject *o, double *spacing, int32_t touches, FastTakeText wrong, void *why);
 int32_t     fast_object_hang(FastObject *o, int32_t curl, const uint8_t *regions, FastTakeText wrong, void *why);
+// A whole print, from what `PrintInRust` packs. `tell`: how many percent are done, on any thread; 0 to stop
+typedef struct FastWhole FastWhole;
+FastWhole  *fast_whole_new(const uint8_t *data, size_t length, const FastMesh *meshes, size_t count, int32_t (*tell)(const void *, int32_t), const void *ctx, FastTakeText wrong, void *why);
+void        fast_whole_free(FastWhole *w);
+// What writes its G-code, as from `fast_export_new`. Only once
+FastExport *fast_whole_export(FastWhole *w, const FastHost *host, FastTakeText wrong, void *why);
+// What the start of a file is told, once there is what writes it: the nozzles of the first run in the order in which they are primed, those that
+// get filament at all, for each run the nozzle it begins with and how often another one comes, and how many layers there are
+struct FastTold { const uint32_t *all; size_t all_count; const uint32_t *nozzles; size_t nozzle_count; const uint32_t (*runs)[2]; size_t run_count; const FastPoint *hull; size_t hull_count, layers, tallest; int32_t tower; };
+FastTold    fast_whole_told(const FastWhole *w);
+// Where two prints are not the same, to compare. 0 if they are
+int32_t     fast_export_differs(const FastExport *a, const FastExport *b, FastTakeText take, void *ctx);
 // All there is to know of each layer, and how many there are
 size_t      fast_object_tell(const FastObject *o, int32_t what, void (*take)(void *, size_t, const uint8_t *, size_t), void *ctx);
 
