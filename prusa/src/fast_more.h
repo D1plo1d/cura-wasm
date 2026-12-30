@@ -138,6 +138,26 @@ struct FastBeamRegion { int32_t nozzle, wall; };
 struct FastBeams { size_t regions; double turn; int32_t layers, depth, margin, width; };
 FastLayers *fast_beams(const FastShape *slices, size_t count, const FastBeamRegion *regions, const FastBeams *how);
 
+// G-code. `take` gets what comes out.
+typedef void (*FastTake)(void *, const char *, size_t);
+// Slows a layer down so that it can cool, and sets the fan: see crates/prusa-fast/src/cooling.rs. `nozzles`: for each number that
+// one can have. `used`: those that print
+struct FastNozzle { float least_speed, slow_below, fan_below; double transition; int32_t cools, logic, least_fan, most_fan, bridge_fan, full_from, off_until, always; };
+struct FastCooling { const FastNozzle *nozzles; size_t nozzle_count; const uint32_t *used; size_t used_count; const char *change; size_t change_length; int32_t filament, relative, remarks, fan, layer; };
+struct FastCoolingState { float at[5]; int32_t fan; uint32_t nozzle; };
+void fast_cooling(const char *text, size_t length, const FastCooling *how, FastCoolingState *state, FastTake take, void *ctx);
+// Changes the flow of plastic slowly: see crates/prusa-fast/src/pressure.rs. Takes a layer, or null, and gives the one before if `give`.
+// 0: a number in it could not be read.
+struct FastPressure;
+FastPressure *fast_pressure_new(double rise, double fall, const double *filaments, size_t count, int32_t relative);
+void          fast_pressure_free(FastPressure *p);
+int32_t       fast_pressure(FastPressure *p, const char *text, size_t length, int32_t give, FastTake take, void *ctx);
+// Makes one spiral of the rings of layers: see crates/prusa-fast/src/spiral.rs. filament: the letter for it, or 0
+struct FastSpiral;
+FastSpiral *fast_spiral_new(float z, int32_t filament, int32_t relative, float reach);
+void        fast_spiral_free(FastSpiral *s);
+void        fast_spiral(FastSpiral *s, const char *text, size_t length, int32_t on, int32_t first, int32_t last, FastTake take, void *ctx);
+
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);
 }

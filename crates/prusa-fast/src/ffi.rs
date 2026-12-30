@@ -2,6 +2,7 @@
 
 use crate::beams;
 use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Point, Pt, Pz};
+use crate::cooling;
 use crate::cubes;
 use crate::elephant;
 use crate::ensure;
@@ -19,8 +20,11 @@ use crate::painted;
 use crate::patterns;
 use crate::perimeters;
 use crate::plastic::{self, Flow, How, Plastic, TooThin};
+use crate::pressure::Pressure;
+use crate::reader::Reader;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
+use crate::spiral::Spiral;
 use crate::surfaces::{self, Surfaces};
 use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
@@ -1089,4 +1093,113 @@ pub unsafe extern "C" fn fast_beams(
     let mut all: Vec<Islands> = list(slices, count).iter().map(|s| s.islands()).collect();
     beams::beams(&mut all, list(regions, (*how).regions), &*how);
     Box::into_raw(Box::new(all.into_iter().map(|islands| Layer { islands, colors: vec![] }).collect()))
+}
+
+/// Gives text to C++, which copies it
+type TakeText = extern "C" fn(*mut c_void, *const u8, usize);
+#[repr(C)]
+pub struct FastCooling {
+    /// For each number that a nozzle can have, and the numbers of those that print
+    nozzles: *const cooling::Nozzle,
+    nozzle_count: usize,
+    used: *const u32,
+    used_count: usize,
+    change: *const u8,
+    change_length: usize,
+    filament: i32,
+    relative: i32,
+    remarks: i32,
+    fan: cooling::Fan,
+    layer: i32,
+}
+/// Slows a layer down so that it can cool: see `cooling.rs`
+///
+/// # Safety
+/// All have to be as long as it says next to them.
+#[no_mangle]
+pub unsafe extern "C" fn fast_cooling(
+    text: *const u8,
+    length: usize,
+    how: *const FastCooling,
+    state: *mut cooling::State,
+    take: TakeText,
+    ctx: *mut c_void,
+) {
+    let h = &*how;
+    let how = cooling::How {
+        nozzles: list(h.nozzles, h.nozzle_count),
+        used: list(h.used, h.used_count),
+        change: std::str::from_utf8(list(h.change, h.change_length)).unwrap_or("T"),
+        filament: h.filament as u8,
+        relative: h.relative != 0,
+        remarks: h.remarks != 0,
+        fan: h.fan,
+    };
+    let out = cooling::cool(list(text, length), &how, &mut *state, h.layer);
+    take(ctx, out.as_ptr(), out.len());
+}
+
+/// # Safety
+/// `filaments` has to be `count` long.
+#[no_mangle]
+pub unsafe extern "C" fn fast_pressure_new(
+    rise: f64,
+    fall: f64,
+    filaments: *const f64,
+    count: usize,
+    relative: i32,
+) -> *mut Pressure {
+    Box::into_raw(Box::new(Pressure::new(rise, fall, list(filaments, count), relative != 0)))
+}
+/// # Safety
+/// `p` has to be from `fast_pressure_new`, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_pressure_free(p: *mut Pressure) {
+    drop(Box::from_raw(p));
+}
+/// # Safety
+/// `p` has to be from `fast_pressure_new`, and `text` null or `length` long.
+#[no_mangle]
+pub unsafe extern "C" fn fast_pressure(
+    p: *mut Pressure,
+    text: *const u8,
+    length: usize,
+    give: i32,
+    take: TakeText,
+    ctx: *mut c_void,
+) -> i32 {
+    let text = (!text.is_null()).then(|| list(text, length));
+    match (*p).layer(text, give != 0) {
+        Ok(out) => take(ctx, out.as_ptr(), out.len()),
+        Err(_) => return 0,
+    }
+    1
+}
+#[no_mangle]
+pub extern "C" fn fast_spiral_new(z: f32, filament: i32, relative: i32, reach: f32) -> *mut Spiral {
+    let reader = Reader { at: [0.0, 0.0, z, 0.0, 0.0], filament: filament as u8, relative: relative != 0 };
+    Box::into_raw(Box::new(Spiral::new(reader, reach)))
+}
+/// # Safety
+/// `s` has to be from `fast_spiral_new`, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_spiral_free(s: *mut Spiral) {
+    drop(Box::from_raw(s));
+}
+/// # Safety
+/// `s` has to be from `fast_spiral_new`, and `text` `length` long.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn fast_spiral(
+    s: *mut Spiral,
+    text: *const u8,
+    length: usize,
+    on: i32,
+    first: i32,
+    last: i32,
+    take: TakeText,
+    ctx: *mut c_void,
+) {
+    let out = (*s).layer(list(text, length), on != 0, first != 0, last != 0);
+    take(ctx, out.as_ptr(), out.len());
 }

@@ -81,6 +81,8 @@ set(WALLS ${L}/PerimeterGenerator.cpp ${L}/Feature/FuzzySkin/FuzzySkin.cpp ${L}/
 set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorithm/RegionExpansion.cpp ${L}/ElephantFootCompensation.cpp ${L}/ShortestPath.cpp
     ${L}/Fill/FillRectilinear.cpp ${L}/Fill/FillGyroid.cpp ${L}/Fill/FillHoneycomb.cpp ${L}/Fill/Fill3DHoneycomb.cpp ${L}/Fill/FillPlanePath.cpp ${L}/Fill/FillLine.cpp ${L}/Fill/FillConcentric.cpp ${L}/Fill/FillEnsuring.cpp ${L}/Fill/FillAdaptive.cpp
     ${LIGHTNING} ${ARACHNE} ${WALLS} ${L}/MultiMaterialSegmentation.cpp ${VORONOI} ${BEAMS})
+# With COMPARE these are inside of what stands for them.
+list(REMOVE_ITEM CORE ${L}/GCode/CoolingBuffer.cpp ${L}/GCode/PressureEqualizer.cpp ${L}/GCode/SpiralVase.cpp)
 if(COMPARE)
     add_compile_definitions(COMPARE)
     set_source_files_properties(${L}/TriangleMeshSlicer.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "slice_mesh=old_slice_mesh;slice_mesh_ex=old_slice_mesh_ex;slice_mesh_slabs=old_slice_mesh_slabs;project_mesh=old_project_mesh")
@@ -106,7 +108,7 @@ if(COMPARE)
 else()
     list(REMOVE_ITEM CORE ${IN_RUST})
 endif()
-add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp)
+add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp)
 if(COMPARE)
     target_sources(core PRIVATE src/clipper_old.cpp)
     set_source_files_properties(src/clipper_old.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "OLD_CLIPPER=\"${P}/src/clipper/clipper.cpp\"")

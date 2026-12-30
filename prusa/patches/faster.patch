@@ -275,6 +275,26 @@ index da12b81..fe50c78 100644
      float mesh_samples_radius;
  
      float calculate_point_visibility(const Vec3f &position) const;
+diff --git a/src/libslic3r/GCode/PressureEqualizer.hpp b/src/libslic3r/GCode/PressureEqualizer.hpp
+index 73370d0..8dbd4fd 100644
+--- a/src/libslic3r/GCode/PressureEqualizer.hpp
++++ b/src/libslic3r/GCode/PressureEqualizer.hpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <string>
++#include <memory>
+ #include <vector>
+ #include <cassert>
+ #include <cstddef>
+@@ -220,6 +221,7 @@ public:
+     std::queue<LayerResult*> m_layer_results;
+ 
+     std::vector<GCodeLine> m_gcode_lines;
++    std::shared_ptr<void>  m_rust; // see prusa/src/gcode_in_rust.cpp
+ };
+ 
+ } // namespace Slic3r
 diff --git a/src/libslic3r/GCode/SeamPerimeters.cpp b/src/libslic3r/GCode/SeamPerimeters.cpp
 index c90ebab..7a99f18 100644
 --- a/src/libslic3r/GCode/SeamPerimeters.cpp
@@ -621,6 +641,26 @@ index a0fe472..53c1680 100644
  };
  
  } // namespace Slic3r::Seams
+diff --git a/src/libslic3r/GCode/SpiralVase.hpp b/src/libslic3r/GCode/SpiralVase.hpp
+index 4b7088b..3da0213 100644
+--- a/src/libslic3r/GCode/SpiralVase.hpp
++++ b/src/libslic3r/GCode/SpiralVase.hpp
+@@ -13,6 +13,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include <memory>
+ #include "libslic3r/libslic3r.h"
+ #include "libslic3r/GCodeReader.hpp"
+ #include "libslic3r/Point.hpp"
+@@ -53,6 +54,7 @@ private:
+     // Whether to interpolate XY coordinates with the previous layer. Results in no seam at layer changes
+     bool                m_smooth_spiral = true;
+     std::vector<Vec2f>  m_previous_layer;
++    std::shared_ptr<void> m_rust; // see prusa/src/gcode_in_rust.cpp
+ };
+ }
+ 
 diff --git a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
 index 057105f..91099f7 100644
 --- a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
