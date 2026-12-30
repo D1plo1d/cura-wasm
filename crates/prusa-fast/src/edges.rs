@@ -56,13 +56,22 @@ impl Grid {
     }
     /// `visit_cells_intersecting_line`: the numbers of the cells from one point to another, in that order
     pub fn along(&self, a: Pt, b: Pt, mut f: impl FnMut(usize)) {
+        self.any(a, b, |k| {
+            f(k);
+            false
+        });
+    }
+    /// The same until `f` says true. Whether it did
+    pub fn any(&self, a: Pt, b: Pt, mut f: impl FnMut(usize) -> bool) -> bool {
         let size = self.size as i64;
         let to = |p: Pt| (p.x as i64 - self.left as i64, p.y as i64 - self.top as i64);
         let ((ax, ay), (bx, by)) = (to(a), to(b));
         let (mut x, mut y) = (ax / size, ay / size);
         let (last_x, last_y) = (bx / size, by / size);
         let mut go = |x: i64, y: i64| f((y * self.cols as i64 + x) as usize);
-        go(x, y);
+        if go(x, y) {
+            return true;
+        }
         let (dx, dy) = ((bx - ax).abs(), (by - ay).abs());
         let (right, down) = (ax < bx, ay < by);
         // How far it is to the next cell on either side, each times what the other one takes
@@ -89,8 +98,11 @@ impl Grid {
                 ey = dx * size;
                 y += if down { 1 } else { -1 };
             }
-            go(x, y);
+            if go(x, y) {
+                return true;
+            }
         }
+        false
     }
     pub fn cell(&self, k: usize) -> &[Edge] {
         &self.edges[if k == 0 { 0 } else { self.ends[k - 1] as usize }..self.ends[k] as usize]

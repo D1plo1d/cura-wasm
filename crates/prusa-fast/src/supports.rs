@@ -1221,7 +1221,8 @@ fn straight(l: &[Pt]) -> bool {
         off < EPSILON || (off - std::f64::consts::PI).abs() < EPSILON
     })
 }
-fn holds(s: &Islands, p: Pt) -> bool {
+/// `expolygons_contain`
+pub fn holds(s: &Islands, p: Pt) -> bool {
     s.each().any(|r| point_in(p, s.shape.get(r.start)) != 0 && r.skip(1).all(|h| point_in(p, s.shape.get(h)) != 1))
 }
 /// `remove_bridges_from_contacts`

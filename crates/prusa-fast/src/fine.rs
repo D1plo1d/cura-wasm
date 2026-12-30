@@ -2,6 +2,7 @@
 
 use crate::near::split;
 use crate::walls::Shape;
+use boostvoronoi::utils::sort::sort;
 
 pub type V2 = (f64, f64);
 /// From where to where
@@ -116,6 +117,32 @@ impl Fine {
         b[0] <= p.0 && b[1] <= p.1 && p.0 <= b[2] && p.1 <= b[3]
     }
 
+    /// `intersections_with_line`: where a line crosses them, from its beginning on, and their numbers
+    pub fn crossings(&self, l: Line) -> Vec<(V2, usize)> {
+        let mut found = vec![];
+        if !self.nodes.is_empty() {
+            let b = [l[0].min(l[2]), l[1].min(l[3]), l[0].max(l[2]), l[1].max(l[3])];
+            self.cross(l, b, 0, &mut found);
+        }
+        sort(&mut found, |a, b| a.0 < b.0);
+        found.into_iter().map(|f| (f.1, f.2)).collect()
+    }
+    fn cross(&self, l: Line, b: Line, at: usize, out: &mut Vec<(f64, V2, usize)>) {
+        let i = self.nodes[at].0;
+        if i != INNER {
+            if let Some(p) = crossing(l, self.lines[i as usize]) {
+                let v = (p.0 - l[0], p.1 - l[1]);
+                out.push((v.0 * v.0 + v.1 * v.1, p, i as usize));
+            }
+            return;
+        }
+        for k in [at * 2 + 1, at * 2 + 2] {
+            let a = &self.nodes[k].1;
+            if a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3] {
+                self.cross(l, b, k, out);
+            }
+        }
+    }
     /// `outside`: 1 outside, -1 inside, and 0 on a line or where that is not clear
     pub fn outside(&self, p: V2) -> i32 {
         if self.nodes.is_empty() {
@@ -206,6 +233,18 @@ impl Fine {
         }
         result
     }
+}
+/// `line_alg::intersection`
+fn crossing(l: Line, m: Line) -> Option<V2> {
+    let cross = |a: V2, b: V2| a.0 * b.1 - a.1 * b.0;
+    let (v, w, u) = ((l[2] - l[0], l[3] - l[1]), (m[2] - m[0], m[3] - m[1]), (l[0] - m[0], l[1] - m[1]));
+    let all = cross(v, w);
+    if all.abs() < 0.0001 {
+        return None;
+    }
+    let (s, t) = (cross(w, u) / all, cross(v, u) / all);
+    let within = |t: f64| (0.0..=1.0).contains(&t);
+    (within(s) && within(t)).then(|| (l[0] + s * v.0, l[1] + s * v.1))
 }
 /// `line_alg::distance_to_squared`: the square of how far away a line is, and the point on it that is nearest
 pub fn foot(l: Line, p: V2) -> (f64, V2) {

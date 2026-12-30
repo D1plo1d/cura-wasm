@@ -68,6 +68,27 @@ index 4b52f7e..8a8d22a 100644
  
  void ExPolygon::medial_axis(double min_width, double max_width, Polylines* polylines) const
  {
+diff --git a/src/libslic3r/GCode/AvoidCrossingPerimeters.hpp b/src/libslic3r/GCode/AvoidCrossingPerimeters.hpp
+index 6db5e3e..fb6f1be 100644
+--- a/src/libslic3r/GCode/AvoidCrossingPerimeters.hpp
++++ b/src/libslic3r/GCode/AvoidCrossingPerimeters.hpp
+@@ -5,6 +5,7 @@
+ #ifndef slic3r_AvoidCrossingPerimeters_hpp_
+ #define slic3r_AvoidCrossingPerimeters_hpp_
+ 
++#include <memory>
+ #include <vector>
+ 
+ #include "libslic3r/libslic3r.h"
+@@ -77,6 +78,8 @@ private:
+     Boundary m_internal;
+     // Store all needed data for travels outside object
+     Boundary m_external;
++    // Filled by Rust: see prusa/src/ways_in_rust.cpp
++    std::shared_ptr<void> fast;
+ };
+ 
+ } // namespace Slic3r
 diff --git a/src/libslic3r/GCode/FindReplace.hpp b/src/libslic3r/GCode/FindReplace.hpp
 index 91a461a..a82ac6c 100644
 --- a/src/libslic3r/GCode/FindReplace.hpp
@@ -128,6 +149,19 @@ index 73370d0..8dbd4fd 100644
  };
  
  } // namespace Slic3r
+diff --git a/src/libslic3r/GCode/RetractWhenCrossingPerimeters.hpp b/src/libslic3r/GCode/RetractWhenCrossingPerimeters.hpp
+index b40a589..2f8e0ba 100644
+--- a/src/libslic3r/GCode/RetractWhenCrossingPerimeters.hpp
++++ b/src/libslic3r/GCode/RetractWhenCrossingPerimeters.hpp
+@@ -30,6 +30,8 @@ private:
+     // Search structure over internal islands.
+     using AABBTree = AABBTreeIndirect::Tree<2, coord_t>;
+     AABBTree                            m_aabbtree_internal_islands;
++    // Filled by Rust: see prusa/src/ways_in_rust.cpp
++    std::shared_ptr<void>               fast;
+ };
+ 
+ } // namespace Slic3r
 diff --git a/src/libslic3r/GCode/SeamPlacer.hpp b/src/libslic3r/GCode/SeamPlacer.hpp
 index a0fe472..e438efa 100644
 --- a/src/libslic3r/GCode/SeamPlacer.hpp
@@ -163,6 +197,29 @@ index 4b7088b..3da0213 100644
 +    std::shared_ptr<void> m_rust; // see prusa/src/gcode_in_rust.cpp
  };
  }
+ 
+diff --git a/src/libslic3r/GCode/Travels.hpp b/src/libslic3r/GCode/Travels.hpp
+index ce59c8f..954a8bd 100644
+--- a/src/libslic3r/GCode/Travels.hpp
++++ b/src/libslic3r/GCode/Travels.hpp
+@@ -10,6 +10,7 @@
+ #include <boost/functional/hash.hpp>
+ #include <boost/math/special_functions/pow.hpp>
+ #include <boost/container_hash/hash.hpp>
++#include <memory>
+ #include <vector>
+ #include <functional>
+ #include <optional>
+@@ -99,6 +100,10 @@ private:
+ 
+     AABBTreeLines::LinesDistancer<ObjectOrExtrusionLinef>                    m_current_layer_distancer;
+     std::unordered_set<ExtrudedExtrusionEntity, ExtrudedExtrusionEntityHash> m_extruded_extrusion;
++
++public:
++    // Filled by Rust: see prusa/src/ways_in_rust.cpp
++    std::shared_ptr<void>                                                    fast;
+ };
+ } // namespace Slic3r::GCode
  
 diff --git a/src/libslic3r/GCode/WipeTower.hpp b/src/libslic3r/GCode/WipeTower.hpp
 index e0d83de..33d3ff2 100644
@@ -262,6 +319,27 @@ index 057105f..91099f7 100644
  using CGAL_Point   = impl::K::Point_2;
  
  inline CGAL_Point to_cgal_point(const VD::vertex_type *pt) { return {pt->x(), pt->y()}; }
+diff --git a/src/libslic3r/JumpPointSearch.hpp b/src/libslic3r/JumpPointSearch.hpp
+index 60869a8..2c26ee4 100644
+--- a/src/libslic3r/JumpPointSearch.hpp
++++ b/src/libslic3r/JumpPointSearch.hpp
+@@ -5,6 +5,7 @@
+ #ifndef SRC_LIBSLIC3R_JUMPPOINTSEARCH_HPP_
+ #define SRC_LIBSLIC3R_JUMPPOINTSEARCH_HPP_
+ 
++#include <memory>
+ #include <unordered_map>
+ #include <unordered_set>
+ 
+@@ -26,6 +27,8 @@ class JPSPathFinder
+     coordf_t print_z;
+     BoundingBox max_search_box;
+     Lines bed_shape;
++    // Filled by Rust: see prusa/src/ways_in_rust.cpp
++    std::shared_ptr<void> fast;
+ 
+     const coord_t resolution = scaled(1.5);
+     Pixel         pixelize(const Point &p) { return p / resolution; }
 diff --git a/src/libslic3r/LayerRegion.cpp b/src/libslic3r/LayerRegion.cpp
 index 00e8951..205f31a 100644
 --- a/src/libslic3r/LayerRegion.cpp

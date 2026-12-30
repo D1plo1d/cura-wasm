@@ -84,7 +84,7 @@ impl Bounds {
         let (a, b) = (self.0, o.0);
         Bounds([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
     }
-    fn contains(&self, p: Pt) -> bool {
+    pub fn contains(&self, p: Pt) -> bool {
         p.x >= self.0[0] && p.x <= self.0[2] && p.y >= self.0[1] && p.y <= self.0[3]
     }
     pub fn overlap(&self, o: &Bounds) -> bool {

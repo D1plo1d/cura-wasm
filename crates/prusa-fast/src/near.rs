@@ -125,6 +125,10 @@ impl Queue {
     pub fn new(count: usize) -> Queue {
         Queue { heap: Vec::with_capacity(count), at: vec![EMPTY; count] }
     }
+    /// Makes room for one more number.
+    pub fn grow(&mut self) {
+        self.at.push(EMPTY);
+    }
     pub fn has(&self, i: usize) -> bool {
         self.at[i] != EMPTY
     }
