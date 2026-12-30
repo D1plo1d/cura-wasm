@@ -145,50 +145,11 @@ impl Tree {
         let b = all.0;
         let axis = (b[3].wrapping_sub(b[1]) > b[2].wrapping_sub(b[0])) as usize;
         let center = (list.len() - 1) / 2;
-        Tree::part(list, axis, center);
+        crate::near::split(list, center, |b| (b.1 .0[axis] as i64 + b.1 .0[axis + 2] as i64) / 2);
         nodes[at] = (INNER, all);
         let (a, b) = list.split_at_mut(center + 1);
         Tree::build(nodes, a, at * 2 + 1);
         Tree::build(nodes, b, at * 2 + 2);
-    }
-    /// `partition_input`
-    fn part(list: &mut [(usize, Bounds)], axis: usize, k: usize) {
-        let value = |b: &(usize, Bounds)| (b.1 .0[axis] as i64 + b.1 .0[axis + 2] as i64) / 2;
-        let (mut left, mut right) = (0, list.len() - 1);
-        while left < right {
-            let center = (left + right) / 2;
-            for (a, b) in [(left, center), (left, right), (center, right)] {
-                if value(&list[a]) > value(&list[b]) {
-                    list.swap(a, b);
-                }
-            }
-            let pivot = value(&list[center]);
-            if right <= left + 2 {
-                break;
-            }
-            let (mut i, mut j) = (left, right - 1);
-            list.swap(center, j);
-            loop {
-                i += 1;
-                while value(&list[i]) < pivot {
-                    i += 1;
-                }
-                j -= 1;
-                while value(&list[j]) > pivot && i < j {
-                    j -= 1;
-                }
-                if i >= j {
-                    break;
-                }
-                list.swap(i, j);
-            }
-            list.swap(i, right - 1);
-            match k.cmp(&i) {
-                std::cmp::Ordering::Less => right = i - 1,
-                std::cmp::Ordering::Equal => break,
-                std::cmp::Ordering::Greater => left = i + 1,
-            }
-        }
     }
     /// `sample_in_expolygons`
     fn find(&self, s: &Islands, p: Pt) -> Option<usize> {

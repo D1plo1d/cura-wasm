@@ -4,6 +4,7 @@ use crate::arachne::Junction;
 use crate::beading::Strategy;
 use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Point, Pt, Pz};
 use crate::elephant;
+use crate::ensure;
 use crate::external;
 use crate::inside::{self, More};
 use crate::join;
@@ -649,6 +650,8 @@ pub struct Rows {
     outer: *const Pt,
     outer_ends: *const u32,
     outer_count: usize,
+    /// Which of `outer` are holes, if that is known
+    holes: *const u8,
     spacing: f64,
     failed: i32,
 }
@@ -694,6 +697,72 @@ pub unsafe extern "C" fn fast_grid(s: *const FastShape, spacing: i32, left: i32,
 #[no_mangle]
 pub unsafe extern "C" fn fast_pattern(s: *const FastShape, how: *const patterns::Pattern) -> *mut Arc<rows::Lines> {
     Box::into_raw(Box::new(patterns::fill(&(*s).islands(), &*how)))
+}
+/// The first half of `FillEnsuring`. What it leaves open is in `outer`, and `from` gets the corner to begin at.
+///
+/// # Safety
+/// As `fast_rows`. `from` has to have room for a point.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ensure(
+    s: *const FastShape,
+    angle: f64,
+    width: i32,
+    overlap: f64,
+    from: *mut Pt,
+) -> *mut Arc<rows::Lines> {
+    let b = surfaces::with(|t| ensure::begin(t, &(*s).islands().shape, angle, width, overlap));
+    *from = b.from;
+    let mut lines = Shape::default();
+    b.lines.iter().for_each(|(a, b)| lines.push(&[*a, *b]));
+    let holes = b.open.hole;
+    Box::into_raw(Box::new(Arc::new(rows::Lines { lines, outer: b.open.shape, holes, ..rows::Lines::default() })))
+}
+/// Lines whose width changes. `ends`: where the points of each end. `caps`: two for each
+#[repr(C)]
+pub struct FastThick {
+    points: *const Pt,
+    ends: *const u32,
+    width: *const f64,
+    caps: *const u8,
+    count: usize,
+}
+/// The second half of `FillEnsuring`, which calls `take` with the result
+///
+/// # Safety
+/// The lists have to be as long as they say, with two widths for each piece of a line. `take` has to take `ctx`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ensure_end(
+    lines: *const FastThick,
+    from: *const Pt,
+    width: i32,
+    angle: f64,
+    take: unsafe extern "C" fn(*mut c_void, *const FastThick),
+    ctx: *mut c_void,
+) {
+    let l = &*lines;
+    let ends = list(l.ends, l.count);
+    let points = list(l.points, ends.last().map_or(0, |e| *e as usize));
+    let widths = list(l.width, points.len().saturating_sub(l.count) * 2);
+    let caps = list(l.caps, l.count * 2);
+    let mut at = 0;
+    let all = ends.iter().enumerate().map(|(i, e)| {
+        let from = std::mem::replace(&mut at, *e as usize);
+        ensure::Thick {
+            points: points[from..at].to_vec(),
+            width: widths[(from - i) * 2..(at - i - 1) * 2].to_vec(),
+            ends: [caps[i * 2] != 0, caps[i * 2 + 1] != 0],
+        }
+    });
+    let done = ensure::finish(all.collect(), *from, width, angle);
+    let (mut points, mut ends, mut widths, mut caps) = (vec![], vec![], vec![], vec![]);
+    for l in &done {
+        points.extend(&l.points);
+        ends.push(points.len() as u32);
+        widths.extend(&l.width);
+        caps.extend(l.ends.map(|e| e as u8));
+    }
+    let (points, ends, width, caps) = (points.as_ptr(), ends.as_ptr(), widths.as_ptr(), caps.as_ptr());
+    take(ctx, &FastThick { points, ends, width, caps, count: done.len() });
 }
 /// Joins lines along the outlines around them. `bounds`: left, top, right and bottom
 ///
@@ -769,6 +838,7 @@ pub unsafe extern "C" fn fast_rows_at(s: *const Arc<rows::Lines>) -> Rows {
         outer: s.outer.points.as_ptr(),
         outer_ends: s.outer.ends.as_ptr(),
         outer_count: s.outer.ends.len(),
+        holes: if s.holes.is_empty() { std::ptr::null() } else { s.holes.as_ptr() },
         spacing: s.spacing,
         failed: s.failed as i32,
     }

@@ -8,6 +8,7 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Fill/FillRectilinear.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/ShortestPath.hpp"
 #include "libslic3r/Surface.hpp"
 using namespace Slic3r;
@@ -85,8 +86,9 @@ int main(int argc, char **argv)
             p.anchor_length_max = any(4) ? 1000.f : any(2) ? 0.f : 3.f;
             p.anchor_length     = std::min(1000.f, p.anchor_length_max);
             const InfillPattern all[] = {ipRectilinear, ipMonotonic, ipMonotonic, ipMonotonic, ipMonotonicLines, ipZigZag, ipGrid, ipCubic, ipStars, ipTriangles, ipAlignedRectilinear, ipSupportBase,
-                                          ipGyroid, ipHoneycomb, ip3DHoneycomb, ipArchimedeanChords, ipHilbertCurve, ipOctagramSpiral, ipLine, ipConcentric};
-            const std::unique_ptr<Fill> f(Fill::new_from_type(all[any(20)]));
+                                          ipGyroid, ipHoneycomb, ip3DHoneycomb, ipArchimedeanChords, ipHilbertCurve, ipOctagramSpiral, ipLine, ipConcentric, ipEnsuring};
+            const InfillPattern         pattern = all[any(21)];
+            const std::unique_ptr<Fill> f(Fill::new_from_type(pattern));
             f->layer_id        = any(5);
             f->angle           = any(3) * 0.785398f;
             f->spacing         = 0.2 + any(100) / 150.;
@@ -96,6 +98,14 @@ int main(int argc, char **argv)
             f->loop_clipping   = 100000;
             f->set_bounding_box(BoundingBox(Point(0, 0), Point(any(3) ? size : size / 2, size)));
             ++n;
+            f->print_config        = &PrintConfig::defaults();
+            f->print_object_config = &PrintObjectConfig::defaults();
+            p.layer_height         = 0.2;
+            if (pattern == ipEnsuring) {
+                f->spacing = 0.3 + any(100) / 300.;
+                f->fill_surface_arachne(&s, p);
+                continue;
+            }
             try { f->fill_surface(&s, p); } catch (InfillFailedException &) { ++failed; }
         }
     }
