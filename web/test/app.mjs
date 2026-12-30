@@ -47,7 +47,11 @@ async function test(name, options, plain, f) {
     await context.close();
     server.stop();
 }
-const stage = (page, s) => page.waitForSelector(`body[data-stage=${s}]`);
+const stage = async (page, s) => {
+    await page.waitForSelector(`body[data-stage=${s}]`);
+    // The numbers come a moment later.
+    if (s === "done") await page.waitForFunction(() => document.getElementById("amounts").textContent);
+};
 const text = (page, id) => page.textContent(id);
 async function gcode(page) {
     const [d] = await Promise.all([page.waitForEvent("download"), page.click("#go")]);
