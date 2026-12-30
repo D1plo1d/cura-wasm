@@ -23,7 +23,7 @@ const EPSILON: f64 = 0.0001;
 const PI: f64 = std::f64::consts::PI;
 const SNUG: i32 = 1;
 const TREE: i32 = 2;
-const ORGANIC: i32 = 3;
+pub const ORGANIC: i32 = 3;
 
 fn less(a: f64, b: f64) -> f64 {
     if b < a {
@@ -125,6 +125,10 @@ impl Source<'_> {
         let height = height as f32;
         let wide = if !width.percent && width.value == 0.0 { nozzle } else { width.of(height as f64) as f32 };
         Flow::new(wide, height, nozzle)
+    }
+    /// What lines of supports are like, or of the layers of them that touch the object
+    pub fn line_of_supports(&self, dense: bool) -> Result<Flow, TooThin> {
+        self.support_flow(dense, self.set.support_material_extrusion_width, self.set.layer_height)
     }
     pub fn support_width(&self) -> Result<Flow, TooThin> {
         self.support_flow(false, self.set.support_material_extrusion_width, self.set.layer_height)

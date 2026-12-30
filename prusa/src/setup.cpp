@@ -126,6 +126,42 @@ void Setup::choose(const json &what)
         if (!belongs(all, c.material)) c.material = belongs(all, v["filament"]) ? v["filament"].get<std::string>() : all.at(0);
 }
 
+#ifdef COMPARE
+extern "C" void fast_setup_differs(const char *text, size_t length, void (*take)(void *, const char *, size_t), void *ctx);
+void compare(const char *what, json with, json result)
+{
+    with["what"]   = what;
+    with["result"] = std::move(result);
+    const std::string text = with.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::string       out;
+    fast_setup_differs(text.data(), text.size(), [](void *to, const char *t, size_t n) { static_cast<std::string *>(to)->append(t, n); }, &out);
+    if (!out.empty()) std::fprintf(stderr, "%s: something else\n%s\n", what, out.substr(0, 3000).c_str());
+}
+json texts(const DynamicPrintConfig &config)
+{
+    json out = json::object();
+    for (const std::string &key : config.keys()) out[key] = config.opt_serialize(key);
+    return out;
+}
+json Setup::chosen() const
+{
+    json all = json::array(), own = json::array();
+    for (const Choice &c : nozzles) all.push_back({{"variant", c.variant}, {"material", c.material}}), own.push_back(c.own);
+    return {{"printer", printer}, {"choice", {{"quality", quality}, {"nozzles", all}, {"own", own}, {"changes", changes}}}};
+}
+DynamicPrintConfig Setup::config(bool with_changes, int without) const
+{
+    json with = chosen(), out;
+    with["changes"] = with_changes, with["nozzle"] = without;
+    try {
+        DynamicPrintConfig made = config_old(with_changes, without);
+        compare("config", with, texts(made));
+        return made;
+    } catch (const std::exception &e) { compare("config", with, {{"error", e.what()}}); throw; }
+}
+#define config(...) config_old(__VA_ARGS__)
+#endif
+
 // `PresetBundle::full_fff_config` with profiles that are not in a bundle
 DynamicPrintConfig Setup::config(bool with_changes, int without) const
 {
@@ -216,4 +252,5 @@ DynamicPrintConfig Setup::config(bool with_changes, int without) const
     return out;
 }
 
+#undef config
 } // namespace prusa

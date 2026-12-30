@@ -43,6 +43,16 @@ static void place(Bytes &out, const Transform3d &t)
     put(t, to);
     for (const auto &row : to) for (double x : row) out.put(x);
 }
+static void filaments(Bytes &out, const FullSpectrum::VirtualExtruders &all)
+{
+    out.list(all, [&out](const FullSpectrum::VirtualExtruder &v) {
+        const auto maybe = [&out](const std::optional<double> &x) { out.put(x.has_value()); if (x) out.put(*x); };
+        out.size(v.id);
+        out.list(v.components, [&out](const auto &c) { out.size(c.extruder_id), out.put(c.ratio); });
+        out.put(v.gradient.has_value());
+        if (v.gradient) maybe(v.gradient->z_min), maybe(v.gradient->z_max), out.list(v.gradient->stops, [&out](const auto &s) { out.size(s.extruder_id), out.put(s.position); });
+    });
+}
 void Meshes::pack(Bytes &out, const PrintObject &o)
 {
     const Print       &print = *o.print();
@@ -55,13 +65,7 @@ void Meshes::pack(Bytes &out, const PrintObject &o)
         out.settings(r->config()), out.put(mixed.has_value());
         if (mixed) out.size(*mixed);
     });
-    out.list(print.virtual_extruders(), [&out](const FullSpectrum::VirtualExtruder &v) {
-        const auto maybe = [&out](const std::optional<double> &x) { out.put(x.has_value()); if (x) out.put(*x); };
-        out.size(v.id);
-        out.list(v.components, [&out](const auto &c) { out.size(c.extruder_id), out.put(c.ratio); });
-        out.put(v.gradient.has_value());
-        if (v.gradient) maybe(v.gradient->z_min), maybe(v.gradient->z_max), out.list(v.gradient->stops, [&out](const auto &s) { out.size(s.extruder_id), out.put(s.position); });
-    });
+    filaments(out, print.virtual_extruders());
     place(out, whole);
     ModelVolumePtrs sorted = model.volumes;
     model_volumes_sort_by_id(sorted);
@@ -106,9 +110,8 @@ void Meshes::pack(Bytes &out, const PrintObject &o)
     out.point(o.bounding_box().max), out.text(model.name), out.put(o.has_brim());
 }
 
-WholeInRust::WholeInRust(Print &print) : own(std::make_unique<Meshes>())
+static Bytes pack(const Print &print, Meshes &m)
 {
-    Meshes         &m     = *own;
     const Model    &model = print.model();
     const auto     &codes = model.custom_gcode_per_print_z();
     FullPrintConfig all;
@@ -141,6 +144,47 @@ WholeInRust::WholeInRust(Print &print) : own(std::make_unique<Meshes>())
             for (const auto what : {TriangleStateType::ENFORCER, TriangleStateType::BLOCKER}) m.mesh(out, m.plain.emplace_back(v->seam_facets.get_facets(*v, what)));
         });
     });
+    return out;
+}
+
+#ifdef COMPARE
+extern "C" void fast_start_differs(const uint8_t *model, size_t length, const uint8_t *data, size_t size, const FastMesh *meshes, size_t count, FastTakeText take, void *ctx);
+void compare_start(const Print &print, const Model &model, const DynamicPrintConfig &config, const std::string &why, const std::vector<std::string> &odd)
+{
+    Meshes      m;
+    const Bytes theirs = pack(print, m);
+    Bytes       out;
+    out.text(why), out.list(odd, [&out](const std::string &s) { out.text(s); });
+    out.settings(config);
+    out.list(model.objects, [&](const ModelObject *o) {
+        out.text(o->name), place(out, o->instances.front()->get_matrix()), out.settings(o->config.get());
+        out.list(o->volumes, [&](const ModelVolume *v) {
+            out.size(size_t(v->type())), out.text(v->name), place(out, v->get_matrix()), m.mesh(out, v->mesh().its), out.settings(v->config.get());
+            for (const FacetsAnnotation *f : {&v->supported_facets, &v->seam_facets, &v->mm_segmentation_facets, &v->fuzzy_skin_facets}) {
+                std::vector<std::pair<size_t, std::string>> texts;
+                for (size_t i = 0; i < v->mesh().its.indices.size() && !f->empty(); ++i)
+                    if (std::string s = f->get_triangle_as_string(int(i)); !s.empty()) texts.emplace_back(i, s);
+                out.list(texts, [&out](const auto &t) { out.size(t.first), out.text(t.second); });
+            }
+        });
+        out.list(o->layer_config_ranges, [&out](const auto &r) { out.put(r.first.first), out.put(r.first.second), out.settings(r.second.get()); });
+        out.list(o->layer_height_profile.get(), [&out](double v) { out.put(v); });
+    });
+    filaments(out, model.virtual_extruders);
+    const auto &codes = model.custom_gcode_per_print_z();
+    out.put(model.wipe_tower().position.x()), out.put(model.wipe_tower().position.y()), out.put(double(model.wipe_tower().rotation)), out.put(int32_t(codes.mode));
+    out.list(codes.gcodes, [&out](const CustomGCode::Item &i) { out.put(i.print_z), out.put(int32_t(i.type)), out.put(int32_t(i.extruder)), out.text(i.color), out.text(i.extra); });
+    std::string wrong;
+    fast_start_differs(out.data(), out.s.size(), theirs.data(), theirs.s.size(), m.meshes.data(), m.meshes.size(), take, &wrong);
+    if (!wrong.empty()) std::fprintf(stderr, "start: something else\n%s\n", wrong.c_str());
+    if (std::getenv("START")) throw Slic3r::SlicingError("Only the start");
+}
+#endif
+
+WholeInRust::WholeInRust(Print &print) : own(std::make_unique<Meshes>())
+{
+    Meshes     &m   = *own;
+    const Bytes out = pack(print, m);
     const auto tell = [](const void *ctx, int32_t percent) -> int32_t {
         Print &print = *static_cast<Print *>(const_cast<void *>(ctx));
         print.set_status(percent, "");

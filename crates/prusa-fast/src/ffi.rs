@@ -2698,3 +2698,40 @@ pub unsafe extern "C" fn fast_export_differs(
         1
     })
 }
+
+/// What differs between what is made here of some JSON and what C++ made of it: see `setup::compare`
+///
+/// # Safety
+/// `text` has to be that long.
+#[no_mangle]
+pub unsafe extern "C" fn fast_setup_differs(
+    text: *const u8,
+    length: usize,
+    take: extern "C" fn(*mut c_void, *const u8, usize),
+    ctx: *mut c_void,
+) {
+    let what = serde_json::from_slice(std::slice::from_raw_parts(text, length));
+    let out = what.map_or_else(|e| vec![e.to_string()], |w| crate::setup::compare(&w)).join("\n");
+    take(ctx, out.as_ptr(), out.len());
+}
+/// What differs between the job made here of a model and settings, and the one that C++ made of them: see `start::compare`
+///
+/// # Safety
+/// As for `fast_whole_new`, for both
+#[no_mangle]
+pub unsafe extern "C" fn fast_start_differs(
+    model: *const u8,
+    length: usize,
+    data: *const u8,
+    size: usize,
+    meshes: *const FastMesh,
+    count: usize,
+    take: extern "C" fn(*mut c_void, *const u8, usize),
+    ctx: *mut c_void,
+) {
+    let meshes: Vec<slices::Mesh> = list(meshes, count).iter().map(|m| m.mesh()).collect();
+    let (mut a, mut b) = (Stream(list(model, length)), Stream(list(data, size)));
+    if let Some(out) = crate::start::compare(&mut a, &mut b, &meshes) {
+        take(ctx, out.as_ptr(), out.len());
+    }
+}

@@ -20,6 +20,7 @@ use std::f64::consts::PI;
 pub type Color = u8;
 
 /// One of the bodies of a model
+#[derive(Debug)]
 pub struct Body<'a> {
     pub place: Place,
     /// With a colour for each face

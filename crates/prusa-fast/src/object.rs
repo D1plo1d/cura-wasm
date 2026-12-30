@@ -66,6 +66,7 @@ pub enum Kind {
     Enforcer,
 }
 /// `ModelVolume`
+#[derive(Debug)]
 pub struct Body<'a> {
     pub kind: Kind,
     /// Its place among all if they are put in the order of their numbers
@@ -78,6 +79,7 @@ pub struct Body<'a> {
 /// Low and high corner
 pub type Box3 = [[f32; 3]; 2];
 /// `PrintObjectRegions::VolumeRegion`
+#[derive(Debug)]
 pub struct Volume {
     pub body: usize,
     /// Which of the same list it lies in, for those that change settings
@@ -87,6 +89,7 @@ pub struct Volume {
     pub bounds: Box3,
 }
 /// `PaintedRegion`: what is painted within another one, by nozzle
+#[derive(Clone, Copy, Debug)]
 pub struct Painted {
     /// From 1
     pub nozzle: usize,
@@ -94,6 +97,7 @@ pub struct Painted {
     pub region: usize,
 }
 /// `LayerRangeRegions`
+#[derive(Debug)]
 pub struct Range {
     pub z: [f64; 2],
     /// Which bodies there are
@@ -104,6 +108,7 @@ pub struct Range {
     pub rough: Vec<(usize, usize)>,
 }
 /// What an object is made from
+#[derive(Debug)]
 pub struct Source<'a> {
     pub fixed: Arc<Fixed>,
     pub set: OfObject,

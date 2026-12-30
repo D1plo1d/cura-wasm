@@ -38,6 +38,10 @@ struct Setup {
     std::vector<std::string> qualities() const, materials() const;
     // The settings as the original puts them together from the three profiles, with the changes on top
     DynamicPrintConfig  config(bool changes = true, int without = -1) const;
+#ifdef COMPARE
+    DynamicPrintConfig  config_old(bool changes, int without) const;
+    json                chosen() const;
+#endif
 };
 
 // A changed setting as `set_deserialize` reads it, and a setting as the page shows it: number `k` of those that have several values
@@ -50,5 +54,11 @@ json tell(const Setup &setup, int nozzle, const json *own);
 
 // Reads PrusaSlicer's `resources/profiles` and writes a file for each printer.
 void pack(const std::string &from, const std::string &to);
+
+#ifdef COMPARE
+// Has Rust make the same, and says what differs
+void compare(const char *what, json with, json result);
+json texts(const DynamicPrintConfig &config);
+#endif
 
 } // namespace prusa

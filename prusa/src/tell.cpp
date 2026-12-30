@@ -5,6 +5,7 @@
 #include <set>
 
 #include "libslic3r/Preset.hpp"
+#include "one.hpp"
 #include "setup.hpp"
 
 namespace prusa {
@@ -84,6 +85,27 @@ static std::set<std::string> idle(DynamicPrintConfig all)
     return out;
 }
 
+#ifdef COMPARE
+static json tell_old(const Setup &setup, int nozzle, const json *own);
+json tell(const Setup &setup, int nozzle, const json *own)
+{
+    json with = setup.chosen();
+    with["nozzle"] = nozzle;
+    if (own) with["own"] = *own;
+    try {
+        DynamicPrintConfig all = setup.config();
+        if (own) apply(all, *own);
+        finish(all);
+    } catch (const std::exception &) {}
+    try {
+        json out = tell_old(setup, nozzle, own);
+        compare("tell", with, out);
+        return out;
+    } catch (const std::exception &e) { compare("tell", with, {{"error", e.what()}}); throw; }
+}
+#define tell tell_old
+static
+#endif
 json tell(const Setup &setup, int nozzle, const json *own)
 {
     const size_t       n     = size_t(std::max(nozzle, 0)) < setup.nozzles.size() ? size_t(std::max(nozzle, 0)) : 0;

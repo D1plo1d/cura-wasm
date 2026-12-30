@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::options::{def, Settings, Type, Value as Set};
 use crate::stream::Stream;
 
 /// A number, or a percentage of something else
@@ -48,6 +49,24 @@ impl Table {
             (key, Value { numbers, texts: s.list(Stream::text) })
         }) {
             out.insert(key, v);
+        }
+        Table(out)
+    }
+    pub fn of(s: &Settings) -> Table {
+        let mut out = HashMap::new();
+        for (key, v) in &s.0 {
+            let percent = def(key).is_some_and(|d| d.kind == Type::Percent);
+            let num = |value: f64| Share { value, percent };
+            let mut to = Value::default();
+            match v {
+                Set::Nums(l) => to.numbers = l.iter().map(|v| num(*v)).collect(),
+                Set::Ints(l) => to.numbers = l.iter().map(|v| num(*v as f64)).collect(),
+                Set::Flags(l) => to.numbers = l.iter().map(|v| num(*v as f64)).collect(),
+                Set::Points(l) => to.numbers = l.iter().flatten().map(|v| num(*v)).collect(),
+                Set::Shares(l) => to.numbers.clone_from(l),
+                Set::Texts(l) => to.texts.clone_from(l),
+            }
+            out.insert(key.clone(), to);
         }
         Table(out)
     }

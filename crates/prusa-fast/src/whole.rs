@@ -32,6 +32,7 @@ const EPSILON: f64 = 0.0001;
 const PI: f64 = std::f64::consts::PI;
 
 /// `CustomGCode::Item`: what the user wants at some height
+#[derive(Clone, Debug)]
 pub struct Code {
     pub z: f64,
     /// See `print::Custom`
@@ -41,6 +42,7 @@ pub struct Code {
     pub text: String,
 }
 /// `PrintInstance`
+#[derive(Debug)]
 pub struct Instance {
     pub at: Pt,
     /// Which one of the model's objects it is, and which of its copies
@@ -50,6 +52,7 @@ pub struct Instance {
     pub places: Vec<Place>,
 }
 /// An object, and what is only known about it once it is in a print
+#[derive(Debug)]
 pub struct Thing<'a> {
     /// Its regions' numbers in the print
     pub regions: Vec<usize>,
@@ -58,6 +61,7 @@ pub struct Thing<'a> {
     pub seams: Vec<(Place, [Mesh<'a>; 2])>,
 }
 /// All that a print is made from
+#[derive(Debug)]
 pub struct Job<'a> {
     pub fixed: Arc<Fixed>,
     pub tower: OfTower,

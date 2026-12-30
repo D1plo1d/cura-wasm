@@ -17,6 +17,7 @@
 #include "libslic3r/Format/OBJ.hpp"
 #include "libslic3r/Print.hpp"
 #include "process_in_rust.h"
+#include "setup.hpp"
 
 namespace prusa {
 using namespace Slic3r;
@@ -101,6 +102,7 @@ std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t si
     return shape;
 }
 
+struct Renewed : ObjectBase { static void renew(ObjectBase &o) { (o.*&Renewed::set_new_unique_id)(); } };
 void add_object(Model &to, const std::vector<const Part *> &parts)
 {
     const Part  &first  = *parts.front();
@@ -117,6 +119,9 @@ void add_object(Model &to, const std::vector<const Part *> &parts)
         ModelVolume *v = i == 0 ? object->volumes.front() : object->add_volume(p.shape->volume(), p.type);
         v->name        = p.name;
         if (i > 0) {
+            // Parts count in the order in which they come, as if they were read from a project. A copy has the number of what it was
+            // copied from, and two copies the same.
+            Renewed::renew(*v);
             v->set_transformation(Geometry::Transformation(back * p.place * p.shape->volume().get_matrix()));
             for (const auto &[key, value] : p.own)
                 v->config.set_deserialize_strict(key, value);
@@ -155,6 +160,19 @@ void load_project(const std::string &path, Model &model, DynamicPrintConfig &con
     }
 }
 
+#ifdef COMPARE
+static void finish_old(DynamicPrintConfig &config);
+void finish(DynamicPrintConfig &config)
+{
+    const nlohmann::json with = {{"config", texts(config)}};
+    try {
+        finish_old(config);
+        compare("finish", with, texts(config));
+    } catch (const std::exception &e) { compare("finish", with, {{"error", e.what()}}); throw; }
+}
+#define finish finish_old
+static
+#endif
 void finish(DynamicPrintConfig &config)
 {
     config.normalize_fdm();
@@ -307,7 +325,11 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
     if (const char *seed = std::getenv("EXTRA")) more_of_it(model, config, std::atoi(seed));
 #endif
     print.apply(model, config);
-    if (const std::string wrong = print.validate(&made.warnings); !wrong.empty())
+    const std::string wrong = print.validate(&made.warnings);
+#ifdef COMPARE
+    compare_start(print, model, config, wrong, made.warnings);
+#endif
+    if (!wrong.empty())
         throw std::runtime_error(wrong);
     if (print.empty())
         throw std::runtime_error("Nothing to print.");

@@ -28,6 +28,17 @@ pub struct Mesh<'a> {
     pub colors: &'a [u8],
 }
 
+/// Not all of it, but enough to tell it from another one
+impl std::fmt::Debug for Mesh<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x0100_0000_01b3).rotate_left(23);
+        let corners = self.corners.iter().flatten().fold(1, |h, v| mix(h, (v + 0.0).to_bits() as u64));
+        let faces = self.faces.iter().flatten().fold(1, |h, v| mix(h, *v as u64));
+        let colors = self.colors.iter().fold(1, |h, v| mix(h, *v as u64));
+        let counts = [self.corners.len(), self.faces.len(), self.colors.len()];
+        write!(f, "{counts:?} {corners:x} {faces:x} {colors:x}")
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(C)]
 pub enum Mode {

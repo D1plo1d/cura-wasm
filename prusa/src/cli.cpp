@@ -11,6 +11,11 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 
+#ifdef COMPARE
+#include <cfloat>
+#include <climits>
+#include "libslic3r/PresetBundle.hpp"
+#endif
 #include "one.hpp"
 #include "slicer.hpp"
 #include "setup.hpp"
@@ -93,6 +98,52 @@ static void maths()
     F(atan2, 200) F(pow, 6) F(hypot, 200) F(fmod, 50)
 #undef F
 }
+
+#ifdef COMPARE
+// All that PrusaSlicer knows of its settings, for crates/prusa-fast/src/options.json
+static void options(const std::string &to)
+{
+    using nlohmann::json;
+    const auto has = [](const std::vector<std::string> &keys, const std::string &key) { return std::find(keys.begin(), keys.end(), key) != keys.end(); };
+    const auto print = PrintConfig::defaults().keys(), object = PrintObjectConfig::defaults().keys(), region = PrintRegionConfig::defaults().keys(), full = FullPrintConfig::defaults().keys();
+    json       all   = json::array();
+    for (const auto &[key, d] : print_config_def.options) {
+        if (d.printer_technology == ptSLA && !has(full, key)) continue;
+        json o = {{"key", key}, {"type", int(d.type)}};
+        const auto text = [&o](const char *name, const std::string &s) { if (!s.empty()) o[name] = s; };
+        text("label", d.label), text("full", d.full_label), text("about", d.tooltip), text("unit", d.sidetext), text("over", d.ratio_over);
+        if (d.nullable) o["nil"] = true;
+        if (d.min > -FLT_MAX / 2 && d.min != INT_MIN) o["min"] = d.min;
+        if (d.max < FLT_MAX / 2 && d.max != INT_MAX) o["max"] = d.max;
+        if (d.printer_technology == ptSLA) o["resin"] = true;
+        if (d.enum_def) {
+            const std::unique_ptr<ConfigOption> empty(d.create_empty_option());
+            const t_config_enum_values         *names = d.type == coEnum ? static_cast<ConfigOptionEnumGeneric *>(empty.get())->keys_map : d.type == coEnums ? static_cast<ConfigOptionEnumsGeneric *>(empty.get())->keys_map : nullptr;
+            if (names) for (const auto &[name, value] : *names) o["names"][name] = value;
+            for (size_t k = 0; k < d.enum_def->values().size(); ++k) o["values"].push_back({d.enum_def->value(int(k)), d.enum_def->label(int(k))});
+        }
+        if (!d.aliases.empty()) o["aliases"] = d.aliases;
+        if (!d.shortcut.empty()) o["shortcut"] = d.shortcut;
+        const std::unique_ptr<ConfigOption> usual(d.create_default_option());
+        o["default"] = usual->serialize();
+        if (has(print, key)) o["of"] = "print";
+        if (has(object, key)) o["of"] = "object";
+        if (has(region, key)) o["of"] = "region";
+        if (has(full, key)) o["all"] = true;
+        all.push_back(std::move(o));
+    }
+    const PresetBundle d;
+    json               profiles;
+    const auto         profile = [&](const char *name, const DynamicPrintConfig &c) { for (const std::string &key : c.keys()) profiles[name][key] = c.opt_serialize(key); };
+    profile("print", d.prints.default_preset().config), profile("filament", d.filaments.default_preset().config), profile("printer", d.printers.default_preset().config), profile("project", d.project_config);
+    json fixed;
+    for (const std::string &key : full) if (const std::string s = FullPrintConfig::defaults().opt_serialize(key); s != print_config_def.get(key)->create_default_option()->serialize()) fixed[key] = s;
+    std::ofstream f(to);
+    f << "{\"options\": [\n";
+    for (size_t i = 0; i < all.size(); ++i) f << all[i].dump() << (i + 1 < all.size() ? ",\n" : "\n");
+    f << "], \"differ\": " << fixed.dump() << ",\n\"retract\": " << json(print_config_def.extruder_retract_keys()).dump() << ",\n\"profiles\": " << profiles.dump() << "}\n";
+}
+#endif
 
 int main(int argc, char **argv)
 try {
@@ -189,6 +240,10 @@ try {
                 }
                 std::ofstream(to + name + ".json") << r.dump(1);
             }
+#ifdef COMPARE
+        } else if (what == "options" && plain.size() == 1) {
+            options(plain[0]);
+#endif
         } else if (what == "maths") {
             maths();
         } else if (what == "pack" && plain.size() == 2) {
