@@ -2,7 +2,8 @@
 
 use crate::arachne::Junction;
 use crate::beading::Strategy;
-use crate::clipper::{Clipper, Fill, Head, Kind, Op, Pt};
+use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Point, Pt, Pz};
+use crate::elephant;
 use crate::external;
 use crate::inside::{self, More};
 use crate::offset::{Line, Offset};
@@ -11,6 +12,7 @@ use crate::slices::{self, Layer, Mesh};
 use crate::surfaces::{self, Surfaces};
 use crate::walls::{Settings, Shape, Tools, Walls};
 use std::cell::RefCell;
+use std::ffi::c_void;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -23,8 +25,8 @@ pub struct Path {
 }
 
 #[repr(C)]
-pub struct Found {
-    points: *const Pt,
+pub struct Found<Z = ()> {
+    points: *const Point<Z>,
     heads: *const Head,
     count: u32,
     fine: i32,
@@ -37,16 +39,13 @@ struct Bench {
 }
 impl Bench {
     fn found(&self, fine: bool) -> Found {
-        let out = &self.tools.out;
-        Found {
-            points: out.points.as_ptr(),
-            heads: out.heads.as_ptr(),
-            count: out.heads.len() as u32,
-            fine: fine as i32,
-        }
+        found(&self.tools.out, fine)
     }
 }
 thread_local!(static BENCH: RefCell<Bench> = RefCell::default());
+fn found<Z>(out: &Outlines<Z>, fine: bool) -> Found<Z> {
+    Found { points: out.points.as_ptr(), heads: out.heads.as_ptr(), count: out.heads.len() as u32, fine: fine as i32 }
+}
 
 /// # Safety
 /// `at` has to have `n` of them, which nobody changes meanwhile.
@@ -58,7 +57,7 @@ unsafe fn list<'a, T>(at: *const T, n: usize) -> &'a [T] {
     }
 }
 
-fn add(c: &mut Clipper, points: &[Pt], paths: &[Path]) {
+fn add<Z: Height>(c: &mut Clipper<Z>, points: &[Point<Z>], paths: &[Path]) {
     let mut at = 0;
     for p in paths {
         c.collinear = p.preserve_collinear != 0;
@@ -95,6 +94,52 @@ pub unsafe extern "C" fn fast_clip(
         let fine = run(c, op, fills[0], fills[1], &mut b.tools.out);
         b.found(fine)
     })
+}
+
+/// The same for points with heights
+///
+/// # Safety
+/// As `fast_clip`. `fill` has to take `ctx`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_clip_z(
+    points: *const Pz,
+    paths: *const Path,
+    count: usize,
+    op: Op,
+    fills: *const Fill,
+    preserve_collinear: i32,
+    reverse: i32,
+    strict: i32,
+    fill: Option<unsafe extern "C" fn(*mut c_void, *const Pz, *mut Pz)>,
+    ctx: *mut c_void,
+    tree: i32,
+) -> Found<i32> {
+    thread_local!(static HIGH: RefCell<(Clipper<i32>, Outlines<i32>)> = RefCell::default());
+    let paths = list(paths, count);
+    let points = list(points, paths.iter().map(|p| p.points as usize).sum());
+    let fills = list(fills, 2);
+    HIGH.with_borrow_mut(|(c, out)| {
+        c.clear();
+        add(c, points, paths);
+        (c.collinear, c.reverse, c.strict) = (preserve_collinear != 0, reverse != 0, strict != 0);
+        c.fill = fill.map(|f| Box::new(move |_: &mut _, ends: [Pz; 4], at: &mut Pz| f(ctx, ends.as_ptr(), at)) as _);
+        let run = if tree != 0 { Clipper::execute_tree } else { Clipper::execute };
+        let fine = run(c, op, fills[0], fills[1], out);
+        c.fill = None;
+        found(out, fine)
+    })
+}
+/// # Safety
+/// `points` has to have `count` of them.
+#[no_mangle]
+pub unsafe extern "C" fn fast_area(points: *const Pt, count: usize) -> f64 {
+    clipper::area(list(points, count))
+}
+/// # Safety
+/// As `fast_area`
+#[no_mangle]
+pub unsafe extern "C" fn fast_inside(at: *const Pt, points: *const Pt, count: usize) -> i32 {
+    clipper::point_in(*at, list(points, count))
 }
 
 /// `ClipperBase::GetBounds`: left, top, right, bottom
@@ -398,6 +443,14 @@ pub unsafe extern "C" fn fast_kinds(
 #[no_mangle]
 pub unsafe extern "C" fn fast_within(own: *const FastShape, fill: *const FastShape) -> *mut Arc<Surfaces> {
     Box::into_raw(Box::new(surfaces::within(&(*own).surfaces(), &(*fill).islands().shape)))
+}
+/// Islands without kinds
+///
+/// # Safety
+/// `s` has to be as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_elephant(s: *const FastShape, width: f64, by: f64) -> *mut Arc<Surfaces> {
+    Box::into_raw(Box::new(elephant::compensate(&(*s).islands(), width, by)))
 }
 /// # Safety
 /// `s` has to be from one of the functions above.

@@ -5,6 +5,8 @@
 
 #include "fast_more.h"
 #include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/ElephantFootCompensation.hpp"
+#include "libslic3r/Flow.hpp"
 #include "libslic3r/InfillAboveBridges.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
@@ -220,6 +222,19 @@ struct AllSurfaces {
     }
 };
 #endif
+
+ExPolygons elephant_foot_compensation(const ExPolygons &input, const Flow &external_perimeter_flow, const double compensation)
+{
+    const Flat        all(input);
+    const FastShape   s    = all.shape();
+    FastSurfacesHeld *held = fast_elephant(&s, double(external_perimeter_flow.width() + external_perimeter_flow.spacing()), compensation);
+    ExPolygons        out  = islands(fast_surfaces(held).shape);
+    fast_surfaces_free(held);
+#ifdef COMPARE
+    check("elephant_foot_compensation", old_elephant_foot_compensation(input, external_perimeter_flow, compensation), out);
+#endif
+    return out;
+}
 
 void LayerRegion::slices_to_fill_surfaces_clipped()
 {

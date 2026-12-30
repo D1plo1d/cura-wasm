@@ -28,6 +28,8 @@ struct FastSurfaces { FastShape shape; const int32_t *from; };
 // See crates/prusa-fast/src/surfaces.rs and ffi.rs for these. Shapes that are not there are null.
 FastSurfacesHeld *fast_kinds(const FastShape *own, const FastShape *above, const FastShape *below, const FastShape *below_own, float opening, uint8_t bottom);
 FastSurfacesHeld *fast_within(const FastShape *own, const FastShape *fill);
+// The first layer smaller, without kinds: see crates/prusa-fast/src/elephant.rs. Both are in mm.
+FastSurfacesHeld *fast_elephant(const FastShape *s, double width, double by);
 FastSurfaces      fast_surfaces(const FastSurfacesHeld *s);
 void              fast_surfaces_free(FastSurfacesHeld *s);
 struct FastRegion { FastShape slices, fill, inside; int32_t solid_spacing; float reach, walls, narrowest; };

@@ -297,7 +297,7 @@ pub struct Clipper<Z = ()> {
     pub fill: Option<FillHeight<Z>>,
     pub met: Vec<[Z; 2]>,
 }
-pub type FillHeight<Z> = fn(&mut Vec<[Z; 2]>, [Point<Z>; 4], &mut Point<Z>);
+pub type FillHeight<Z> = Box<dyn FnMut(&mut Vec<[Z; 2]>, [Point<Z>; 4], &mut Point<Z>)>;
 
 /// `ClipperZIntersectionVisitor`: a point between two heights gets the number of an entry with them, from -1 down.
 pub fn note_heights(met: &mut Vec<[i32; 2]>, ends: [Pz; 4], at: &mut Pz) {
@@ -1032,11 +1032,15 @@ impl<Z: Height> Clipper<Z> {
 
     fn sweep(&mut self) -> Res<()> {
         let Some(mut y) = self.pop_beam() else {
-            return Err(Failed);
+            return Ok(());
         };
         self.now = y;
         self.insert_minima(y);
         loop {
+            // A level line can be all there is.
+            if self.eager && self.sorted != NIL {
+                self.horizontals()?;
+            }
             match self.pop_beam() {
                 Some(t) => y = t,
                 None if self.current < self.minima.len() => {}
@@ -1732,7 +1736,7 @@ impl<Z: Height> Clipper<Z> {
         if !Z::ANY || at.z != Z::default() {
             return;
         }
-        let Some(fill) = self.fill else { return };
+        let Some(fill) = &mut self.fill else { return };
         let (a, b) = (&e!(self, a), &e!(self, b));
         let ends = [a.bot, a.top, b.bot, b.top];
         match ends.iter().find(|&p| p == at) {
@@ -2995,4 +2999,18 @@ fn meet<Z: Height>(a: &Edge<Z>, b: &Edge<Z>) -> Point<Z> {
         x = if a.dx.abs() > b.dx.abs() { b.top_x(to) } else { a.top_x(to) };
     }
     Point::new(x, to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_level_line() {
+        let mut c = Clipper::<()>::new();
+        c.add_path(&[Pt::new(5, 7), Pt::new(90, 7)], Kind::Subject, false);
+        let mut out = Outlines::default();
+        assert!(c.execute_tree(Op::Difference, Fill::NonZero, Fill::NonZero, &mut out));
+        assert_eq!(out.points, [Pt::new(90, 7), Pt::new(5, 7)]);
+    }
 }

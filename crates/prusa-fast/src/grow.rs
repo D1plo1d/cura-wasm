@@ -69,18 +69,18 @@ pub fn sort_by<T, K: Copy + PartialOrd>(list: &mut Vec<T>, key: impl Fn(&T) -> K
 
 /// Left, top, right and bottom
 #[derive(Clone, Copy, Debug)]
-pub struct Bounds([i32; 4]);
+pub struct Bounds(pub [i32; 4]);
 impl Bounds {
     pub fn of<'a>(p: impl IntoIterator<Item = &'a Pt>) -> Bounds {
         let start = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
         Bounds(p.into_iter().fold(start, |b, p| [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)]))
     }
-    fn wider(self, by: f64) -> Bounds {
+    pub fn wider(self, by: f64) -> Bounds {
         let by = crate::geo::whole32(by.round());
         let b = self.0;
         Bounds([b[0].wrapping_sub(by), b[1].wrapping_sub(by), b[2].wrapping_add(by), b[3].wrapping_add(by)])
     }
-    fn with(self, o: Bounds) -> Bounds {
+    pub fn with(self, o: Bounds) -> Bounds {
         let (a, b) = (self.0, o.0);
         Bounds([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
     }
@@ -260,7 +260,7 @@ impl Tools {
         }
         // Heights say what a point is from: first the boundaries from 1 on, and then the sources.
         let mut c = Clipper::<i32>::new();
-        c.fill = Some(note_heights);
+        c.fill = Some(Box::new(note_heights));
         let add = |c: &mut Clipper<i32>, p: &[Pt], z: i32, kind: Kind| {
             let mut p: Vec<Pz> = p.iter().map(|p| p.at(z)).collect();
             if kind == Kind::Subject {
