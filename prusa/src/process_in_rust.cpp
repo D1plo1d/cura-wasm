@@ -17,8 +17,15 @@
 #include "libslic3r/Print.hpp"
 #undef private
 #undef protected
+#include "tbb/all.h"
 
 namespace Slic3r {
+
+// Rust works with the same threads as what is left of the C++.
+static const bool threads = [] {
+    fast_threads([](size_t count, const void *ctx, void (*run)(const void *, size_t)) { tbb::own_each(count, [&](size_t i) { run(ctx, i); }); });
+    return true;
+}();
 
 static void take(void *to, const char *text, size_t length) { static_cast<std::string *>(to)->append(text, length); }
 

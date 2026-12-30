@@ -21,11 +21,6 @@ namespace Slic3r {
 #include "in_rust_old.h"
 #endif
 
-static const bool threads = [] {
-    fast_threads([](size_t count, const void *ctx, void (*run)(const void *, size_t)) { tbb::own_each(count, [&](size_t i) { run(ctx, i); }); });
-    return true;
-}();
-
 template<class T, class Mesh>
 static std::vector<T> slice(const Mesh &mesh, const std::vector<float> &zs, const MeshSlicingParams &p, const MeshSlicingParamsEx *ex, bool one, const std::function<void()> &stop)
 {
