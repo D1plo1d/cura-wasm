@@ -2735,3 +2735,18 @@ pub unsafe extern "C" fn fast_start_differs(
         take(ctx, out.as_ptr(), out.len());
     }
 }
+/// What differs when a user's own code is run here: see `codes::compare`
+///
+/// # Safety
+/// `data` has to be what that reads.
+#[no_mangle]
+pub unsafe extern "C" fn fast_code_differs(
+    data: *const u8,
+    length: usize,
+    take: extern "C" fn(*mut c_void, *const u8, usize),
+    ctx: *mut c_void,
+) {
+    if let Some(out) = crate::codes::compare(&mut Stream(list(data, length))) {
+        take(ctx, out.as_ptr(), out.len());
+    }
+}

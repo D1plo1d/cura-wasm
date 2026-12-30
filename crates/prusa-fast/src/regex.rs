@@ -828,6 +828,11 @@ impl Regex {
             at = m.again + 1;
         }
     }
+    /// `boost::regex_match`: whether all of a text is what a pattern stands for
+    pub fn is(pattern: &str, text: &str) -> Parsed<bool> {
+        let r = Regex::new(format!("(?s:{pattern})\\z").as_bytes(), false, false)?;
+        Ok(r.find(text.as_bytes(), 0, false)?.is_some_and(|p| p[0].is_some_and(|p| p.0 == 0)))
+    }
     /// Puts something else for all that it finds.
     pub fn replace(&self, text: &[u8], by: &[u8]) -> Parsed<Vec<u8>> {
         let mut out = Vec::with_capacity(text.len());

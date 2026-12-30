@@ -42,13 +42,15 @@ struct Bytes {
             for (const Polygon &h : e.holes) put(true), points(h.points);
         }
     }
-    void settings(const ConfigBase &c)
+    // `types`: with what each is
+    void settings(const ConfigBase &c, bool types = false)
     {
         const auto number  = [this](double v, bool percent = false) { put(v), put(percent); };
         const auto numbers = [&](const auto *v) { list(v->values, [&](const auto &v) { number(double(v)); }); };
         list(c.keys(), [&](const std::string &key) {
             const ConfigOption *o = c.option(key);
             text(key);
+            if (types) size(size_t(o->type()));
             std::vector<std::string> texts;
             switch (o->type()) {
             case coFloat: size(1), number(o->getFloat()); break;

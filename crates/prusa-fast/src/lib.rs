@@ -8,6 +8,7 @@ pub mod beams;
 pub mod brim;
 pub mod check;
 pub mod clipper;
+pub mod codes;
 pub mod config;
 pub mod cooling;
 pub mod cubes;

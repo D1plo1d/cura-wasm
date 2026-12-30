@@ -498,7 +498,10 @@ impl<'a> Job<'a> {
         for (key, v) in &mut print.0 {
             let of_print = crate::options::def(key).is_some_and(|d| d.of == Of::Print);
             let Some(now) = all.get(key).filter(|_| of_print) else { continue };
-            v.clone_from(now);
+            // -0 is the same as 0, which then stays.
+            if v != now {
+                v.clone_from(now);
+            }
             if retract_keys().contains(key) {
                 if let Some(own) = all.get(&format!("filament_{key}")).filter(|o| !o.all_nil()) {
                     v.override_with(own);

@@ -23,6 +23,22 @@ pub enum Type {
     Bool,
     Enum,
 }
+impl Type {
+    /// By its number among `ConfigOptionType`, with or without 0x4000 for a list
+    pub fn numbered(kind: usize) -> Type {
+        match kind & 0x3fff {
+            1 => Type::Float,
+            2 => Type::Int,
+            3 => Type::Text,
+            4 => Type::Percent,
+            5 => Type::Share,
+            6 => Type::Point,
+            7 => Type::Point3,
+            8 => Type::Bool,
+            _ => Type::Enum,
+        }
+    }
+}
 /// Whose setting it is
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Of {
@@ -322,6 +338,35 @@ pub fn unescape_all(s: &str) -> (Vec<String>, bool) {
 }
 const NOT_NIL: &str = "Deserializing nil into a non-nullable object";
 
+/// `vserialize` of anything: `name` is what a number of an `Enum` is called.
+pub fn texts(kind: Type, v: &Value, name: impl Fn(i32) -> String) -> Vec<String> {
+    let nil = || "nil".to_string();
+    let num = |v: &f64| match kind {
+        _ if v.is_nan() => nil(),
+        Type::Percent => general(*v) + "%",
+        _ => general(*v),
+    };
+    let share = |v: &Share| {
+        if v.value.is_nan() {
+            nil()
+        } else {
+            general(v.value) + if v.percent { "%" } else { "" }
+        }
+    };
+    let int = |v: &i32| match kind {
+        _ if *v == NOTHING => nil(),
+        Type::Enum => name(*v),
+        _ => v.to_string(),
+    };
+    match v {
+        Value::Nums(l) => l.iter().map(num).collect(),
+        Value::Ints(l) => l.iter().map(int).collect(),
+        Value::Texts(l) => l.clone(),
+        Value::Shares(l) => l.iter().map(share).collect(),
+        Value::Flags(l) => l.iter().map(|v| if *v == NIL { nil() } else { ((*v != 0) as u8).to_string() }).collect(),
+        Value::Points(l) => l.iter().map(|p| format!("{},{}", general(p[0]), general(p[1]))).collect(),
+    }
+}
 impl Def {
     /// `deserialize`. None: it is nothing that can be read
     pub fn read(&self, s: &str) -> Result<Option<Value>, String> {
@@ -417,43 +462,14 @@ impl Def {
     }
     /// `vserialize`: each of them by itself
     pub fn each(&self, v: &Value) -> Vec<String> {
-        let nil = || "nil".to_string();
-        let num = |v: &f64| match self.kind {
-            _ if v.is_nan() => nil(),
-            Type::Percent => general(*v) + "%",
-            _ => general(*v),
-        };
-        let share = |v: &Share| {
-            if v.value.is_nan() {
-                nil()
-            } else {
-                general(v.value) + if v.percent { "%" } else { "" }
-            }
-        };
-        let int = |v: &i32| match self.kind {
-            _ if *v == NOTHING => nil(),
-            Type::Enum => self.name(*v),
-            _ => v.to_string(),
-        };
-        match v {
-            Value::Nums(l) => l.iter().map(num).collect(),
-            Value::Ints(l) => l.iter().map(int).collect(),
-            Value::Texts(l) => l.clone(),
-            Value::Shares(l) => l.iter().map(share).collect(),
-            Value::Flags(l) => {
-                l.iter().map(|v| if *v == NIL { nil() } else { ((*v != 0) as u8).to_string() }).collect()
-            }
-            Value::Points(l) => {
-                let between = if self.many { "x" } else { "," };
-                l.iter().map(|p| format!("{}{between}{}", general(p[0]), general(p[1]))).collect()
-            }
-        }
+        texts(self.kind, v, |v| self.name(v))
     }
     /// `serialize`
     pub fn write(&self, v: &Value) -> String {
         match v {
             Value::Texts(l) if self.many => escape_all(l),
             Value::Texts(l) => escape(l.first().map_or("", |s| s)),
+            Value::Points(_) if self.many => self.each(v).join(";").replace(',', "x").replace(';', ","),
             _ => self.each(v).join(","),
         }
     }
@@ -478,17 +494,7 @@ fn known() -> &'static Known {
             let pair = |j: &Json| (j[0].as_str().unwrap_or("").to_string(), j[1].as_str().unwrap_or("").to_string());
             let mut d = Def {
                 key: text(j, "key"),
-                kind: match kind & 0x3fff {
-                    1 => Type::Float,
-                    2 => Type::Int,
-                    3 => Type::Text,
-                    4 => Type::Percent,
-                    5 => Type::Share,
-                    6 => Type::Point,
-                    7 => Type::Point3,
-                    8 => Type::Bool,
-                    _ => Type::Enum,
-                },
+                kind: Type::numbered(kind as usize),
                 many: kind & 0x4000 != 0,
                 nil: j["nil"] == true,
                 least: j["min"].as_f64(),

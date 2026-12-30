@@ -14,6 +14,7 @@
 #ifdef COMPARE
 #include <cfloat>
 #include <climits>
+#include "libslic3r/PlaceholderParser.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #endif
 #include "one.hpp"
@@ -145,6 +146,38 @@ static void options(const std::string &to)
 }
 #endif
 
+#ifdef COMPARE
+namespace Slic3r {
+bool compare_code(const PlaceholderParser &p, const std::string &text, unsigned nozzle, const DynamicConfig &given, DynamicConfig out, const DynamicConfig &global, const std::function<std::string()> &run, const DynamicConfig &out_now, const DynamicConfig &global_now);
+}
+// Codes as users could write them, each by itself, with the C++ and with Rust
+static void codes(const nlohmann::json &all)
+{
+    size_t bad = 0, fine = 0, count = 0;
+    for (const auto &one : all) {
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        for (const auto &[key, v] : one["settings"].items()) config.set_deserialize_strict(key, v.get<std::string>());
+        PlaceholderParser p(&config);
+        p.set("num_objects", 3), p.set("scale", new ConfigOptionStrings({"x:100%", "y"})), p.set("print_bed_max", new ConfigOptionFloats({250, 210.5})), p.set("has_wipe_tower", true);
+        p.set("input_filename", "a b.stl"), p.set("layer_num_total", 12), p.set("hull", new ConfigOptionPoints({Vec2d(1.5, 2), Vec2d(3, 4.25)}));
+        DynamicConfig given, out;
+        given.set_key_value("layer_num", new ConfigOptionInt(7)), given.set_key_value("layer_z", new ConfigOptionFloat(1.65)), given.set_key_value("temps", new ConfigOptionInts({200, 215, 0}));
+        out.set_key_value("position", new ConfigOptionFloats({1, 2.5, 3})), out.set_key_value("e_retracted", new ConfigOptionFloats({0, 0.8}));
+        PlaceholderParser::ContextData context;
+        context.global_config = std::make_unique<DynamicConfig>();
+        for (const auto &t : one["codes"]) {
+            const std::string text = t;
+            ++count;
+            try {
+                if (!compare_code(p, text, one["nozzle"], given, out, *context.global_config, [&] { return p.process(text, one["nozzle"], &given, &out, &context); }, out, *context.global_config)) ++bad;
+                ++fine;
+            } catch (const std::runtime_error &e) { if (std::getenv("TELL")) std::printf("%s\n%s\n", text.c_str(), e.what()); }
+        }
+    }
+    std::printf("%zu codes, %zu fine, %zu bad\n", count, fine, bad);
+}
+#endif
+
 int main(int argc, char **argv)
 try {
     std::vector<std::string> plain, set;
@@ -241,6 +274,8 @@ try {
                 std::ofstream(to + name + ".json") << r.dump(1);
             }
 #ifdef COMPARE
+        } else if (what == "codes" && plain.size() == 1) {
+            codes(nlohmann::json::parse(read(plain[0])));
         } else if (what == "options" && plain.size() == 1) {
             options(plain[0]);
 #endif

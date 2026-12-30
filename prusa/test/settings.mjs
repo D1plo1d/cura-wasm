@@ -4,11 +4,13 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { samplePart, toStl } from "../../web/src/sample.js";
 import { dice } from "./cases.mjs";
 const [program, data, to] = process.argv.slice(2, 5).map((p) => resolve(p)), [from, last] = (process.argv[5] || "1-300").split("-").map(Number);
 const known = JSON.parse(readFileSync(new URL("../../crates/prusa-fast/src/options.json", import.meta.url), "utf8")).options.filter((o) => o.all && !o.resin);
 const files = readdirSync(`${data}/printers`).filter((f) => f.endsWith(".json")).sort();
 mkdirSync(to, { recursive: true });
+writeFileSync(`${to}/a.stl`, Buffer.from(toStl(samplePart())));
 const odd = ["", "nil", " 7", "1.50", "+3", "1e3", "-0", "50%", "0.4,0.6", "abc", "1x2,3x4", "a;b", "\"q\" ; c", "back\\slash\nline", "partial", "0,", "-1", "99999", ".5", "0.0000123", "1234567.8"];
 let bad = 0, calls = 0;
 for (let seed = from; seed <= last; seed++) {
@@ -29,14 +31,16 @@ for (let seed = from; seed <= last; seed++) {
     list.push(["choose", { variant: variant.name }], ["nozzles", n]);
     for (let k = 0; k < n; k++) list.push(["choose", { nozzle: k, quality: named(printer.prints), material: named(printer.filaments) }], ["nozzleChanges", { nozzle: k, changes: changes(4) }]);
     list.push(["changes", changes(6)], ["describe", {}], ["describe", { nozzle: Math.floor(any() * n) }], ["describe", { object: { nozzle: 0, own: changes(5) } }], ["printers", ["layer_height"]]);
+    // With START=1 the program only starts a print, which is enough to see whether it would be refused for the same reasons.
+    if (process.env.START) list.push(["add", { name: "a.stl", file: `${to}/a.stl` }], ["slice", { objects: [{ model: 1, name: "a", place: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], nozzle: Math.floor(any() * n), own: changes(3) }] }]);
     // One that cannot be is the end of a run, so each has its own.
-    const until = list.map((c, i) => c[0] === "describe" || c[0] === "printers" ? i : -1).filter((i) => i > 0);
+    const until = list.map((c, i) => ["describe", "printers", "slice"].includes(c[0]) ? i : -1).filter((i) => i > 0);
     for (const i of until) {
         writeFileSync(`${to}/calls.json`, JSON.stringify([...list.slice(0, i).filter((c) => c[0] !== "describe"), list[i]]));
         const r = spawnSync(program, ["run", `${to}/calls.json`, to], { encoding: "utf8", maxBuffer: 1 << 28 });
         calls++;
         if (r.status > 1 || r.status === null || /something else|panick/.test(r.stderr)) { bad++; console.log(`${seed} ${files[(seed - 1) % files.length]} ${JSON.stringify(list[i]).slice(0, 200)}\n${(r.stdout + r.stderr).slice(0, 1500)}`); }
-        else if (process.env.TELL && r.status) console.log(seed, r.stderr.trim());
+        else if (process.env.TELL && r.status) console.log(seed, r.stderr.trim().slice(0, 200));
     }
 }
 console.log(`${calls} calls, ${bad} bad`);

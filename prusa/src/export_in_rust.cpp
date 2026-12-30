@@ -94,6 +94,28 @@ void GCodeGenerator::GCodeOutputStream::writeln(const std::string &what)
 }
 #endif
 
+#ifdef COMPARE
+// Runs the same code in Rust, and says what differs.
+extern "C" void fast_code_differs(const uint8_t *data, size_t length, FastTakeText take, void *ctx);
+bool compare_code(const PlaceholderParser &p, const std::string &text, unsigned nozzle, const DynamicConfig &given, DynamicConfig out, const DynamicConfig &global, const std::function<std::string()> &run, const DynamicConfig &out_now, const DynamicConfig &global_now)
+{
+    Bytes all;
+    all.text(text), all.size(nozzle), all.settings(given, true), all.settings(p.config(), true);
+    if (p.external_config()) all.settings(*p.external_config()); else all.size(0);
+    all.settings(out, true), all.settings(global, true);
+    const auto finish = [&](bool fine, const std::string &made) {
+        all.put(fine), all.text(made), all.settings(out_now, true), all.settings(global_now, true);
+        std::string wrong;
+        fast_code_differs(all.data(), all.s.size(), [](void *to, const char *t, size_t n) { static_cast<std::string *>(to)->append(t, n); }, &wrong);
+        if (!wrong.empty()) std::fprintf(stderr, "code: something else\n%s\n%s\n", text.c_str(), wrong.c_str());
+        return wrong.empty();
+    };
+    try { return finish(true, run()); } catch (const std::runtime_error &e) { finish(false, e.what()); throw; }
+    // It goes wrong while it writes down what is wrong.
+    catch (const std::logic_error &e) { throw std::runtime_error(e.what()); }
+}
+#endif
+
 struct GCodeInRust {
     using Output = GCodeGenerator::GCodeOutputStream;
     using Warn   = std::function<void(bool, const std::string &)>;
@@ -150,7 +172,12 @@ struct GCodeInRust {
                     }
                 }
             p.opt_extruded_volume_total->value = all[0], p.opt_extruded_weight_total->value = all[1];
-            const std::string out = p.parser.process(str(text), nozzle, &config, &p.output_config, &p.context);
+            std::string out;
+#ifdef COMPARE
+            compare_code(p.parser, str(text), nozzle, config, p.output_config, *p.context.global_config, [&] { return out = p.parser.process(str(text), nozzle, &config, &p.output_config, &p.context); }, p.output_config, *p.context.global_config);
+#else
+            out = p.parser.process(str(text), nozzle, &config, &p.output_config, &p.context);
+#endif
             const auto check = [](const char *name, const ConfigOptionFloats *v, size_t n) {
                 if (v && v->values.size() != n) throw Slic3r::RuntimeError(std::string("\"") + name + "\" output variable must not be resized by the script.");
             };
