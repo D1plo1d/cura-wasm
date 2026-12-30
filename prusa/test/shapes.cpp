@@ -7,6 +7,8 @@
 
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Fill/FillRectilinear.hpp"
+#include "libslic3r/ExtrusionEntity.hpp"
+#include "libslic3r/ShortestPath.hpp"
 #include "libslic3r/Surface.hpp"
 using namespace Slic3r;
 
@@ -37,12 +39,39 @@ static ExPolygons shape(Dice &any, int size)
     return diff_ex(union_(add), cut);
 }
 
+// Puts random lines in order, many of them the same or as far from each other.
+static void order(Dice &any)
+{
+    const int step = any(2) ? 1 : 1000000 * (1 + any(3)), size = step == 1 ? 50000000 : 1 + any(12), n = any(4) ? any(12) : any(150);
+    auto      point = [&] { return Point(any(size) * step, any(size) * step); };
+    Polylines lines;
+    ExtrusionPaths                               paths;
+    std::vector<std::unique_ptr<ExtrusionPath>>  own;
+    std::vector<ExtrusionEntity *>               entities;
+    const ExtrusionAttributes                    how(ExtrusionRole::InternalInfill, ExtrusionFlow(1., 0.4f, 0.2f));
+    for (int i = 0; i < n; ++i) {
+        const Point a = point();
+        Polyline    l{a, any(6) ? point() : a};
+        if (any(3) == 0) l.points.insert(l.points.begin() + 1, point());
+        lines.push_back(l);
+        paths.emplace_back(l, how);
+        own.push_back(any(4) ? std::make_unique<ExtrusionPath>(l, how) : std::make_unique<ExtrusionPathOriented>(l, how));
+        entities.push_back(own.back().get());
+    }
+    const Point start = point(), *from = any(2) ? &start : nullptr;
+    chain_extrusion_paths(paths, from);
+    chain_extrusion_entities(entities, from, any(2));
+    chain_polylines(std::move(lines));
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) return 1;
     size_t n = 0, failed = 0;
     for (int seed = std::atoi(argv[1]); seed < std::atoi(argv[2]); ++seed) {
         Dice      any{std::mt19937(seed)};
+        if (std::getenv("TELL")) std::fprintf(stderr, "seed %d\n", seed);
+        order(any);
         const int size = 2000000 + any(20) * 1000000;
         for (const ExPolygon &e : shape(any, size)) {
             Surface s(stInternal, e);
@@ -52,10 +81,12 @@ int main(int argc, char **argv)
             const float densities[] = {1.f, 1.f, 0.5f, 0.2f, 0.07f};
             p.density           = densities[any(5)];
             p.dont_adjust       = any(2);
+            p.prefer_clockwise_movements = any(2);
             p.anchor_length_max = any(4) ? 1000.f : any(2) ? 0.f : 3.f;
             p.anchor_length     = std::min(1000.f, p.anchor_length_max);
-            const InfillPattern all[] = {ipRectilinear, ipMonotonic, ipMonotonic, ipMonotonic, ipMonotonicLines, ipZigZag, ipGrid, ipCubic, ipStars, ipTriangles, ipAlignedRectilinear, ipSupportBase};
-            const std::unique_ptr<Fill> f(Fill::new_from_type(all[any(12)]));
+            const InfillPattern all[] = {ipRectilinear, ipMonotonic, ipMonotonic, ipMonotonic, ipMonotonicLines, ipZigZag, ipGrid, ipCubic, ipStars, ipTriangles, ipAlignedRectilinear, ipSupportBase,
+                                          ipGyroid, ipHoneycomb, ip3DHoneycomb, ipArchimedeanChords, ipHilbertCurve, ipOctagramSpiral, ipLine, ipConcentric};
+            const std::unique_ptr<Fill> f(Fill::new_from_type(all[any(20)]));
             f->layer_id        = any(5);
             f->angle           = any(3) * 0.785398f;
             f->spacing         = 0.2 + any(100) / 150.;
@@ -64,7 +95,6 @@ int main(int argc, char **argv)
             f->link_max_length = any(2) ? 0 : coord_t(scale_(3 * f->spacing));
             f->loop_clipping   = 100000;
             f->set_bounding_box(BoundingBox(Point(0, 0), Point(any(3) ? size : size / 2, size)));
-            if (std::getenv("TELL")) std::fprintf(stderr, "seed %d\n", seed);
             ++n;
             try { f->fill_surface(&s, p); } catch (InfillFailedException &) { ++failed; }
         }

@@ -1,10 +1,11 @@
-// Stands for PrusaSlicer's Fill/FillRectilinear.cpp, whose work is done in crates/prusa-fast/src/rows.rs.
+// Stands for the files in PrusaSlicer's Fill that are in Rust: crates/prusa-fast/src/rows.rs, join.rs and patterns.rs.
 #include <typeinfo>
 
 #include "in_rust.h"
 
 #ifdef COMPARE
 // The original has other names here, see CMakeLists.txt.
+#include "libslic3r/Fill/FillBase.hpp"
 #define FillRectilinear OldFillRectilinear
 #define FillAlignedRectilinear OldFillAlignedRectilinear
 #define FillMonotonic OldFillMonotonic
@@ -15,9 +16,30 @@
 #define FillCubic OldFillCubic
 #define FillSupportBase OldFillSupportBase
 #define FillZigZag OldFillZigZag
+#define FillGyroid OldFillGyroid
+#define FillHoneycomb OldFillHoneycomb
+#define Fill3DHoneycomb OldFill3DHoneycomb
+#define FillPlanePath OldFillPlanePath
+#define FillArchimedeanChords OldFillArchimedeanChords
+#define FillHilbertCurve OldFillHilbertCurve
+#define FillOctagramSpiral OldFillOctagramSpiral
+#define FillLine OldFillLine
+#define FillConcentric OldFillConcentric
 #define sample_grid_pattern old_sample_grid_pattern
 #include "libslic3r/Fill/FillRectilinear.hpp"
 #undef slic3r_FillRectilinear_hpp_
+#include "libslic3r/Fill/FillGyroid.hpp"
+#undef slic3r_FillGyroid_hpp_
+#include "libslic3r/Fill/FillHoneycomb.hpp"
+#undef slic3r_FillHoneycomb_hpp_
+#include "libslic3r/Fill/Fill3DHoneycomb.hpp"
+#undef slic3r_Fill3DHoneycomb_hpp_
+#include "libslic3r/Fill/FillPlanePath.hpp"
+#undef slic3r_FillPlanePath_hpp_
+#include "libslic3r/Fill/FillLine.hpp"
+#undef slic3r_FillLine_hpp_
+#include "libslic3r/Fill/FillConcentric.hpp"
+#undef slic3r_FillConcentric_hpp_
 #undef FillRectilinear
 #undef FillAlignedRectilinear
 #undef FillMonotonic
@@ -28,33 +50,31 @@
 #undef FillCubic
 #undef FillSupportBase
 #undef FillZigZag
+#undef FillGyroid
+#undef FillHoneycomb
+#undef Fill3DHoneycomb
+#undef FillPlanePath
+#undef FillArchimedeanChords
+#undef FillHilbertCurve
+#undef FillOctagramSpiral
+#undef FillLine
+#undef FillConcentric
 #undef sample_grid_pattern
 #endif
 #include "libslic3r/Fill/FillRectilinear.hpp"
+#include "libslic3r/Fill/FillGyroid.hpp"
+#include "libslic3r/Fill/FillHoneycomb.hpp"
+#include "libslic3r/Fill/Fill3DHoneycomb.hpp"
+#include "libslic3r/Fill/FillPlanePath.hpp"
+#include "libslic3r/Fill/FillLine.hpp"
+#include "libslic3r/Fill/FillConcentric.hpp"
+#include "libslic3r/Arachne/WallToolPaths.hpp"
+#include "libslic3r/Arachne/utils/ExtrusionLine.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ShortestPath.hpp"
 #include "libslic3r/Surface.hpp"
 
 namespace Slic3r {
-
-struct Rows {
-    FastRowsHeld *held;
-    FastRows      all;
-    explicit Rows(FastRowsHeld *held) : held(held), all(fast_rows_at(held)) {}
-    Rows(const Rows &) = delete;
-    ~Rows() { fast_rows_free(held); }
-
-    template<class T> static std::vector<T> list(const FastPoint *points, const uint32_t *ends, size_t count)
-    {
-        std::vector<T> out(count);
-        const Point   *p = reinterpret_cast<const Point *>(points);
-        for (size_t i = 0, at = 0; i < count; at = ends[i], ++i) out[i].points.assign(p + at, p + ends[i]);
-        return out;
-    }
-    Polylines lines() const { return list<Polyline>(all.points, all.ends, all.count); }
-    Polygons  outer() const { return list<Polygon>(all.outer, all.outer_ends, all.outer_count); }
-};
-static FastPoint fast(const Point &p) { return {p.x(), p.y()}; }
 
 #ifdef COMPARE
 void old_connect_infill(Polylines &&lines, const std::vector<const Polygon *> &around, const BoundingBox &box, Polylines &out, const double spacing, const FillParams &params);
@@ -227,5 +247,92 @@ Points sample_grid_pattern(const ExPolygons &islands, coord_t spacing, const Bou
 }
 Points sample_grid_pattern(const ExPolygon &island, coord_t spacing, const BoundingBox &box) { return sample_grid_pattern(ExPolygons{island}, spacing, box); }
 Points sample_grid_pattern(const Polygons &polygons, coord_t spacing, const BoundingBox &box) { return sample_grid_pattern(union_ex(polygons), spacing, box); }
+
+// The patterns that work on one area after the other
+struct Drawn {
+    Polylines lines;
+    double    spacing;
+};
+static Drawn draw(int32_t kind, const Fill &f, float angle, const Point &through, int32_t odd, const ExPolygon &area, const FillParams &p)
+{
+    Flat s;
+    s.add(area);
+    const FastShape   shape = s.shape();
+    const BoundingBox &b     = f.bounding_box;
+    const FastPattern how{kind, angle, fast(through), f.spacing, f.z, p.resolution, double(f.loop_clipping), p.density, p.anchor_length, p.anchor_length_max, !p.dont_adjust, odd, p.prefer_clockwise_movements, {b.min.x(), b.min.y(), b.max.x(), b.max.y()}};
+    const Rows made(fast_pattern(&shape, &how));
+    return {made.lines(), made.all.spacing};
+}
+#ifdef COMPARE
+template<class Old> static void compare_area(const char *what, const Fill &now, double spacing, const FillParams &p, unsigned int layers, const std::pair<float, Point> &direction, const ExPolygon &area, const Polylines &lines)
+{
+    struct Open : Old { using Old::_fill_surface_single; } old;
+    static_cast<Fill &>(old) = now;
+    old.spacing              = spacing;
+    Polylines all;
+    old._fill_surface_single(p, layers, direction, area, all);
+    check(what, all, lines);
+    check(what, old.spacing, now.spacing);
+}
+#define COMPARE_AREA(Name) compare_area<OldFill##Name>("Fill" #Name, *this, spacing, params, layers, direction, area, made.lines);
+#else
+#define COMPARE_AREA(Name)
+#endif
+#define PATTERN(Name, kind, angle, odd) \
+    void Fill##Name::_fill_surface_single(const FillParams &params, unsigned int layers, const std::pair<float, Point> &direction, ExPolygon area, Polylines &out) \
+    { \
+        [[maybe_unused]] const double spacing = this->spacing; \
+        Drawn made = draw(kind, *this, angle, direction.second, odd, area, params); \
+        this->spacing = made.spacing; \
+        COMPARE_AREA(Name) \
+        append(out, std::move(made.lines)); \
+    }
+PATTERN(Gyroid, 0, this->angle, 0)
+PATTERN(Honeycomb, 1, direction.first, 0)
+PATTERN(3DHoneycomb, 2, direction.first, (this->layer_id / layers) % 2)
+PATTERN(Line, 6, direction.first, 0)
+PATTERN(Concentric, 7, direction.first, 0)
+// Rings of any width, which Arachne makes
+void FillConcentric::_fill_surface_single(const FillParams &params, unsigned int layers, const std::pair<float, Point> &direction, ExPolygon area, ThickPolylines &out)
+{
+    const coord_t width = scaled<coord_t>(this->spacing);
+    if (!(params.density > 0.9999f && !params.dont_adjust)) {
+        Polylines lines;
+        this->_fill_surface_single(params, layers, direction, std::move(area), lines);
+        append(out, to_thick_polylines(std::move(lines), width));
+        return;
+    }
+    const Point            size = area.contour.bounding_box().size();
+    const Polygons         outline = offset(area, float(width) / 2.f); // Only referred to by the next
+    Arachne::WallToolPaths paths(outline, width, width, std::max(size.x(), size.y()) / width + 1, 0, params.layer_height, *this->print_object_config, *this->print_config);
+    Point                  last(0, 0);
+    for (const Arachne::VariableWidthLines &loop : paths.getToolPaths())
+        for (const Arachne::ExtrusionLine &wall : loop) {
+            if (wall.empty()) continue;
+            ThickPolyline line = Arachne::to_thick_polyline(wall);
+            if (wall.is_closed) {
+                if (wall.is_contour() != params.prefer_clockwise_movements) line.reverse();
+                line.start_at_index(nearest_point_index(line.points, last));
+            }
+            last = line.last_point();
+            line.clip_end(this->loop_clipping);
+            if (line.is_valid()) out.emplace_back(std::move(line));
+        }
+}
+void FillPlanePath::_fill_surface_single(const FillParams &params, unsigned int layers, const std::pair<float, Point> &direction, ExPolygon area, Polylines &out)
+{
+    const int kind = dynamic_cast<FillArchimedeanChords *>(this) ? 3 : dynamic_cast<FillHilbertCurve *>(this) ? 4 : 5;
+    Drawn     made = draw(kind, *this, direction.first, direction.second, 0, area, params);
+#ifdef COMPARE
+    if (kind == 3) COMPARE_AREA(ArchimedeanChords)
+    if (kind == 4) COMPARE_AREA(HilbertCurve)
+    if (kind == 5) COMPARE_AREA(OctagramSpiral)
+#endif
+    append(out, std::move(made.lines));
+}
+// Only the class of all three uses these.
+void FillArchimedeanChords::generate(coord_t, coord_t, coord_t, coord_t, const double, InfillPolylineOutput &) {}
+void FillHilbertCurve::generate(coord_t, coord_t, coord_t, coord_t, const double, InfillPolylineOutput &) {}
+void FillOctagramSpiral::generate(coord_t, coord_t, coord_t, coord_t, const double, InfillPolylineOutput &) {}
 
 } // namespace Slic3r

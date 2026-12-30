@@ -10,10 +10,10 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 | 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`) | 3,500 | Begun: elephant's foot (`elephant.rs`), with the grid of edges that others need too (`edges.rs`) |
 | 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `Feature`) | 5,000 | |
 | 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Begun: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`), how tops, bottoms and bridges grow into what is around them, and which way bridges go (`grow.rs`, `external.rs`). Not yet: solid infill as a bridge over sparse infill, which needs infill first |
-| 7 | Infill | 8,700 | Begun: everything in straight lines (`rows.rs`), which is also solid layers and supports, and joining lines along the outline (`join.rs`). Not yet: gyroid, honeycombs, adaptive, lightning and the other patterns |
+| 7 | Infill | 8,700 | Mostly done: everything in straight lines (`rows.rs`), which is also solid layers and supports; joining lines along the outline (`join.rs`); gyroid, both honeycombs, spirals, Hilbert's curve, zigzag lines and rings (`patterns.rs`). Not yet: adaptive and support cubic, lightning, ensuring, and `Fill.cpp`, which says what is filled how |
 | 8 | Supports: grid, snug, organic | 8,300 | |
 | 9 | Skirt, brim, wipe tower | 5,000 | |
-| 10 | Seams, and the way from one line to the next | 7,500 | |
+| 10 | Seams, and the way from one line to the next | 7,500 | Begun: the order of lines, areas and objects (`ShortestPath`, in `order.rs`), with the search tree and the queue that others need too (`near.rs`) |
 | 11 | G-code: writing it, cooling, pressure, and reading it again for times | 12,000 | |
 | 12 | Settings, profiles, and the language in start codes | 14,000 | |
 | 13 | Files: STL, OBJ, 3MF, binary G-code; meshes | 9,000 | |
@@ -23,7 +23,7 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 
 1. Its functions get a counterpart in `crates/prusa-fast`, called with plain lists: `ffi.rs` there, `prusa/src/fast_more.h` on the side of C++.
 2. `prusa/src/in_rust.cpp` stands for the C++ file, which is no longer compiled. With `cmake -DCOMPARE=ON` both are, every call goes to both, and the program stops where they differ.
-3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`. For infill, `compare-shapes` (`prusa/test/shapes.cpp`) also fills thousands of random areas in a second or two.
+3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`. For infill, `compare-shapes` (`prusa/test/shapes.cpp`) also fills thousands of random areas and puts random lines in order, within minutes.
 4. Then the ordinary build is held against PrusaSlicer itself, natively and in WebAssembly, as on every change.
 
 A function that is only part of a C++ file stays there within `#ifdef COMPARE`, under a name that begins with `old_`.

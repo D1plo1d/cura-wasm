@@ -63,13 +63,13 @@ impl Lines {
     }
 }
 
-fn scale(v: f64) -> f64 {
+pub fn scale(v: f64) -> f64 {
     v / 0.000001
 }
 fn round(v: f64) -> i32 {
     whole32(v.round())
 }
-fn turned(p: Pt, c: f64, s: f64) -> Pt {
+pub fn turned(p: Pt, c: f64, s: f64) -> Pt {
     let (x, y) = (p.x as f64, p.y as f64);
     Pt::new(round(c * x - s * y), round(c * y + s * x))
 }

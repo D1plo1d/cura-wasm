@@ -982,7 +982,7 @@ impl Hold {
     }
 }
 /// `Polyline::clip_end`
-fn shorter(l: &mut Vec<Pt>, mut by: f64) {
+pub fn shorter(l: &mut Vec<Pt>, mut by: f64) {
     while by > 0.0 {
         let Some(last) = l.pop() else { return };
         let Some(&before) = l.last() else { return };
