@@ -70,7 +70,7 @@ fn file(s: Sent) -> Json {
 }
 fn engine(s: Sent) -> cura_engine::cfg::Settings {
     let limit = s.limit.into_iter().map(|(k, n)| (k, json!(n))).collect();
-    cura_engine::cfg::Settings { global: s.global, extruders: s.nozzles, limit, objects: vec![] }
+    cura_engine::cfg::Settings { global: s.global, extruders: s.nozzles, limit, ..Default::default() }
 }
 
 fn slice(placed: &[cura_engine::Placed], settings: &cura_engine::cfg::Settings, out: &str) {
@@ -270,11 +270,16 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut files = vec![];
     let mut changes = vec![];
+    // How thick each layer after the first is
+    let mut layers = vec![];
     let mut i = 1;
     while i < args.len() {
         if args[i] == "-s" {
             let (k, v) = args[i + 1].split_once('=').expect("-s setting=value");
             changes.push((k.to_string(), v.to_string()));
+            i += 1;
+        } else if args[i] == "-l" {
+            layers = args[i + 1].split(',').map(|h| (h.parse::<f64>().expect("-l 0.1,0.2") * 1000.0) as C).collect();
             i += 1;
         } else {
             files.push(args[i].as_str());
@@ -354,7 +359,7 @@ fn main() {
                     cura_engine::Placed { model: m, place, name, own: Default::default(), paint: None }
                 })
                 .collect();
-            slice(&placed, &engine(all), out);
+            slice(&placed, &cura_engine::cfg::Settings { layers, ..engine(all) }, out);
         }
         // What `CuraEngine slice -r` reads: the settings of the printer, its extruders and each model
         (Some("run"), [file, out]) => run(Path::new(file), out),

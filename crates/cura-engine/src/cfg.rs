@@ -146,6 +146,14 @@ pub struct Settings {
     pub limit: Map<String, Json>,
     /// What each model has of its own on this printer, in place of `Placed::own`. Empty if that goes for all printers
     pub objects: Vec<Map<String, Json>>,
+    /// How thick each layer after the first is, from below, if somebody has said so. Cura has nothing like it.
+    pub layers: Vec<C>,
+    /// How much further what is painted to have no supports reaches to every side. Cura leaves a rim of them at the
+    /// edges of a model, as wide as the cells that it looks for paint in.
+    pub free: C,
+    /// Whether seams go to where they are painted wherever that is. Cura only takes corners of a wall for them, of which
+    /// there may be none.
+    pub seams: bool,
 }
 
 impl Settings {
@@ -189,6 +197,12 @@ pub struct Cfgs {
     pub models: Vec<Cfg>,
     /// `has_painted_support`
     pub painted_support: bool,
+    /// `Settings::layers`
+    pub layers: Vec<C>,
+    /// `Settings::free`
+    pub free: C,
+    /// `Settings::seams`
+    pub seams: bool,
 }
 
 impl Cfgs {
@@ -199,6 +213,9 @@ impl Cfgs {
             nozzles: (0..count).map(|n| Cfg::new(&s.extruder(n))).collect(),
             models: models.iter().map(|m| Cfg::new(&s.model(m))).collect(),
             painted_support: false,
+            layers: s.layers.clone(),
+            free: s.free,
+            seams: s.seams,
         };
         if count == 0 {
             return Err("The printer has no nozzle.".into());
@@ -226,6 +243,7 @@ impl Cfgs {
             }
             format!("{c:?}")
         })
+        .chain([format!("{:?} {} {}", self.layers, self.free, self.seams)])
         .collect()
     }
     /// Another model, with settings `own`

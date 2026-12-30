@@ -60,13 +60,25 @@ pub struct Path<'a> {
     pub outer: bool,
     /// Where it has to start
     pub force: Option<usize>,
+    /// Whether nothing else counts then
+    pub fixed: bool,
     seam: Seam,
 }
 
 impl<'a> Path<'a> {
     pub fn new(points: impl Into<Cow<'a, [Pt]>>, id: usize, closed: bool) -> Path<'a> {
         let seam = Seam::SHORTEST;
-        Path { points: points.into(), id, closed, start: 0, backwards: false, outer: false, force: None, seam }
+        Path {
+            points: points.into(),
+            id,
+            closed,
+            start: 0,
+            backwards: false,
+            outer: false,
+            force: None,
+            fixed: false,
+            seam,
+        }
     }
     /// Where the nozzle is after it
     pub fn end(&self) -> Pt {
@@ -362,6 +374,9 @@ impl<'a> Order<'a> {
 
     /// The best corner of a closed path to start at: `BestElementFinder` and its criteria
     fn seam_of(&self, p: &Path, to: Pt) -> usize {
+        if let (Some(i), true) = (p.force, p.fixed) {
+            return i;
+        }
         let q = &p.points;
         let n = q.len();
         let corners = p.seam.kind == SeamKind::Corner && p.force.is_none();
@@ -798,6 +813,23 @@ pub enum WallPart {
     Inner,
 }
 
+/// Makes `p`, on the side after corner `i`, a corner, if it is not next to one
+fn corner_at(j: &mut Vec<Junction>, i: usize, p: Pt) -> usize {
+    let n = j.len();
+    let (a, b) = (j[i], j[(i + 1) % n]);
+    if dist2(p, a.p) <= 25 {
+        return i;
+    }
+    if dist2(p, b.p) <= 25 {
+        return (i + 1) % n;
+    }
+    let total = dist(b.p, a.p);
+    // The widths of the two ends are the wrong way around, as in the original.
+    let w = b.w as C * dist(p, b.p) / total + a.w as C * dist(p, a.p) / total;
+    j.insert(i + 1, Junction { p, w: w as i32, inset: a.inset });
+    i + 1
+}
+
 /// A wall, where on it to start and which way to go
 pub struct Wall {
     pub line: Line,
@@ -821,12 +853,16 @@ impl InsetOrder<'_> {
             return vec![];
         }
         let before = if self.by_inset { self.inset_order(&lines) } else { self.region_order(&lines) };
-        let forced: Vec<Option<usize>> =
-            lines.iter_mut().map(|l| if l.closed && !self.on_corners { self.insert_seam(l) } else { None }).collect();
+        let force = |l: &mut Line| match l.closed && !self.on_corners {
+            true => self.painted_seam(l).map(|i| (i, true)).or_else(|| self.insert_seam(l).map(|i| (i, false))),
+            false => None,
+        };
+        let forced: Vec<Option<(usize, bool)>> = lines.iter_mut().map(force).collect();
         let points: Vec<Vec<Pt>> = lines.iter().map(|l| l.j.iter().map(|j| j.p).collect()).collect();
         let paths = lines.iter().zip(&points).zip(forced).enumerate();
         let paths = paths.map(|(i, ((l, p), force))| Path {
-            force,
+            force: force.map(|f| f.0),
+            fixed: force.is_some_and(|f| f.1),
             outer: l.closed && l.inset == 0,
             ..Path::new(&p[..], i, l.closed)
         });
@@ -851,6 +887,14 @@ impl InsetOrder<'_> {
                 lines[i].take().map(|line| Wall { line, start, closed, backwards })
             })
             .collect()
+    }
+
+    /// A corner where a seam is painted, if that is to count wherever it is
+    fn painted_seam(&self, l: &mut Line) -> Option<usize> {
+        let paint = self.paint?;
+        let ring: Vec<Pt> = l.j.iter().map(|j| j.p).collect();
+        let (i, p) = paint.wanted(&ring, l.inset)?;
+        Some(corner_at(&mut l.j, i, p))
     }
 
     /// `insertSeamPoint`: a corner right where the seam should be
@@ -889,18 +933,7 @@ impl InsetOrder<'_> {
                 (best.1, closest_on_segment(want, j[best.1].p, j[(best.1 + 1) % n].p))
             }
         };
-        let (a, b) = (j[i], j[(i + 1) % n]);
-        if dist2(p, a.p) <= 25 {
-            return Some(i);
-        }
-        if dist2(p, b.p) <= 25 {
-            return Some((i + 1) % n);
-        }
-        let total = dist(b.p, a.p);
-        // The widths of the two ends are the wrong way around, as in the original.
-        let w = b.w as C * dist(p, b.p) / total + a.w as C * dist(p, a.p) / total;
-        j.insert(i + 1, Junction { p, w: w as i32, inset: a.inset });
-        Some(i + 1)
+        Some(corner_at(j, i, p))
     }
 
     /// `getRegionOrder`: which walls enclose which others
