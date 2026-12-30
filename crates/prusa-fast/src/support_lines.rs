@@ -922,6 +922,8 @@ pub fn lay(s: &Islands, p: Pattern, l: &Laid, first: &Mutex<f64>) -> Shape {
         }
         Pattern::Supporting => {
             let step = whole32(scale(spacing) / density as f64);
+            let back = -angle as f64;
+            let through = turned(through, cos(back), sin(back));
             let sweep = Sweep { turn: 0.0, through, back: 0.0, margin: 0, spacing: step, shift: 0 };
             let made = rows::hatch(s, -angle, whole32(scale(0.0 - 0.5 * spacing) as f32 as f64), &[sweep]);
             if made.failed || made.outer.ends.is_empty() {
