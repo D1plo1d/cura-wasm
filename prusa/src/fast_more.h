@@ -157,6 +157,12 @@ struct FastSpiral;
 FastSpiral *fast_spiral_new(float z, int32_t filament, int32_t relative, float reach);
 void        fast_spiral_free(FastSpiral *s);
 void        fast_spiral(FastSpiral *s, const char *text, size_t length, int32_t on, int32_t first, int32_t last, FastTake take, void *ctx);
+// The user's own replacements: see crates/prusa-fast/src/replace.rs. Four texts for each. If there is a mistake, `take` gets what it is,
+// and it gives null or 0.
+struct FastReplace;
+FastReplace *fast_replace_new(const char *const *texts, const size_t *lengths, size_t count, FastTake take, void *ctx);
+void         fast_replace_free(FastReplace *r);
+int32_t      fast_replace(const FastReplace *r, const char *text, size_t length, FastTake take, void *ctx);
 
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);

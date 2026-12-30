@@ -22,6 +22,7 @@ use crate::perimeters;
 use crate::plastic::{self, Flow, How, Plastic, TooThin};
 use crate::pressure::Pressure;
 use crate::reader::Reader;
+use crate::replace::Replace;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::spiral::Spiral;
@@ -1202,4 +1203,46 @@ pub unsafe extern "C" fn fast_spiral(
 ) {
     let out = (*s).layer(list(text, length), on != 0, first != 0, last != 0);
     take(ctx, out.as_ptr(), out.len());
+}
+
+/// # Safety
+/// `texts` and `lengths` have to be `count` long, and each text as long as it says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_replace_new(
+    texts: *const *const u8,
+    lengths: *const usize,
+    count: usize,
+    take: TakeText,
+    ctx: *mut c_void,
+) -> *mut Replace {
+    let all: Vec<&[u8]> = list(texts, count).iter().zip(list(lengths, count)).map(|(t, n)| list(*t, *n)).collect();
+    match Replace::new(&all) {
+        Ok(r) => Box::into_raw(Box::new(r)),
+        Err(e) => {
+            take(ctx, e.as_ptr(), e.len());
+            std::ptr::null_mut()
+        }
+    }
+}
+/// # Safety
+/// `r` has to be from `fast_replace_new`, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_replace_free(r: *mut Replace) {
+    drop(Box::from_raw(r));
+}
+/// # Safety
+/// `r` has to be from `fast_replace_new`, and `text` `length` long.
+#[no_mangle]
+pub unsafe extern "C" fn fast_replace(
+    r: *const Replace,
+    text: *const u8,
+    length: usize,
+    take: TakeText,
+    ctx: *mut c_void,
+) -> i32 {
+    let done = (*r).layer(list(text, length));
+    let fine = done.is_ok() as i32;
+    let out = done.unwrap_or_else(String::into_bytes);
+    take(ctx, out.as_ptr(), out.len());
+    fine
 }

@@ -3,6 +3,7 @@
 
 #include "libslic3r/GCode.hpp"
 #include "libslic3r/GCode/CoolingBuffer.hpp"
+#include "libslic3r/GCode/FindReplace.hpp"
 #include "libslic3r/GCode/PressureEqualizer.hpp"
 #include "libslic3r/GCode/SpiralVase.hpp"
 #ifdef COMPARE
@@ -30,6 +31,10 @@
 #undef slic3r_SpiralVase_hpp_
 #include "libslic3r/GCode/SpiralVase.cpp"
 #undef SpiralVase
+#define GCodeFindReplace OldGCodeFindReplace
+#undef slic3r_FindReplace_hpp_
+#include "libslic3r/GCode/FindReplace.cpp"
+#undef GCodeFindReplace
 #endif
 
 namespace Slic3r {
@@ -167,6 +172,37 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last)
     before.enable(m_enabled && !m_transition_layer);
     before.enable(m_enabled);
     same(m_enabled ? "spiral" : "spiral, not yet", gcode, before.process_layer(gcode, last), out);
+#endif
+    return out;
+}
+
+GCodeFindReplace::GCodeFindReplace(const std::vector<std::string> &list)
+{
+    std::vector<const char *> texts;
+    std::vector<size_t>       lengths;
+    std::string               wrong;
+    for (const std::string &s : list) texts.push_back(s.data()), lengths.push_back(s.size());
+    FastReplace *r = fast_replace_new(texts.data(), lengths.data(), texts.size(), take, &wrong);
+#ifdef COMPARE
+    bool was_fine = true;
+    try {
+        old<OldGCodeFindReplace>(this, list);
+    } catch (const Slic3r::RuntimeError &e) {
+        was_fine = false;
+    }
+    if (was_fine && !r && std::getenv("TELL")) std::fprintf(stderr, "%s\n", wrong.c_str());
+    if (wrong.find("not supported") == std::string::npos) check("replacements, whether they can be read", was_fine, r != nullptr);
+#endif
+    if (!r) throw Slic3r::RuntimeError(wrong);
+    m_rust = {r, [](void *p) { fast_replace_free(static_cast<FastReplace *>(p)); }};
+}
+
+std::string GCodeFindReplace::process_layer(const std::string &gcode)
+{
+    std::string out;
+    if (!fast_replace(static_cast<const FastReplace *>(m_rust.get()), gcode.data(), gcode.size(), take, &out)) throw Slic3r::RuntimeError(out);
+#ifdef COMPARE
+    same("replacements", gcode, old<OldGCodeFindReplace>(this).process_layer(gcode), out);
 #endif
     return out;
 }

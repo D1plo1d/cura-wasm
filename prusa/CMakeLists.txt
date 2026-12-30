@@ -82,7 +82,7 @@ set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorit
     ${L}/Fill/FillRectilinear.cpp ${L}/Fill/FillGyroid.cpp ${L}/Fill/FillHoneycomb.cpp ${L}/Fill/Fill3DHoneycomb.cpp ${L}/Fill/FillPlanePath.cpp ${L}/Fill/FillLine.cpp ${L}/Fill/FillConcentric.cpp ${L}/Fill/FillEnsuring.cpp ${L}/Fill/FillAdaptive.cpp
     ${LIGHTNING} ${ARACHNE} ${WALLS} ${L}/MultiMaterialSegmentation.cpp ${VORONOI} ${BEAMS})
 # With COMPARE these are inside of what stands for them.
-list(REMOVE_ITEM CORE ${L}/GCode/CoolingBuffer.cpp ${L}/GCode/PressureEqualizer.cpp ${L}/GCode/SpiralVase.cpp)
+list(REMOVE_ITEM CORE ${L}/GCode/CoolingBuffer.cpp ${L}/GCode/PressureEqualizer.cpp ${L}/GCode/SpiralVase.cpp ${L}/GCode/FindReplace.cpp)
 if(COMPARE)
     add_compile_definitions(COMPARE)
     set_source_files_properties(${L}/TriangleMeshSlicer.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "slice_mesh=old_slice_mesh;slice_mesh_ex=old_slice_mesh_ex;slice_mesh_slabs=old_slice_mesh_slabs;project_mesh=old_project_mesh")
@@ -176,5 +176,7 @@ else()
     if(COMPARE)
         add_executable(compare-shapes EXCLUDE_FROM_ALL test/shapes.cpp)
         target_link_libraries(compare-shapes own core own libs Threads::Threads)
+        add_executable(compare-text EXCLUDE_FROM_ALL test/text.cpp)
+        target_link_libraries(compare-text own core own libs Threads::Threads)
     endif()
 endif()

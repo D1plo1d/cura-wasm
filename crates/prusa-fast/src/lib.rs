@@ -39,6 +39,8 @@ pub mod pieces;
 pub mod plastic;
 pub mod pressure;
 pub mod reader;
+mod regex;
+pub mod replace;
 pub mod rows;
 pub mod rstar;
 pub mod slices;
