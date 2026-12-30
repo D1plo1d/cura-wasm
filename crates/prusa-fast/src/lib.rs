@@ -4,6 +4,7 @@
 pub mod arachne;
 pub mod beading;
 pub mod clipper;
+pub mod cubes;
 pub mod deep;
 pub mod diagram;
 pub mod edges;
@@ -25,6 +26,7 @@ pub mod order;
 pub mod par;
 pub mod patterns;
 pub mod rows;
+pub mod rstar;
 pub mod slices;
 pub mod surfaces;
 pub mod walls;

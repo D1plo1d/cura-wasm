@@ -8,9 +8,11 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Fill/FillRectilinear.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
+#include "libslic3r/Fill/FillAdaptive.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/ShortestPath.hpp"
 #include "libslic3r/Surface.hpp"
+#include "libslic3r/TriangleMesh.hpp"
 using namespace Slic3r;
 
 struct Dice {
@@ -65,6 +67,42 @@ static void order(Dice &any)
     chain_polylines(std::move(lines));
 }
 
+// Adaptive infill in a heap of boxes and balls, at several heights
+static void cubes(Dice &any)
+{
+    indexed_triangle_set mesh;
+    for (int i = 0, n = 1 + any(4); i < n; ++i) {
+        indexed_triangle_set one = any(2) ? its_make_cube(5 + any(30), 5 + any(30), 5 + any(30)) : its_make_sphere(5 + any(15), PI / (4 + any(12)));
+        const Vec3f          at(any(40), any(40), any(20));
+        for (stl_vertex &v : one.vertices) v += at;
+        its_merge(mesh, one);
+    }
+    std::vector<Vec3d> more;
+    for (int i = 0, n = any(3) * 3; i < n; ++i) more.emplace_back(any(4000) / 100., any(4000) / 100., any(3000) / 100.);
+    const Eigen::Matrix3d turn = FillAdaptive::transform_to_octree().toRotationMatrix();
+    for (stl_vertex &v : mesh.vertices) v = (turn * v.cast<double>()).cast<float>();
+    for (Vec3d &v : more) v = (turn * v).eval();
+    const auto octree = FillAdaptive::build_octree(mesh, more, 0.7 + any(100) / 40., any(2));
+    for (int i = 0; i < 4; ++i)
+        for (const ExPolygon &e : shape(any, 40000000)) {
+            Surface s(stInternal, e);
+            s.thickness_layers = 1;
+            FillParams p;
+            p.density           = 0.2f;
+            p.anchor_length_max = any(4) ? 20.f : any(2) ? 0.f : 3.f;
+            p.anchor_length     = std::min(any(2) ? 5.f : 2.f, p.anchor_length_max);
+            const std::unique_ptr<Fill> f(Fill::new_from_type(ipAdaptiveCubic));
+            f->adapt_fill_octree = octree.get();
+            f->layer_id          = 1;
+            f->angle             = 0.f;
+            f->spacing           = 0.3 + any(100) / 200.;
+            f->overlap           = 0;
+            f->z                 = any(3000) / 100.;
+            f->set_bounding_box(BoundingBox(Point(0, 0), Point(40000000, 40000000)));
+            f->fill_surface(&s, p);
+        }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) return 1;
@@ -73,6 +111,7 @@ int main(int argc, char **argv)
         Dice      any{std::mt19937(seed)};
         if (std::getenv("TELL")) std::fprintf(stderr, "seed %d\n", seed);
         order(any);
+        if (seed % 4 == 0) cubes(any);
         const int size = 2000000 + any(20) * 1000000;
         for (const ExPolygon &e : shape(any, size)) {
             Surface s(stInternal, e);

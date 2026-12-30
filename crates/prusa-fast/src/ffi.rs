@@ -3,6 +3,7 @@
 use crate::arachne::Junction;
 use crate::beading::Strategy;
 use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Point, Pt, Pz};
+use crate::cubes;
 use crate::elephant;
 use crate::ensure;
 use crate::external;
@@ -763,6 +764,40 @@ pub unsafe extern "C" fn fast_ensure_end(
     }
     let (points, ends, width, caps) = (points.as_ptr(), ends.as_ptr(), widths.as_ptr(), caps.as_ptr());
     take(ctx, &FastThick { points, ends, width, caps, count: done.len() });
+}
+/// Cubes for adaptive infill. See `cubes::Cubes::new`
+///
+/// # Safety
+/// The lists have to be as long as they say. `up` may be null. `turn` has to have three rows.
+#[no_mangle]
+pub unsafe extern "C" fn fast_cubes(
+    mesh: *const FastMesh,
+    more: *const [f64; 3],
+    count: usize,
+    gap: f64,
+    up: *const [f64; 3],
+    turn: *const [[f64; 3]; 3],
+) -> *mut cubes::Cubes {
+    let c = cubes::Cubes::new(&(*mesh).mesh(), list(more, count), gap, up.as_ref().copied(), &*turn);
+    Box::into_raw(Box::new(c))
+}
+/// # Safety
+/// `c` has to be from `fast_cubes`, and not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_cubes_free(c: *mut cubes::Cubes) {
+    drop(Box::from_raw(c));
+}
+/// Infill along these cubes
+///
+/// # Safety
+/// As `fast_rows` and `fast_cubes_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_cubic(
+    c: *const cubes::Cubes,
+    s: *const FastShape,
+    how: *const patterns::Pattern,
+) -> *mut Arc<rows::Lines> {
+    Box::into_raw(Box::new(cubes::fill(&*c, &(*s).islands(), &*how)))
 }
 /// Joins lines along the outlines around them. `bounds`: left, top, right and bottom
 ///
