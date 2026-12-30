@@ -163,10 +163,47 @@ index 5e05e5f..e6f216b 100644
      static coord_t  _adjust_solid_spacing(const coord_t width, const coord_t distance);
  };
 diff --git a/src/libslic3r/Fill/FillRectilinear.cpp b/src/libslic3r/Fill/FillRectilinear.cpp
-index eb06700..b71f45c 100644
+index eb06700..bf0f29c 100644
 --- a/src/libslic3r/Fill/FillRectilinear.cpp
 +++ b/src/libslic3r/Fill/FillRectilinear.cpp
-@@ -3072,7 +3072,7 @@ Polylines FillSupportBase::fill_surface(const Surface *surface, const FillParams
+@@ -2000,6 +2000,16 @@ static void export_monotonous_regions_to_svg(
+ // Traverse path, calculate length of the draw for the purpose of optimization.
+ // This function is very similar to polylines_from_paths() in the way how it traverses the path, but
+ // polylines_from_paths() emits a path, while this function just calculates the path length.
++// Where none of the crossings that a line went by has a link to the next line, there is no index: go on to the line that overlaps.
++static int without_link(const SegmentedIntersectionLine &vline, const SegmentedIntersectionLine &vline_right, const SegmentIntersection *it, bool going_up)
++{
++	auto &left  = const_cast<SegmentedIntersectionLine&>(vline);
++	auto &right = const_cast<SegmentedIntersectionLine&>(vline_right);
++	auto &at    = const_cast<SegmentIntersection&>(*it);
++	auto  on    = right_overlap(vertical_run_bottom(left, at), vertical_run_top(left, at), left, right);
++	return on.first == nullptr ? 1 : int((going_up ? on.second : on.first) - right.intersections.data());
++}
++
+ static float montonous_region_path_length(const MonotonicRegion &region, bool dir, const ExPolygonWithOffset &poly_with_offset, const std::vector<SegmentedIntersectionLine> &segs)
+ {
+     // From the initial point (i_vline, i_intersection), follow a path.
+@@ -2055,7 +2065,8 @@ static float montonous_region_path_length(const MonotonicRegion &region, bool di
+         	break;
+ 
+         int inext = it->right_horizontal();
+-        assert(iright != -1);
++        if (iright == -1)
++            iright = without_link(vline, segs[i_vline + 1], it, going_up);
+         assert(inext == -1 || inext == iright);
+ 
+         // Find the end of the next overlapping vertical segment.
+@@ -2711,7 +2722,8 @@ static void polylines_from_paths(const std::vector<MonotonicRegionLink> &path, c
+ 	        	break;
+ 
+             int inext = it->right_horizontal();
+-            assert(iright != -1);
++            if (iright == -1)
++                iright = without_link(vline, segs[i_vline + 1], it, going_up);
+             assert(inext == -1 || inext == iright);
+ 
+             // Find the end of the next overlapping vertical segment.
+@@ -3072,7 +3084,7 @@ Polylines FillSupportBase::fill_surface(const Surface *surface, const FillParams
          // Create infill lines, keep them vertical.
          make_fill_lines(poly_with_offset, rotate_vector.second.rotated(- rotate_vector.first), 0, 0, line_spacing, 0, fill_lines);
          // Both the poly_with_offset and polylines_out are rotated, so the infill lines are strictly vertical.

@@ -73,17 +73,18 @@ set(NOT "/(SLA[A-Za-z]*|Slices[A-Z][A-Za-z]*|OpenVDBUtils|Emboss|CutSurface|CutU
 list(FILTER CORE EXCLUDE REGEX "${NOT}")
 # What is in Rust as a whole: src/in_rust.cpp stands for these files. -DCOMPARE=ON has both and compares them.
 option(COMPARE "Compares what the parts in Rust give with the C++ that they stand for" OFF)
-set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorithm/RegionExpansion.cpp ${L}/ElephantFootCompensation.cpp ${L}/Fill/FillRectilinear.cpp ${L}/ShortestPath.cpp)
+set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorithm/RegionExpansion.cpp ${L}/ElephantFootCompensation.cpp ${L}/ShortestPath.cpp
+    ${L}/Fill/FillRectilinear.cpp ${L}/Fill/FillGyroid.cpp ${L}/Fill/FillHoneycomb.cpp ${L}/Fill/Fill3DHoneycomb.cpp ${L}/Fill/FillPlanePath.cpp ${L}/Fill/FillLine.cpp ${L}/Fill/FillConcentric.cpp)
 if(COMPARE)
     add_compile_definitions(COMPARE)
     set_source_files_properties(${L}/TriangleMeshSlicer.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "slice_mesh=old_slice_mesh;slice_mesh_ex=old_slice_mesh_ex;slice_mesh_slabs=old_slice_mesh_slabs;project_mesh=old_project_mesh")
     set_source_files_properties(${L}/InfillAboveBridges.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "separate_infill_above_bridges=old_separate_infill_above_bridges")
     set_source_files_properties(${L}/ElephantFootCompensation.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "elephant_foot_compensation=old_elephant_foot_compensation")
     set(OLD "")
-    foreach(N Rectilinear AlignedRectilinear Monotonic MonotonicLines Grid Triangles Stars Cubic SupportBase ZigZag)
+    foreach(N Rectilinear AlignedRectilinear Monotonic MonotonicLines Grid Triangles Stars Cubic SupportBase ZigZag Gyroid Honeycomb 3DHoneycomb PlanePath ArchimedeanChords HilbertCurve OctagramSpiral Line Concentric)
         list(APPEND OLD "Fill${N}=OldFill${N}")
     endforeach()
-    set_source_files_properties(${L}/Fill/FillRectilinear.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "${OLD};sample_grid_pattern=old_sample_grid_pattern;make_fill_lines=old_make_fill_lines")
+    set_source_files_properties(${L}/Fill/FillRectilinear.cpp ${L}/Fill/FillGyroid.cpp ${L}/Fill/FillHoneycomb.cpp ${L}/Fill/Fill3DHoneycomb.cpp ${L}/Fill/FillPlanePath.cpp ${L}/Fill/FillLine.cpp ${L}/Fill/FillConcentric.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "${OLD};sample_grid_pattern=old_sample_grid_pattern;make_fill_lines=old_make_fill_lines")
     set(OLD "")
     foreach(N chain_points chain_expolygons chain_extrusion_entities reorder_extrusion_entities chain_and_reorder_extrusion_entities chain_extrusion_references chain_extrusion_paths reorder_extrusion_paths
             chain_and_reorder_extrusion_paths chain_polylines chain_clipper_polynodes chain_print_object_instances chain_lines chain_layer_islands reorder_layer_islands chain_and_reorder_layer_islands)

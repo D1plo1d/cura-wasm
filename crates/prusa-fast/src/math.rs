@@ -6,6 +6,7 @@ mod c {
         pub fn sin(x: f64) -> f64;
         pub fn cos(x: f64) -> f64;
         pub fn tan(x: f64) -> f64;
+        pub fn asin(x: f64) -> f64;
         pub fn acos(x: f64) -> f64;
         pub fn atan(x: f64) -> f64;
         pub fn atan2(y: f64, x: f64) -> f64;
@@ -19,4 +20,4 @@ macro_rules! of_c {
         })*
     };
 }
-of_c!(sin(x), cos(x), tan(x), acos(x), atan(x), atan2(y, x));
+of_c!(sin(x), cos(x), tan(x), asin(x), acos(x), atan(x), atan2(y, x));

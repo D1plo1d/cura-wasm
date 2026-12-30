@@ -81,10 +81,12 @@ int main(int argc, char **argv)
             const float densities[] = {1.f, 1.f, 0.5f, 0.2f, 0.07f};
             p.density           = densities[any(5)];
             p.dont_adjust       = any(2);
+            p.prefer_clockwise_movements = any(2);
             p.anchor_length_max = any(4) ? 1000.f : any(2) ? 0.f : 3.f;
             p.anchor_length     = std::min(1000.f, p.anchor_length_max);
-            const InfillPattern all[] = {ipRectilinear, ipMonotonic, ipMonotonic, ipMonotonic, ipMonotonicLines, ipZigZag, ipGrid, ipCubic, ipStars, ipTriangles, ipAlignedRectilinear, ipSupportBase};
-            const std::unique_ptr<Fill> f(Fill::new_from_type(all[any(12)]));
+            const InfillPattern all[] = {ipRectilinear, ipMonotonic, ipMonotonic, ipMonotonic, ipMonotonicLines, ipZigZag, ipGrid, ipCubic, ipStars, ipTriangles, ipAlignedRectilinear, ipSupportBase,
+                                          ipGyroid, ipHoneycomb, ip3DHoneycomb, ipArchimedeanChords, ipHilbertCurve, ipOctagramSpiral, ipLine, ipConcentric};
+            const std::unique_ptr<Fill> f(Fill::new_from_type(all[any(20)]));
             f->layer_id        = any(5);
             f->angle           = any(3) * 0.785398f;
             f->spacing         = 0.2 + any(100) / 150.;

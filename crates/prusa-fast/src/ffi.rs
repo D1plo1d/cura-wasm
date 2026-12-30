@@ -10,6 +10,7 @@ use crate::join;
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
 use crate::order;
+use crate::patterns;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::surfaces::{self, Surfaces};
@@ -685,6 +686,14 @@ pub unsafe extern "C" fn fast_grid(s: *const FastShape, spacing: i32, left: i32,
         Err(_) => all.failed = true,
     }
     Box::into_raw(Box::new(Arc::new(all)))
+}
+/// The other patterns of infill, in one area
+///
+/// # Safety
+/// As `fast_rows`
+#[no_mangle]
+pub unsafe extern "C" fn fast_pattern(s: *const FastShape, how: *const patterns::Pattern) -> *mut Arc<rows::Lines> {
+    Box::into_raw(Box::new(patterns::fill(&(*s).islands(), &*how)))
 }
 /// Joins lines along the outlines around them. `bounds`: left, top, right and bottom
 ///

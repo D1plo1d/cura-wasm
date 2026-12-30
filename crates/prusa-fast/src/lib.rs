@@ -21,6 +21,7 @@ pub mod offset;
 pub mod ops;
 pub mod order;
 pub mod par;
+pub mod patterns;
 pub mod rows;
 pub mod slices;
 pub mod surfaces;

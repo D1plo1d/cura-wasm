@@ -129,6 +129,11 @@ pub fn chain(ends: &[Pt], turns: Option<&[u8]>, start: Option<Pt>) -> Vec<Next> 
         .or_else(|| last.filter(|_| start.is_none()).and_then(|k| follow(&out, k, turns)))
         .unwrap_or_else(|| closest(&tree, turns, from.unwrap_or(0)))
 }
+/// `chain_points`: the order to go to points in
+pub fn points(p: &[Pt], start: Option<Pt>) -> Vec<u32> {
+    let ends: Vec<Pt> = p.iter().flat_map(|p| [*p, *p]).collect();
+    chain(&ends, None, start).into_iter().map(|(k, _)| k).collect()
+}
 /// `chain_segments_closest_point`: always on to the nearest one
 fn closest(tree: &Tree<2>, turns: impl Fn(usize) -> bool, first: usize) -> Vec<Next> {
     let n = tree.len();
