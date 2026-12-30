@@ -14,6 +14,7 @@ pub mod role {
     pub const PERIMETER: u16 = 1;
     pub const INFILL: u16 = 1 << 1;
     pub const THIN: u16 = 1 << 2;
+    pub const SUPPORT: u16 = 1 << 3;
     pub const EXTERNAL: u16 = 1 << 6;
     pub const SOLID: u16 = 1 << 7;
     pub const BRIDGE: u16 = 1 << 9;
@@ -56,6 +57,16 @@ impl Flow {
         } else {
             Ok(v as f64)
         }
+    }
+    pub fn new(width: f32, height: f32, nozzle: f32) -> Result<Flow, TooThin> {
+        Flow { width, height, spacing: 0.0, nozzle, bridge: 0 }.with_width(width)
+    }
+    pub fn with_height(&self, height: f32) -> Result<Flow, TooThin> {
+        Flow { height, ..*self }.with_width(self.width)
+    }
+    /// `bridging_flow`: a round thread
+    pub fn round(width: f32, nozzle: f32) -> Flow {
+        Flow { width, height: width, spacing: (width as f64 + 0.05) as f32, nozzle, bridge: 1 }
     }
     pub fn with_width(&self, width: f32) -> Result<Flow, TooThin> {
         let spacing = width - self.height * (1.0 - 0.25 * PI) as f32;

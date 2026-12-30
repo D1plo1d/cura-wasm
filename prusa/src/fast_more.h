@@ -210,7 +210,25 @@ FastSupported *fast_supports_new();
 void           fast_supports_free(FastSupported *s);
 void           fast_supports_level(FastSupported *s, double z, double height, int32_t bridging, const FastShape *slices, const FastShape *enforced, const FastShape *blocked);
 void           fast_supports_region(FastSupported *s, const FastSupportRegion *r);
-void           fast_supports_make(const FastSupported *s, const FastSupportSettings *set, void (*take)(void *, int32_t list, const FastSupportLayer *), void *ctx);
+struct FastSupportParts;
+FastSupportParts *fast_supports_make(const FastSupported *s, const FastSupportSettings *set);
+// Layers of supports, which can also come from elsewhere, and the lines that they are printed as: see crates/prusa-fast/src/support_lines.rs.
+// Lists: 0 what touches overhangs from below, 1 what stands on the object, 2 what is in between, 3 dense layers, 4 those of the base's material
+FastSupportParts *fast_support_parts_new();
+void              fast_support_parts_free(FastSupportParts *p);
+size_t            fast_support_parts_add(FastSupportParts *p, const FastSupportLayer *l);
+void              fast_support_parts_list(FastSupportParts *p, int32_t to, size_t layer);
+size_t            fast_support_parts_count(FastSupportParts *p, int32_t of);
+void              fast_support_parts_each(FastSupportParts *p, void (*take)(void *, int32_t list, const FastSupportLayer *), void *ctx);
+struct FastSupportLines {
+    FastFlow first, base, dense, bottom, raft;
+    double   gap_xy, dense_density, raft_density, base_density, first_density, double_from, first_height, raft_base_height, raft_dense_height, raft_dense_top, raft_contact_top, expansion, brim_width, brim_apart;
+    int32_t  brim;
+    float    base_angle, dense_angle, raft_first_angle, raft_base_angle, raft_dense_angle;
+    int32_t  tops, bottoms, tops_of_base, bottoms_of_base, raft_base, raft_dense, base_pattern, raft_pattern, contact_pattern, style, any_top, any_bottom, merges, sheath, clockwise, crossed, loops;
+};
+struct FastSupportPrinted { size_t id; double height, z; FastPlasticHeld *held; };
+int32_t fast_support_parts_print(FastSupportParts *p, const FastSupportLines *set, const FastShape *below, int32_t dense, double *spacing, void (*take)(void *, const FastSupportPrinted *), void *ctx);
 
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);

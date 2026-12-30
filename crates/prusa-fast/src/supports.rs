@@ -29,7 +29,7 @@ pub fn join(a: &mut Shape, b: &Shape) {
     a.points.extend_from_slice(&b.points);
     a.ends.extend(b.ends.iter().map(|e| e + from));
 }
-fn empty(s: &Shape) -> bool {
+pub fn empty(s: &Shape) -> bool {
     s.ends.is_empty()
 }
 impl Tools {

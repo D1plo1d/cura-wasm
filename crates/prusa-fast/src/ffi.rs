@@ -28,6 +28,7 @@ use crate::replace::Replace;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::spiral::Spiral;
+use crate::support_lines::{self, Parts};
 use crate::supports::{self, Supports};
 use crate::surfaces::{self, Surfaces};
 use crate::tower::{self, Tower};
@@ -35,7 +36,7 @@ use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -1683,21 +1684,85 @@ pub struct Lines {
 fn lines(s: &Shape) -> Lines {
     Lines { points: s.points.as_ptr(), ends: s.ends.as_ptr(), count: s.ends.len() }
 }
-type TakeSupport = extern "C" fn(*mut c_void, i32, *const FastSupportLayer);
-/// Gives three lists of layers: what touches overhangs from below, what stands on the object, and what is in between.
+/// Finds where supports go. `fast_support_parts_print` makes lines of it.
 ///
 /// # Safety
 /// `s` has to be from `fast_supports_new`.
 #[no_mangle]
-pub unsafe extern "C" fn fast_supports_make(
-    s: *const Supported,
-    set: *const supports::Settings,
-    take: TakeSupport,
-    ctx: *mut c_void,
-) {
-    let all = Supports::new(&*set, &(*s).levels).make();
-    for (i, layers) in (0..).zip(&all) {
+pub unsafe extern "C" fn fast_supports_make(s: *const Supported, set: *const supports::Settings) -> *mut Parts {
+    let mut out = Parts::default();
+    let [tops, bottoms, between] = Supports::new(&*set, &(*s).levels).make();
+    for (layers, to) in [(tops, 0), (bottoms, 1), (between, 2)] {
         for l in layers {
+            let k = out.add(l);
+            out.list(to).push(k);
+        }
+    }
+    Box::into_raw(Box::new(out))
+}
+/// None yet, for `fast_support_parts_add`
+#[no_mangle]
+pub extern "C" fn fast_support_parts_new() -> *mut Parts {
+    Box::into_raw(Box::default())
+}
+/// # Safety
+/// `p` has to be from one of the two above, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_free(p: *mut Parts) {
+    drop(Box::from_raw(p));
+}
+/// Adds a layer, which `fast_support_parts_list` then puts into lists, and gives its number.
+///
+/// # Safety
+/// `p` has to be from one of these, and the shapes as they say.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_add(p: *mut Parts, l: *const FastSupportLayer) -> usize {
+    let l = &*l;
+    let of = |s: &Lines| {
+        let ends = list(s.ends, s.count).to_vec();
+        Shape { points: list(s.points, ends.last().map_or(0, |e| *e as usize)).to_vec(), ends }
+    };
+    let [contact, overhang, enforced] = l.more.map(|s| s.as_ref().map(of));
+    (*p).add(supports::Layer {
+        z: l.z,
+        bottom: l.bottom,
+        height: l.height,
+        kind: l.kind,
+        bridging: l.bridging != 0,
+        area: of(&l.area),
+        contact,
+        overhang,
+        enforced,
+        ..Default::default()
+    })
+}
+/// `to`: 0 what touches overhangs from below, 1 what stands on the object, 2 what is in between, 3 dense layers, 4 those of the
+/// base's material
+///
+/// # Safety
+/// `p` has to be from one of these and have that layer.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_list(p: *mut Parts, to: i32, layer: usize) {
+    (*p).list(to).push(layer);
+}
+/// How many there are in a list
+///
+/// # Safety
+/// `p` has to be from one of these.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_count(p: *mut Parts, of: i32) -> usize {
+    (*p).list(of).len()
+}
+type TakeSupport = extern "C" fn(*mut c_void, i32, *const FastSupportLayer);
+/// Shows all layers of the lists.
+///
+/// # Safety
+/// `p` has to be from one of these.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_each(p: *mut Parts, take: TakeSupport, ctx: *mut c_void) {
+    for to in 0..5 {
+        for k in (*p).list(to).clone() {
+            let l = &(&(*p).all)[k];
             let some = [&l.contact, &l.overhang, &l.enforced].map(|s| s.as_ref().map(lines));
             let out = FastSupportLayer {
                 z: l.z,
@@ -1710,7 +1775,54 @@ pub unsafe extern "C" fn fast_supports_make(
                 area: lines(&l.area),
                 more: some.each_ref().map(|s| s.as_ref().map_or(std::ptr::null(), |s| s as *const Lines)),
             };
-            take(ctx, i, &out);
+            take(ctx, to, &out);
         }
     }
+}
+/// A layer of supports as it is printed. `held`: its lines, and as `fill` where it is. Belongs to who takes it.
+#[repr(C)]
+pub struct FastSupportPrinted {
+    id: usize,
+    height: f64,
+    z: f64,
+    held: *mut Flattened,
+}
+type TakePrinted = extern "C" fn(*mut c_void, *const FastSupportPrinted);
+/// Lines for supports. `below`: the first layer of the object. `dense`: whether dense layers have to be found. `spacing`: see
+/// `Parts::print`; it is changed when it was 0. Gives 1 or 2 where lines are too thin.
+///
+/// # Safety
+/// `p` has to be from one of these, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_support_parts_print(
+    p: *mut Parts,
+    set: *const support_lines::Settings,
+    below: *const FastShape,
+    dense: i32,
+    spacing: *mut f64,
+    take: TakePrinted,
+    ctx: *mut c_void,
+) -> i32 {
+    let mut p = *Box::from_raw(p);
+    if dense != 0 {
+        p.make_dense(&*set);
+    }
+    p.make_raft(&*set, &(*below).islands());
+    let first = Mutex::new(*spacing);
+    let made = p.print(&*set, &first);
+    *spacing = first.into_inner().unwrap_or_default();
+    let made = match made {
+        Ok(m) => m,
+        Err(TooThin::Spacing) => return 1,
+        Err(TooThin::Flow) => return 2,
+    };
+    for l in made {
+        let mut held = Flattened::default();
+        l.lines.iter().for_each(|e| held.add(e));
+        held.fill = l.islands.shape;
+        held.holes = l.islands.hole;
+        let held = Box::into_raw(Box::new(held));
+        take(ctx, &FastSupportPrinted { id: l.id, height: l.height, z: l.z, held });
+    }
+    0
 }

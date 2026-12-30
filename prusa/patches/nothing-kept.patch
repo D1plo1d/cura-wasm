@@ -563,6 +563,29 @@ index 26bd31e..922e77b 100644
          filler_interface->set_bounding_box(bbox_object);
          if (filler_first_layer_ptr)
              filler_first_layer_ptr->set_bounding_box(bbox_object);
+diff --git a/src/libslic3r/Support/SupportCommon.hpp b/src/libslic3r/Support/SupportCommon.hpp
+index f3a2667..c08335c 100644
+--- a/src/libslic3r/Support/SupportCommon.hpp
++++ b/src/libslic3r/Support/SupportCommon.hpp
+@@ -88,6 +88,18 @@ void generate_support_toolpaths(
+ 	const SupportGeneratorLayersPtr   	&interface_layers,
+     const SupportGeneratorLayersPtr   	&base_interface_layers);
+ 
++// All of the above at once, in Rust. `find`: whether interfaces have to be found
++void print_supports(
++    PrintObject                         &object,
++    const SupportParameters             &support_params,
++    const SlicingParameters             &slicing_params,
++    const SupportGeneratorLayersPtr     &bottom_contacts,
++    const SupportGeneratorLayersPtr     &top_contacts,
++    const SupportGeneratorLayersPtr     &intermediate_layers,
++    const SupportGeneratorLayersPtr     &interface_layers,
++    const SupportGeneratorLayersPtr     &base_interface_layers,
++    bool                                 find);
++
+ // FN_HIGHER_EQUAL: the provided object pointer has a Z value >= of an internal threshold.
+ // Find the first item with Z value >= of an internal threshold of fn_higher_equal.
+ // If no vec item with Z value >= of an internal threshold of fn_higher_equal is found, return vec.size()
 diff --git a/src/libslic3r/Support/SupportParameters.cpp b/src/libslic3r/Support/SupportParameters.cpp
 index 3086aa9..84d8a3e 100644
 --- a/src/libslic3r/Support/SupportParameters.cpp
@@ -606,7 +629,7 @@ index 1ce6b83..e644361 100644
      bool                    soluble_interface;
      // Support contact & interface are soluble, but support base is non-soluble.
 diff --git a/src/libslic3r/Support/TreeSupport.cpp b/src/libslic3r/Support/TreeSupport.cpp
-index 75fc31a..b0d5a63 100644
+index 75fc31a..121e92c 100644
 --- a/src/libslic3r/Support/TreeSupport.cpp
 +++ b/src/libslic3r/Support/TreeSupport.cpp
 @@ -698,7 +698,7 @@ static std::optional<std::pair<Point, size_t>> polyline_sample_next_point_at_dis
@@ -627,3 +650,39 @@ index 75fc31a..b0d5a63 100644
          [&volumes, &config, &raw_overhangs, &mesh_group_settings,
           min_xy_dist, roof_enabled, num_support_roof_layers, extra_outset, circle_length_to_half_linewidth_change, connect_length,
           &rich_interface_placer, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+@@ -3465,6 +3465,7 @@ static void generate_support_areas(Print &print, const BuildVolume &build_volume
+         m_progress_offset = counter == 0 ? 0 : TREE_PROGRESS_TOTAL * (double(counter) * m_progress_multiplier);
+ #endif // SLIC3R_TREESUPPORT_PROGRESS
+         PrintObject &print_object = *print.get_object(processing.second.front());
++        bool find_interfaces = false;
+         // Generator for model collision, avoidance and internal guide volumes.
+         TreeModelVolumes volumes{ print_object, build_volume, config.maximum_move_distance, config.maximum_move_distance_slow, processing.second.front(),
+ #ifdef SLIC3R_TREESUPPORTS_PROGRESS
+@@ -3567,8 +3568,7 @@ static void generate_support_areas(Print &print, const BuildVolume &build_volume
+ 
+             remove_undefined_layers();
+ 
+-            std::tie(interface_layers, base_interface_layers) = generate_interface_layers(print_object.config(), support_params,
+-                bottom_contacts, top_contacts, interface_layers, base_interface_layers, intermediate_layers, layer_storage);
++            find_interfaces = true;
+ 
+             auto t_draw = std::chrono::high_resolution_clock::now();
+             auto dur_pre_gen = 0.001 * std::chrono::duration_cast<std::chrono::microseconds>(t_precalc - t_start).count();
+@@ -3596,15 +3596,9 @@ static void generate_support_areas(Print &print, const BuildVolume &build_volume
+ 
+         // Produce the support G-code.
+         // Used by both classic and tree supports.
+-        SupportGeneratorLayersPtr raft_layers = generate_raft_base(print_object, support_params, print_object.slicing_parameters(), 
+-            top_contacts, interface_layers, base_interface_layers, intermediate_layers, layer_storage);
+-#if 1 //#ifdef SLIC3R_DEBUG
+-        SupportGeneratorLayersPtr layers_sorted =
+-#endif // SLIC3R_DEBUG
+-            generate_support_layers(print_object, raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers);
+         // Don't fill in the tree supports, make them hollow with just a single sheath line.
+-        generate_support_toolpaths(print_object.support_layers(), print_object.config(), support_params, print_object.slicing_parameters(),
+-            raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers);
++        print_supports(print_object, support_params, print_object.slicing_parameters(),
++            bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers, find_interfaces);
+ 
+  #if 0
+ //#ifdef SLIC3R_DEBUG

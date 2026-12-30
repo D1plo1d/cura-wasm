@@ -49,6 +49,7 @@ pub mod rstar;
 pub mod slices;
 pub mod smooth;
 pub mod spiral;
+pub mod support_lines;
 pub mod supports;
 pub mod surfaces;
 pub mod text;

@@ -48,6 +48,8 @@ pub struct Tools {
     pub corner: Corner,
     /// Whether sharp corners may reach out 5 times as far, and not only 3
     pub far: bool,
+    /// Or only 1.2, for the ends of branches
+    pub tight: bool,
     path: Vec<Pt>,
     last: Option<Last>,
 }
@@ -111,7 +113,13 @@ impl Tools {
                 lines: &[offset::Line { corner, end, points: path.len() as u32 }],
                 lowest: (end == End::Polygon).then_some(0),
                 delta,
-                miter: if self.far { 5.0 } else { 3.0 },
+                miter: if self.tight {
+                    1.2
+                } else if self.far {
+                    5.0
+                } else {
+                    3.0
+                },
                 arc,
             };
             self.clipper.clear();
@@ -164,6 +172,10 @@ impl Tools {
         if delta > 0.0 {
             return self.fill(&raw, Fill::NonZero);
         }
+        self.shrunk(raw)
+    }
+    /// The rest of `shrink_paths`, once each outline has been made smaller
+    pub fn shrunk(&mut self, raw: Shape) -> Shape {
         if raw.ends.is_empty() {
             return raw;
         }
