@@ -52,17 +52,94 @@ pub struct Sight {
     paint: Arc<Paint>,
     ends: Grid<[f32; 2]>,
     lines: Vec<Seen>,
+    /// Spots of the outline where a seam is painted, if that counts wherever it is
+    here: Option<Grid<()>>,
 }
 const NEAR: C = 1000;
+/// How far apart spots are that are looked at for a painted seam
+const STEP: C = 200;
 
 impl Sight {
-    pub fn new(paint: Arc<Paint>, lines: Vec<Seen>) -> Sight {
+    /// `seams`: see `Settings::seams`
+    pub fn new(paint: Arc<Paint>, lines: Vec<Seen>, seams: bool) -> Sight {
         let mut ends = Grid::new(NEAR);
         for l in &lines {
             ends.insert(l.a, l.on_a);
             ends.insert(l.b, l.on_b);
         }
-        Sight { paint, ends, lines }
+        let mut here = Grid::new(NEAR);
+        let mut any = false;
+        for l in lines.iter().filter(|_| seams && paint.has("seam")) {
+            // Not right at the ends, where the next side begins
+            let steps = dist(l.a, l.b) / STEP + 1;
+            for k in 0..steps {
+                let t = (k as f32 + 0.5) / steps as f32;
+                let on = [0, 1].map(|k| lerp32(l.on_a[k], l.on_b[k], t));
+                if paint.value(on, "seam") == Some(1) {
+                    here.insert(lerp_pt(l.a, l.b, t as f64), ());
+                    any = true;
+                }
+            }
+        }
+        Sight { paint, ends, lines, here: any.then_some(here) }
+    }
+    /// Where a wall has its seam if one is painted next to it: after which corner, and the spot. That is the sharpest corner
+    /// there, or else the middle. `inset`: how many walls are outside of it.
+    pub fn wanted(&self, ring: &[Pt], inset: u16) -> Option<(usize, Pt)> {
+        let here = self.here.as_ref()?;
+        let far = STEP + 500 * (inset as C + 1);
+        let is_here = |p: Pt| {
+            let mut found = false;
+            here.near(p, far, |q, _| {
+                found = dist2(p, q) <= far * far;
+                !found
+            });
+            found
+        };
+        // Spots all along it, and how far along each is
+        let (n, mut all, mut long) = (ring.len(), vec![], 0);
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let (d, steps) = (dist(a, b), dist(a, b) / STEP + 1);
+            all.extend((0..steps).filter(|_| d > 0).map(|k| {
+                let p = lerp_pt(a, b, k as f64 / steps as f64);
+                (i, p, long + d * k / steps, k == 0, is_here(p))
+            }));
+            long += d;
+        }
+        // It is painted all around, or not at all.
+        let first = (0..all.len()).find(|&k| all[k].4 && !all[(k + all.len() - 1) % all.len()].4)?;
+        all.rotate_left(first);
+        let start = all[0].2;
+        let turn = |i: usize| {
+            let p = |k: usize| ring[(i + k) % n];
+            let before = (1..n).map(|k| p(n - k)).find(|q| *q != p(0));
+            let after = (1..n).map(p).find(|q| *q != p(0));
+            before.zip(after).map_or(0.0, |(a, b)| {
+                let (u, v) = (sub(p(0), a), sub(b, p(0)));
+                let cross = u.x as f64 * v.y as f64 - u.y as f64 * v.x as f64;
+                cross.atan2(u.dot(v) as f64).abs()
+            })
+        };
+        let runs = all.chunk_by(|a, b| a.4 == b.4).filter(|run| run[0].4);
+        let places = runs.map(|run| {
+            let along = |s: &(usize, Pt, C, bool, bool)| (s.2 - start).rem_euclid(long.max(1));
+            let middle = (along(&run[0]) + along(&run[run.len() - 1])) / 2;
+            let off = |s: &(usize, Pt, C, bool, bool)| (along(s) - middle).abs();
+            let sharp = run.iter().filter(|s| s.3).map(|s| (turn(s.0), s)).filter(|s| s.0 > 0.6);
+            // Of those that are as sharp the one at the back, and to the right
+            let sharpest = sharp.max_by(|(a, s), (b, t)| {
+                let as_sharp = (a - b).abs() < 0.1;
+                if as_sharp {
+                    (s.1.y, s.1.x).cmp(&(t.1.y, t.1.x))
+                } else {
+                    a.total_cmp(b)
+                }
+            });
+            let best = sharpest.map_or_else(|| run.iter().min_by_key(|s| off(s)).unwrap(), |s| s.1);
+            (best.0, best.1)
+        });
+        places.max_by_key(|p| (p.1.y, p.1.x))
     }
     fn spot(&self, p: Pt) -> Option<[f32; 2]> {
         let mut best: (C, Option<[f32; 2]>) = (NEAR * NEAR, None);
@@ -614,4 +691,33 @@ pub fn seen(p: [&Point3; 3], on: [[f32; 2]; 3], a: Pt, b: Pt, z: i32) -> Option<
         [0, 1].map(|k| (u * on[0][k] as f64 + v * on[1][k] as f64 + w * on[2][k] as f64) as f32)
     };
     Some(Seen { a, b, on_a: at(a), on_b: at(b) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seam_goes_where_it_is_painted() {
+        // A square of 20 mm: each side has a row of the picture for itself.
+        let ring = [pt(0, 0), pt(20000, 0), pt(20000, 20000), pt(0, 20000)];
+        let wall: Vec<Pt> = [(200, 200), (19800, 200), (19800, 19800), (200, 19800)].map(|(x, y)| pt(x, y)).to_vec();
+        let sight = |seams: bool, painted: &dyn Fn(usize, usize) -> bool| {
+            let data = (0..400).map(|k| painted(k / 100, k % 100) as u8).collect();
+            let fields = vec![("seam".to_string(), 0, 1)];
+            let paint = Paint { width: 100, height: 4, bytes: 1, data, fields, ..Default::default() };
+            let on = |k: usize, x: f32| [x, (k as f32 + 0.5) / 4.0];
+            let lines = (0..4).map(|k| Seen { a: ring[k], b: ring[(k + 1) % 4], on_a: on(k, 0.0), on_b: on(k, 1.0) });
+            Sight::new(Arc::new(paint), lines.collect(), seams)
+        };
+        // In the middle of a side, where there is no corner
+        let strip = |side: usize, along: usize| side == 3 && (40..60).contains(&along);
+        let (i, p) = sight(true, &strip).wanted(&wall, 0).unwrap();
+        assert!(i == 3 && p.x == 200 && (p.y - 10000).abs() < 300, "{i} {p:?}");
+        assert_eq!(sight(false, &strip).wanted(&wall, 0), None);
+        // A whole side has its corners: the one at the back
+        assert_eq!(sight(true, &|side, _| side == 3).wanted(&wall, 0), Some((3, wall[3])));
+        assert_eq!(sight(true, &|_, _| true).wanted(&wall, 0), None);
+        assert_eq!(sight(true, &|_, _| false).wanted(&wall, 0), None);
+    }
 }

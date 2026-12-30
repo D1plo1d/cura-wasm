@@ -151,6 +151,9 @@ pub struct Settings {
     /// How much further what is painted to have no supports reaches to every side. Cura leaves a rim of them at the
     /// edges of a model, as wide as the cells that it looks for paint in.
     pub free: C,
+    /// Whether seams go to where they are painted wherever that is. Cura only takes corners of a wall for them, of which
+    /// there may be none.
+    pub seams: bool,
 }
 
 impl Settings {
@@ -198,6 +201,8 @@ pub struct Cfgs {
     pub layers: Vec<C>,
     /// `Settings::free`
     pub free: C,
+    /// `Settings::seams`
+    pub seams: bool,
 }
 
 impl Cfgs {
@@ -210,6 +215,7 @@ impl Cfgs {
             painted_support: false,
             layers: s.layers.clone(),
             free: s.free,
+            seams: s.seams,
         };
         if count == 0 {
             return Err("The printer has no nozzle.".into());
@@ -237,7 +243,7 @@ impl Cfgs {
             }
             format!("{c:?}")
         })
-        .chain([format!("{:?} {}", self.layers, self.free)])
+        .chain([format!("{:?} {} {}", self.layers, self.free, self.seams)])
         .collect()
     }
     /// Another model, with settings `own`

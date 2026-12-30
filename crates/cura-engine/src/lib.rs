@@ -449,7 +449,9 @@ fn ground(
         outlines.push(o);
         open.push(l);
         sights.push(p.map_or(vec![], |p| {
-            seen.into_par_iter().map(|s| std::sync::Arc::new(paint::Sight::new(p.clone(), s))).collect::<Vec<_>>()
+            seen.into_par_iter()
+                .map(|s| std::sync::Arc::new(paint::Sight::new(p.clone(), s, cs.seams)))
+                .collect::<Vec<_>>()
         }));
     }
     meshes.iter_mut().for_each(Mesh::empty);
