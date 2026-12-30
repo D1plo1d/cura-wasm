@@ -31,7 +31,7 @@ fn main() {
         let fills = [fill(n()), fill(n())];
         let (reverse, strict, tree) = (n() != 0, n() != 0, n() != 0);
         let heads: Vec<[i32; 4]> = (0..n()).map(|_| [n(), n(), n(), n()]).collect();
-        let mut points = |k: i32| (0..k).map(|_| Pt { x: words.next().unwrap(), y: words.next().unwrap() }).collect();
+        let mut points = |k: i32| (0..k).map(|_| Pt::new(words.next().unwrap(), words.next().unwrap())).collect();
         let paths = heads
             .into_iter()
             .map(|h| Path {
@@ -47,7 +47,7 @@ fn main() {
                 let mut n = || words.next().unwrap();
                 let (at, open) = if tree { ([n(), n()], n() != 0) } else { ([0; 2], false) };
                 let k = n();
-                (at, open, (0..k).map(|_| Pt { x: n(), y: n() }).collect())
+                (at, open, (0..k).map(|_| Pt::new(n(), n())).collect())
             })
             .collect();
         clips.push(Clip { op, fills, reverse, strict, tree, paths, out });

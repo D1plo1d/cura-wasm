@@ -13,7 +13,7 @@ pub struct V {
 }
 
 pub fn pt(x: C, y: C) -> Pt {
-    Pt { x: x as i32, y: y as i32 }
+    Pt::new(x as i32, y as i32)
 }
 #[inline(always)]
 pub fn sub(a: Pt, b: Pt) -> V {
@@ -83,7 +83,7 @@ pub fn whole64(v: f64) -> i64 {
 }
 #[inline(always)]
 fn cut(x: f64, y: f64) -> Pt {
-    Pt { x: whole32(x), y: whole32(y) }
+    Pt::new(whole32(x), whole32(y))
 }
 
 /// `Line::distance_to_infinite_squared`: the point next to `p` on the endless line, and how far that is squared

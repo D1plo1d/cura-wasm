@@ -71,7 +71,17 @@ file(GLOB CORE ${L}/*.cpp ${L}/Arachne/*.cpp ${L}/Arachne/*/*.cpp ${L}/Algorithm
 # What only the window, resin printers or other file formats need
 set(NOT "/(SLA[A-Za-z]*|Slices[A-Z][A-Za-z]*|OpenVDBUtils|Emboss|CutSurface|CutUtils|MeshBoolean|BlacklistedLibraryCheck|PNGReadWrite|Platform|NSVGUtils|Zipper|TryCatchSignalSEH|ExtrusionSimulator|Measure|QuadricEdgeCollapse|Triangulation|pchheader|GCodeSender|ArrangeHelper|FileReader|PostProcessor|DirectoriesUtils)\\.cpp$")
 list(FILTER CORE EXCLUDE REGEX "${NOT}")
-add_library(core STATIC ${CORE})
+# What is in Rust as a whole: src/in_rust.cpp stands for these files. -DCOMPARE=ON has both and compares them.
+option(COMPARE "Compares what the parts in Rust give with the C++ that they stand for" OFF)
+set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorithm/RegionExpansion.cpp)
+if(COMPARE)
+    add_compile_definitions(COMPARE)
+    set_source_files_properties(${L}/TriangleMeshSlicer.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "slice_mesh=old_slice_mesh;slice_mesh_ex=old_slice_mesh_ex;slice_mesh_slabs=old_slice_mesh_slabs;project_mesh=old_project_mesh")
+    set_source_files_properties(${L}/InfillAboveBridges.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "separate_infill_above_bridges=old_separate_infill_above_bridges")
+else()
+    list(REMOVE_ITEM CORE ${IN_RUST})
+endif()
+add_library(core STATIC ${CORE} src/in_rust.cpp)
 target_precompile_headers(core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${L}/pchheader.hpp>")
 
 file(GLOB EXPAT ${D}/expat/expat/lib/xml*.c)

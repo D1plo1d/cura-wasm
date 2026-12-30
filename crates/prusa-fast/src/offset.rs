@@ -4,11 +4,12 @@ use crate::clipper::{round32, Clipper, Fill, Kind, Op, Outlines, Pt};
 use crate::math::{acos, atan2, cos, sin, tan};
 use std::f64::consts::PI;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[repr(C)]
 pub enum Corner {
     Square,
     Round,
+    #[default]
     Miter,
 }
 
@@ -83,7 +84,7 @@ impl Offset<'_> {
         let fill = if self.delta > 0.0 { Fill::Positive } else { Fill::Negative };
         if fill == Fill::Negative {
             let [l, t, r, b] = c.bounds();
-            let at = |x: i32, y: i32| Pt { x, y };
+            let at = |x: i32, y: i32| Pt::new(x, y);
             let outer = [at(l - 10, b + 10), at(r + 10, b + 10), at(r + 10, t - 10), at(l - 10, t - 10)];
             c.add_path(&outer, Kind::Subject, true);
             c.reverse = true;
@@ -256,7 +257,7 @@ impl Offset<'_> {
 }
 
 fn pt(x: i32, y: i32) -> Pt {
-    Pt { x, y }
+    Pt::new(x, y)
 }
 
 fn normal(a: Pt, b: Pt) -> (f64, f64) {

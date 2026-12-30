@@ -92,6 +92,10 @@ export const cases = [
     ["MMU", { printer: MMU, nozzles: 3, objects: [["block", -20, 0], ["cone", 20, 0, { nozzle: 1 }], ["pin", 0, 30, { nozzle: 2 }]] }],
     ["Painted seams and supports", { printer: E, changes: { support_material: "1" }, objects: [["shroom", 0, 0, { paint: "sides" }]] }],
     ["Painted in two colours", { printer: XL, nozzles: 2, objects: [["part", 0, 0, { paint: "colours" }]] }],
+    ["Shells layer by layer", { printer: E, changes: { ensure_vertical_shell_thickness: "disabled", top_solid_layers: "5", bottom_solid_layers: "4", solid_infill_every_layers: "7" }, objects: [...more, ["vase", 0, 34]] }],
+    ["Shells layer by layer, hollow", { printer: E, changes: { ensure_vertical_shell_thickness: "disabled", fill_density: "0%", top_solid_min_thickness: "1.5" }, objects: tall }],
+    ["Infill of several layers", { printer: E, changes: { automatic_infill_combination: "1", layer_height: "0.1", fill_density: "25%", ensure_vertical_shell_thickness: "partial" }, objects: more }],
+    ["Shells of each nozzle apart", { printer: XL, nozzles: 2, changes: { interface_shells: "1" }, objects: [["block", 0, 0], ["shroom", 0, 0, { nozzle: 1, role: "change", z: -4 }]] }],
     ["Many small ones", { printer: E, objects: Array.from({ length: 9 }, (_, i) => ["pin", i % 3 * 14 - 14, Math.floor(i / 3) * 14 - 14, { size: 0.7 }]) }],
     ...fills.map((f) => [`Fill ${f}`, { printer: E, changes: { fill_pattern: f, fill_density: "17%" }, objects: [["shroom", 0, 0]] }]),
     ...["rectilinear", "monotonic", "monotoniclines", "alignedrectilinear", "concentric", "hilbertcurve", "archimedeanchords", "octagramspiral"]
