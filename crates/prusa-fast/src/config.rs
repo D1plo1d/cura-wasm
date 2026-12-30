@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::stream::Stream;
 
 /// A number, or a percentage of something else
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Share {
     pub value: f64,
     pub percent: bool,
@@ -129,7 +129,7 @@ settings! {
     Fixed:
     num {
         bridge_acceleration default_acceleration external_perimeter_acceleration first_layer_acceleration gcode_resolution
-        infill_acceleration max_print_speed max_volumetric_extrusion_rate_slope_negative max_volumetric_extrusion_rate_slope_positive
+        infill_acceleration max_print_speed min_skirt_length resolution skirt_distance max_volumetric_extrusion_rate_slope_negative max_volumetric_extrusion_rate_slope_positive
         max_volumetric_speed perimeter_acceleration solid_infill_acceleration top_solid_infill_acceleration travel_acceleration
         travel_short_distance_acceleration travel_speed travel_speed_z used_filament_compensation wipe_tower_acceleration z_offset
     }
@@ -160,7 +160,7 @@ settings! {
         machine_max_acceleration_travel machine_max_acceleration_x machine_max_acceleration_y machine_max_acceleration_z
         machine_max_feedrate_e machine_max_feedrate_x machine_max_feedrate_y machine_max_feedrate_z machine_max_jerk_e
         machine_max_jerk_x machine_max_jerk_y machine_max_jerk_z machine_max_junction_deviation machine_min_extruding_rate
-        machine_min_travel_rate nozzle_diameter retract_before_travel retract_before_wipe retract_length
+        machine_min_travel_rate max_layer_height min_layer_height nozzle_diameter retract_before_travel retract_before_wipe retract_length
         retract_length_toolchange retract_lift retract_lift_above retract_lift_below retract_restart_extra
         retract_restart_extra_toolchange retract_speed travel_max_lift travel_slope
     }
@@ -178,28 +178,65 @@ settings! {
     /// Of an object
     OfObject:
     num {
-        first_layer_acceleration_over_raft layer_height support_material_bottom_contact_distance support_material_contact_distance
-        support_material_speed
+        brim_separation brim_width elefant_foot_compensation first_layer_acceleration_over_raft interlocking_beam_width
+        interlocking_orientation layer_height mmu_segmented_region_interlocking_depth mmu_segmented_region_max_width
+        raft_contact_distance raft_expansion raft_first_layer_density raft_first_layer_expansion slice_closing_radius
+        support_material_angle support_material_bottom_contact_distance support_material_closing_radius
+        support_material_contact_distance support_material_interface_spacing support_material_spacing support_material_speed
+        support_tree_angle support_tree_angle_slow support_tree_branch_diameter support_tree_branch_diameter_angle
+        support_tree_branch_diameter_double_wall support_tree_branch_distance support_tree_tip_diameter support_tree_top_rate
+        wall_transition_angle xy_size_compensation
     }
-    int { support_material_extruder support_material_interface_extruder }
-    share { first_layer_speed_over_raft support_material_interface_speed }
+    int {
+        brim_type interlocking_beam_layer_count interlocking_boundary_avoidance interlocking_depth perimeter_generator raft_layers
+        slicing_mode support_material_bottom_interface_layers support_material_enforce_layers support_material_extruder
+        support_material_interface_extruder support_material_interface_layers support_material_interface_pattern
+        support_material_pattern support_material_style support_material_threshold wall_distribution_count
+    }
+    yes {
+        dont_support_bridges interface_shells interlocking_beam support_material support_material_auto
+        support_material_buildplate_only support_material_interface_contact_loops support_material_synchronize_layers
+        support_material_with_sheath thick_bridges
+    }
+    share {
+        extrusion_width first_layer_speed_over_raft min_bead_width min_feature_size support_material_extrusion_width
+        support_material_interface_speed support_material_xy_spacing wall_transition_filter_deviation wall_transition_length
+    }
 }
 settings! {
     /// Of a region
     OfRegion:
-    num { bridge_speed fill_density gap_fill_speed infill_speed ironing_speed perimeter_speed scarf_seam_length
-        scarf_seam_max_segment_length }
-    int { bottom_solid_layers infill_extruder perimeter_extruder perimeters scarf_seam_placement solid_infill_extruder }
+    num {
+        bottom_solid_min_thickness bridge_angle bridge_flow_ratio bridge_speed fill_angle fill_density fuzzy_skin_point_dist
+        fuzzy_skin_thickness gap_fill_speed infill_speed ironing_flowrate ironing_spacing ironing_speed perimeter_speed
+        scarf_seam_length scarf_seam_max_segment_length solid_infill_below_area top_solid_min_thickness
+    }
+    int {
+        bottom_fill_pattern bottom_solid_layers ensure_vertical_shell_thickness fill_pattern fuzzy_skin infill_every_layers
+        infill_extruder ironing_type perimeter_extruder perimeters scarf_seam_placement solid_infill_every_layers
+        solid_infill_extruder top_fill_pattern top_one_perimeter_type top_solid_layers
+    }
     yes {
-        enable_dynamic_overhang_speeds external_perimeters_first scarf_seam_entire_loop scarf_seam_on_inner_perimeters
-        scarf_seam_only_on_smooth
+        automatic_infill_combination enable_dynamic_overhang_speeds external_perimeters_first extra_perimeters
+        extra_perimeters_on_overhangs gap_fill_enabled ironing only_one_perimeter_first_layer overhangs scarf_seam_entire_loop
+        scarf_seam_on_inner_perimeters scarf_seam_only_on_smooth thin_walls
     }
     share {
-        external_perimeter_speed over_bridge_speed overhang_speed_0 overhang_speed_1 overhang_speed_2 overhang_speed_3
-        scarf_seam_start_height small_perimeter_speed solid_infill_speed top_solid_infill_speed
+        automatic_infill_combination_max_layer_height external_perimeter_extrusion_width external_perimeter_speed infill_anchor
+        infill_anchor_max infill_extrusion_width infill_overlap over_bridge_speed overhang_speed_0 overhang_speed_1
+        overhang_speed_2 overhang_speed_3 perimeter_extrusion_width scarf_seam_start_height small_perimeter_speed
+        solid_infill_extrusion_width solid_infill_speed top_infill_extrusion_width top_solid_infill_speed
+    }
+}
+impl OfObject {
+    pub fn has_support(&self) -> bool {
+        self.support_material || self.support_material_enforce_layers > 0
     }
 }
 impl OfRegion {
+    pub fn fills_gaps(&self) -> bool {
+        self.gap_fill_enabled && self.gap_fill_speed > 0.0
+    }
     pub fn external_speed(&self) -> f64 {
         self.external_perimeter_speed.of(self.perimeter_speed)
     }

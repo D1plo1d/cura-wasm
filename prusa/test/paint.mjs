@@ -16,7 +16,7 @@ for (let seed = a; seed <= b; seed++) {
     // PrusaSlicer itself crashes on a painted model that is sunk into the bed when there are no solid layers at the top or bottom.
     if (one.changes.top_solid_layers === "0" || one.changes.bottom_solid_layers === "0") for (const o of objects) if (o[3].z < 0) o[3].z = 0;
     writeFileSync(`${out}/calls.json`, JSON.stringify(calls(data, all, one)));
-    const p = spawnSync(program, ["run", `${out}/calls.json`, out], { env: { ...process.env, TELL: "1" }, encoding: "utf8", maxBuffer: 1 << 29 });
+    const p = spawnSync(program, ["run", `${out}/calls.json`, out], { env: { ...process.env, TELL: "1", ...(any(2) ? { EXTRA: seed } : {}) }, encoding: "utf8", maxBuffer: 1 << 29 });
     const last = {}; for (const m of p.stderr.matchAll(/^(.*segmentation.*|walls|interlock.*|slices.*): the same, (\d+)$/gm)) last[m[1]] = +m[2];
     for (const k in last) counts[k] = (counts[k] || 0) + last[k];
     const what = p.stderr.split("\n").filter((l) => /something else|panick/.test(l))[0];

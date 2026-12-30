@@ -122,7 +122,7 @@ if(COMPARE)
 else()
     list(REMOVE_ITEM CORE ${IN_RUST})
 endif()
-add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp src/seams_in_rust.cpp src/export_in_rust.cpp src/object_in_rust.cpp)
+add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp src/seams_in_rust.cpp src/export_in_rust.cpp src/object_in_rust.cpp src/process_in_rust.cpp)
 if(COMPARE)
     # Those of ways are only called by the C++ that wrote G-code.
     target_sources(core PRIVATE src/clipper_old.cpp src/estimate_old.cpp src/ways_in_rust.cpp)

@@ -6,7 +6,7 @@ use crate::clipper::Pt;
 use crate::config::{Fixed, OfObject, OfRegion, Table};
 use crate::ops::Islands;
 use crate::order;
-use crate::plastic::{role, Flow, How};
+use crate::plastic::{role, Flow, How, Path, Plastic};
 use crate::stream::Stream;
 
 pub const SKIRT: u16 = 1 << 4;
@@ -35,6 +35,16 @@ pub enum Part {
     All(Vec<Part>, bool, Vec<i32>),
 }
 impl Part {
+    /// Its lines get their numbers later.
+    pub fn of(p: &Plastic) -> Part {
+        let line = |p: &Path| Line { points: p.points.clone(), id: 0, how: p.how, over: None };
+        match p {
+            Plastic::Path(p, turns) => Part::One(line(p), *turns),
+            Plastic::Row(l) => Part::Row(l.iter().map(line).collect()),
+            Plastic::Loop(l, _) => Part::Loop(l.iter().map(line).collect()),
+            Plastic::All(all, turns) => Part::All(all.iter().map(Part::of).collect(), *turns, vec![]),
+        }
+    }
     pub fn read(s: &mut Stream, id: &mut u32) -> Part {
         let mut line = |s: &mut Stream| {
             let how = How {

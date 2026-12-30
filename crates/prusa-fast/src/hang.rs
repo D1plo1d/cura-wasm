@@ -377,17 +377,38 @@ impl Under {
         }
         out
     }
-    /// The same for all there is: for each line what becomes of it
-    pub fn split_all(&self, p: &Part) -> Vec<Vec<Line>> {
-        if let Part::Loop(l) = p {
-            let mut l = l.clone();
-            join_ends(&mut l);
-            return l.iter().map(|l| self.split(l)).collect();
+    /// For each line of a list what becomes of it
+    pub fn pieces(&self, all: &[Part]) -> Vec<Vec<Line>> {
+        let mut out = vec![];
+        for p in all {
+            match p {
+                Part::Loop(l) => {
+                    let mut l = l.clone();
+                    join_ends(&mut l);
+                    out.extend(l.iter().map(|l| self.split(l)));
+                }
+                Part::All(all, ..) => out.extend(self.pieces(all)),
+                p => out.extend(p.all().into_iter().map(|l| self.split(l))),
+            }
         }
-        match p {
-            Part::All(all, ..) => all.iter().flat_map(|p| self.split_all(p)).collect(),
-            p => p.all().into_iter().map(|l| self.split(l)).collect(),
+        out
+    }
+    /// The same for a list. What was one line may be several, each on its own.
+    pub fn split_all(&self, all: Vec<Part>) -> Vec<Part> {
+        let row = |l: &[Line]| l.iter().flat_map(|l| self.split(l)).collect();
+        let mut out = vec![];
+        for p in all {
+            match p {
+                Part::One(l, turns) => out.extend(self.split(&l).into_iter().map(|l| Part::One(l, turns))),
+                Part::Row(l) => out.push(Part::Row(row(&l))),
+                Part::Loop(mut l) => {
+                    join_ends(&mut l);
+                    out.push(Part::Loop(row(&l)));
+                }
+                Part::All(all, turns, over) => out.push(Part::All(self.split_all(all), turns, over)),
+            }
         }
+        out
     }
 }
 /// Takes away the point where a loop ends if it goes straight on there.

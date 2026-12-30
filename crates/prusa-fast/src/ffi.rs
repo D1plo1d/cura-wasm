@@ -16,6 +16,7 @@ use crate::inside::{self, More};
 use crate::join;
 use crate::lightning;
 use crate::medial;
+use crate::object;
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
 use crate::order;
@@ -911,6 +912,104 @@ pub unsafe extern "C" fn fast_rows_free(s: *mut Arc<rows::Lines>) {
     drop(Box::from_raw(s));
 }
 
+/// An object with the slices of all its layers, or why there is none
+///
+/// # Safety
+/// `data` has to be what `object::Source::read` reads. The meshes have to stay as long as the object.
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_new(
+    data: *const u8,
+    length: usize,
+    meshes: *const FastMesh,
+    count: usize,
+    joint: f32,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> *mut object::Object<'static> {
+    let meshes: Vec<Mesh<'static>> = list(meshes, count).iter().map(|m| m.mesh()).collect();
+    let source = object::Source::read(&mut Stream(list(data, length)), &meshes);
+    match object::Object::new(source, joint) {
+        Ok(o) => Box::into_raw(Box::new(o)),
+        Err(e) => {
+            let text = e.text();
+            wrong(why, text.as_ptr(), text.len());
+            std::ptr::null_mut()
+        }
+    }
+}
+/// # Safety
+/// `o` has to be from `fast_object_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_free(o: *mut object::Object<'static>) {
+    drop(Box::from_raw(o));
+}
+/// The next step in making an object: 1 walls. Says whether that went well, or why not.
+///
+/// # Safety
+/// As `fast_object_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_go(
+    o: *mut object::Object<'static>,
+    step: i32,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> i32 {
+    went((*o).go(step), wrong, why)
+}
+fn went(r: Result<(), object::Trouble>, wrong: extern "C" fn(*mut c_void, *const u8, usize), why: *mut c_void) -> i32 {
+    if let Err(e) = &r {
+        let text = e.text();
+        wrong(why, text.as_ptr(), text.len());
+    }
+    r.is_ok() as i32
+}
+/// Supports: see `object::Object::hold`
+///
+/// # Safety
+/// As `fast_object_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_hold(
+    o: *mut object::Object<'static>,
+    spacing: *mut f64,
+    touches: i32,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> i32 {
+    let first = Mutex::new(*spacing);
+    let made = (*o).hold(&first, touches != 0);
+    *spacing = first.into_inner().unwrap_or_default();
+    went(made, wrong, why)
+}
+/// What curls up, and which walls hang over: see `object::Object::hang`
+///
+/// # Safety
+/// As `fast_object_free`. `some` has to have one for each region.
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_hang(
+    o: *mut object::Object<'static>,
+    curl: i32,
+    some: *const u8,
+    wrong: extern "C" fn(*mut c_void, *const u8, usize),
+    why: *mut c_void,
+) -> i32 {
+    let some: Vec<bool> = list(some, (*o).source.regions.len()).iter().map(|s| *s != 0).collect();
+    went((*o).hang(curl != 0, &some), wrong, why)
+}
+/// # Safety
+/// As `fast_object_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_object_tell(
+    o: *const object::Object<'static>,
+    what: i32,
+    take: extern "C" fn(*mut c_void, usize, *const u8, usize),
+    ctx: *mut c_void,
+) -> usize {
+    let all = (*o).tell(what);
+    for (k, l) in all.iter().enumerate() {
+        take(ctx, k, l.as_ptr(), l.len());
+    }
+    all.len()
+}
 /// What curls up in each layer: see `hang::curls`. `take` gets it with the number of the layer.
 ///
 /// # Safety
@@ -941,14 +1040,17 @@ pub unsafe extern "C" fn fast_split(
 ) {
     let mut s = Stream(list(data, length));
     let under = hang::Under::read(&mut s);
-    let lines = s.list(|s| under.split_all(&print::Part::read(s, &mut 0))).concat();
+    let parts = s.list(|s| print::Part::read(s, &mut 0));
     let mut all = Shape::default();
     let mut over = vec![];
-    for l in lines.iter().flatten() {
-        all.push(&l.points);
-        over.push(l.over.unwrap_or_default());
+    let mut counts = vec![];
+    for l in under.pieces(&parts) {
+        for l in &l {
+            all.push(&l.points);
+            over.push(l.over.unwrap_or_default());
+        }
+        counts.push(l.len() as u32);
     }
-    let counts: Vec<u32> = lines.iter().map(|l| l.len() as u32).collect();
     take(ctx, all.points.as_ptr(), all.ends.as_ptr(), over.as_ptr(), counts.as_ptr());
 }
 
