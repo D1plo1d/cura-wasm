@@ -2,9 +2,9 @@
 //! around the object (`OrganicSupport.cpp`)
 
 use crate::clipper::{point_in, Pt};
+use crate::fine::{outlines, Fine, V2};
 use crate::geo::whole32;
 use crate::math::{acos, cosf, sinf};
-use crate::near::split;
 use crate::par;
 use crate::slices::{self, Mesh, Mode, V3};
 use crate::smooth;
@@ -246,115 +246,6 @@ fn even_out(s: &Set, tree: &mut Tree, areas: &mut [Vec<Shape>]) {
     }
 }
 
-/// Lines in a tree of boxes, in millimetres: `AABBTreeLines` for `Linef`
-struct Near {
-    lines: Vec<[f64; 4]>,
-    nodes: Vec<(u32, [f64; 4])>,
-}
-const INNER: u32 = u32::MAX;
-type V2 = (f64, f64);
-impl Near {
-    fn new(s: &Shape) -> Near {
-        let mm = |v: i32| v as f64 * 0.000001;
-        let mut lines = vec![];
-        for p in s.iter() {
-            for (i, a) in p.iter().enumerate() {
-                let b = p[(i + 1) % p.len()];
-                lines.push([mm(a.x), mm(a.y), mm(b.x), mm(b.y)]);
-            }
-        }
-        let mut out = Near { nodes: vec![], lines };
-        if !out.lines.is_empty() {
-            out.nodes = vec![(INNER, [0.0; 4]); out.lines.len().next_power_of_two() * 2 - 1];
-            let mut list: Vec<(u32, [f64; 2])> =
-                (0..).zip(out.lines.iter().map(|l| [(l[0] + l[2]) * 0.5, (l[1] + l[3]) * 0.5])).collect();
-            out.build(&mut list, 0);
-        }
-        out
-    }
-    fn build(&mut self, list: &mut [(u32, [f64; 2])], at: usize) {
-        let of = |i: u32| {
-            let l = self.lines[i as usize];
-            [l[0].min(l[2]), l[1].min(l[3]), l[0].max(l[2]), l[1].max(l[3])]
-        };
-        if let [one] = list {
-            self.nodes[at] = (one.0, of(one.0));
-            return;
-        }
-        let b = list[1..]
-            .iter()
-            .map(|l| of(l.0))
-            .fold(of(list[0].0), |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
-        self.nodes[at] = (INNER, b);
-        let axis = (b[3] - b[1] > b[2] - b[0]) as usize;
-        let mid = (list.len() - 1) / 2;
-        split(list, mid, |l| l.1[axis]);
-        let (a, b) = list.split_at_mut(mid + 1);
-        self.build(a, at * 2 + 1);
-        self.build(b, at * 2 + 2);
-    }
-    /// The square of how far away the nearest one is, and the point on it, if that is less than `most`
-    fn find(&self, p: V2, most: f64) -> (f64, V2) {
-        let mut best = (most, (0.0, 0.0));
-        self.look(p, 0, &mut best);
-        best
-    }
-    fn look(&self, p: V2, at: usize, best: &mut (f64, V2)) {
-        let i = self.nodes[at].0;
-        if i != INNER {
-            let found = foot(self.lines[i as usize], p);
-            if found.0 < best.0 {
-                *best = found;
-            }
-            return;
-        }
-        let away = |k: usize| {
-            let b = self.nodes[k].1;
-            let out = |v: f64, low: f64, high: f64| {
-                if low > v {
-                    low - v
-                } else if v > high {
-                    v - high
-                } else {
-                    0.0
-                }
-            };
-            let (x, y) = (out(p.0, b[0], b[2]), out(p.1, b[1], b[3]));
-            let within = b[0] <= p.0 && b[1] <= p.1 && p.0 <= b[2] && p.1 <= b[3];
-            (within, x * x + y * y)
-        };
-        let (a, b) = (at * 2 + 1, at * 2 + 2);
-        let ((in_a, da), (in_b, db)) = (away(a), away(b));
-        for (k, within) in [(a, in_a), (b, in_b)] {
-            if within {
-                self.look(p, k, best);
-            }
-        }
-        for (k, within, d) in if da < db { [(a, in_a, da), (b, in_b, db)] } else { [(b, in_b, db), (a, in_a, da)] } {
-            if !within && d < best.0 {
-                self.look(p, k, best);
-            }
-        }
-    }
-}
-/// `line_alg::distance_to_squared`
-fn foot(l: [f64; 4], p: V2) -> (f64, V2) {
-    let len2 = |v: V2| v.0 * v.0 + v.1 * v.1;
-    let (a, b) = ((l[0], l[1]), (l[2], l[3]));
-    let (v, w) = ((b.0 - a.0, b.1 - a.1), (p.0 - a.0, p.1 - a.1));
-    let l2 = len2(v);
-    let t = w.0 * v.0 + w.1 * v.1;
-    if l2 == 0.0 || t <= 0.0 {
-        return (len2(w), a);
-    }
-    if t >= l2 {
-        return (len2((p.0 - b.0, p.1 - b.1)), b);
-    }
-    let k = t / l2;
-    let to = (k * v.0, k * v.1);
-    (len2((to.0 - w.0, to.1 - w.1)), (a.0 + to.0, a.1 + to.1))
-}
-
 /// A branch in a layer, as a ball
 #[derive(Clone)]
 struct Ball {
@@ -370,7 +261,7 @@ struct Ball {
     /// The layers that it reaches into
     layers: (i32, i32),
 }
-fn unit(v: V2) -> V2 {
+pub fn unit(v: V2) -> V2 {
     let l2 = v.0 * v.0 + v.1 * v.1;
     if l2 > 0.0 {
         (v.0 / l2.sqrt(), v.1 / l2.sqrt())
@@ -426,7 +317,7 @@ fn bend(s: &Set, space: &Space, tree: &mut Tree) {
     }
     let walls = par::map(count, |k| {
         let wall = if tree[k].is_empty() { Default::default() } else { space.wall(0, k as i32, true) };
-        Near::new(&wall)
+        Fine::new(outlines(&wall))
     });
     for _ in 0..100 {
         let before: Vec<[f32; 2]> = balls.iter().map(|b| b.at).collect();
@@ -445,7 +336,7 @@ fn bend(s: &Set, space: &Space, tree: &mut Tree) {
         e.state.at = Some(Pt::new(nm(b.at[0]), nm(b.at[1])));
     }
 }
-fn nudge(s: &Set, walls: &[Near], before: &[[f32; 2]], b: &mut Ball) -> bool {
+fn nudge(s: &Set, walls: &[Fine], before: &[[f32; 2]], b: &mut Ball) -> bool {
     let wide = |p: [f32; 2]| (p[0] as f64, p[1] as f64);
     let r2 = (b.radius * b.radius) as f64;
     let (mut deepest, mut hit) = (-f64::MAX, [0f32; 2]);
@@ -454,8 +345,8 @@ fn nudge(s: &Set, walls: &[Near], before: &[[f32; 2]], b: &mut Ball) -> bool {
         let dz = (k as u32).wrapping_sub(b.layer as u32) as f64 * s.all.print_layer;
         let r2 = r2 - dz * dz;
         let near = &walls[k as usize];
-        if r2 > 0.0 && !near.nodes.is_empty() {
-            let (d2, p) = near.find(wide(b.at), r2);
+        if r2 > 0.0 && !near.lines.is_empty() {
+            let (d2, p, _) = near.find(wide(b.at), r2);
             let depth = r2.sqrt() - d2.sqrt();
             if depth > deepest {
                 (deepest, hit) = (depth, [p.0 as f32, p.1 as f32]);

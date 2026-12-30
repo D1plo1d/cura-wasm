@@ -234,6 +234,25 @@ FastSupportParts *fast_supports_grow(const FastSupported *s, const FastTrees *se
 struct FastSupportPrinted { size_t id; double height, z; FastPlasticHeld *held; };
 int32_t fast_support_parts_print(FastSupportParts *p, const FastSupportLines *set, const FastShape *below, int32_t dense, double *spacing, void (*take)(void *, const FastSupportPrinted *), void *ctx);
 
+// Where walls begin and end, for one object: see crates/prusa-fast/src/seams.rs. First its bodies and layers, then `fast_seams_make`, then
+// `fast_seams_place` for each loop, also by several threads at once.
+struct FastSeams;
+struct FastSeamsHow { double turn[3][4], foot; int32_t place, staggered, thick_bridges; };
+struct FastWall { double width; uint32_t paths, island; int32_t kind; };
+struct FastWalls { double height, z; int32_t on; uint32_t count; FastShape below, slices, islands; const FastWall *walls; size_t wall_count; FastSpans paths; const uint8_t *bridges; };
+struct FastLoop { FastSpans paths; FastPoint last; float width; uint16_t role, flipped; };
+struct FastScarf { double length, longest_piece, start_height; int32_t place, only_smooth, whole_loop, inner, outer_first; };
+struct FastSeam { FastPoint from, to; size_t before_to; int32_t scarf; };
+FastSeams *fast_seams_new(const FastSeamsHow *how);
+void       fast_seams_free(FastSeams *s);
+void       fast_seams_body(FastSeams *s, int32_t kind, const double (*place)[4], const FastMesh *mesh);
+void       fast_seams_layer(FastSeams *s, const FastWalls *l);
+void       fast_seams_make(FastSeams *s);
+FastSeam   fast_seams_place(const FastSeams *s, size_t layer, const FastLoop *l, const FastScarf *how);
+void       fast_seams_chosen(const FastSeams *s, size_t layer, void (*take)(void *, const double *, size_t), void *ctx);
+
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);
+// The same for what all printers of a set have in common
+void fast_memo_lasting(size_t most);
 }

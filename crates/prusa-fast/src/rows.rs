@@ -1044,20 +1044,20 @@ fn distance(a: Pt, b: Pt) -> f32 {
 }
 
 /// `std::mt19937_64`
-struct Twister {
+pub struct Twister {
     state: [u64; 312],
     at: usize,
 }
 impl Twister {
-    fn new() -> Twister {
-        let mut state = [5489u64; 312];
+    pub fn new(seed: u64) -> Twister {
+        let mut state = [seed; 312];
         for i in 1..312 {
             let last = state[i - 1];
             state[i] = (last ^ last >> 62).wrapping_mul(6364136223846793005).wrapping_add(i as u64);
         }
         Twister { state, at: 312 }
     }
-    fn next(&mut self) -> u64 {
+    pub fn draw(&mut self) -> u64 {
         if self.at == 312 {
             for i in 0..312 {
                 let x = (self.state[i] & 0xFFFFFFFF80000000) | (self.state[(i + 1) % 312] & 0x7FFFFFFF);
@@ -1074,11 +1074,11 @@ impl Twister {
     }
     /// `std::uniform_int_distribution` of GCC, from 0 to below `n`
     fn below(&mut self, n: u64) -> usize {
-        let mut product = self.next() as u128 * n as u128;
+        let mut product = self.draw() as u128 * n as u128;
         if (product as u64) < n {
             let least = n.wrapping_neg() % n;
             while (product as u64) < least {
-                product = self.next() as u128 * n as u128;
+                product = self.draw() as u128 * n as u128;
             }
         }
         (product >> 64) as usize
@@ -1136,7 +1136,7 @@ struct Choice {
 fn chain(net: &Net, parts: &[Part]) -> Vec<Step> {
     const ROUNDS: usize = 25;
     const ROUNDS_FOR_NOTHING: usize = 8;
-    let mut dice = Twister::new();
+    let mut dice = Twister::new(5489);
     // How many of those before a part are to come, and one more. 0: it is done.
     let waiting: Vec<i32> = parts.iter().map(|p| 1 + p.before.len() as i32).collect();
     let ready: Vec<usize> = (0..parts.len()).filter(|&k| parts[k].before.is_empty()).collect();
@@ -1207,7 +1207,7 @@ fn chain(net: &Net, parts: &[Part]) -> Vec<Step> {
             taken.clear();
             let (mut queue, mut waiting) = (ready.clone(), waiting.clone());
             let first = queue.swap_remove(dice.below(ready.len() as u64));
-            let mut here = (first, dice.next() > u64::MAX / 2);
+            let mut here = (first, dice.draw() > u64::MAX / 2);
             path.push(here);
             waiting[first] -= 1;
             while !queue.is_empty() || !parts[here.0].after.is_empty() {
@@ -1230,11 +1230,11 @@ fn chain(net: &Net, parts: &[Part]) -> Vec<Step> {
                     queue.iter().for_each(|k| add(*k));
                 }
                 let all = u64::MAX as f32;
-                let which = if (dice.next() as f32 / all) < 0.9 {
+                let which = if (dice.draw() as f32 / all) < 0.9 {
                     (1..choices.len()).fold(0, |m, k| if choices[m].chance < choices[k].chance { k } else { m })
                 } else {
                     let sum = choices.iter().fold(0f32, |s, c| s + c.chance);
-                    let mut left = dice.next() as f32 * sum / all;
+                    let mut left = dice.draw() as f32 * sum / all;
                     let hit = choices.iter().position(|c| {
                         left -= c.chance;
                         left <= 0.0

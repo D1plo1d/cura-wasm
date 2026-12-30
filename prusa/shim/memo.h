@@ -108,7 +108,5 @@ private:
 };
 // Emptied whenever the next printer has nothing in common with the last
 inline Store store;
-// For what depends on the model alone
-inline Store lasting;
 
 } // namespace memo

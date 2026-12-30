@@ -261,7 +261,7 @@ json Slicer::slice(const json &job)
             if (memo::store.new_ones(k)) std::fprintf(stderr, "%u: %zu found, %zu new\n", k, memo::store.again(k), memo::store.new_ones(k));
         std::fprintf(stderr, "%zu kB\n", memo::store.bytes() / 1000);
     };
-    if (tasks.size() > 1) memo::lasting.open(MOST_KEPT / 4);
+    if (tasks.size() > 1) fast_memo_lasting(MOST_KEPT / 4);
     std::function<void(size_t)> from = [&](size_t at) {
         for (bool next = false; at < tasks.size() && !next; ++at) {
             // 2: the first of some, 1: one more of them, 0: one of its own kind
@@ -299,7 +299,7 @@ json Slicer::slice(const json &job)
     tell();
     memo::store.close();
     fast_memo(0);
-    memo::lasting.close();
+    fast_memo_lasting(0);
 
     json files = json::array();
     for (Task &t : tasks) {
