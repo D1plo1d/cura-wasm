@@ -35,7 +35,7 @@ pub enum Part {
     All(Vec<Part>, bool, Vec<i32>),
 }
 impl Part {
-    fn read(s: &mut Stream, id: &mut u32) -> Part {
+    pub fn read(s: &mut Stream, id: &mut u32) -> Part {
         let mut line = |s: &mut Stream| {
             let how = How {
                 volume: s.f64(),

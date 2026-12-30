@@ -1,6 +1,7 @@
 //! What C++ packs for Rust: numbers as they are in memory, lists and texts with their length before them
 
 use crate::clipper::Pt;
+use crate::walls::Shape;
 
 pub struct Stream<'a>(pub &'a [u8]);
 impl<'a> Stream<'a> {
@@ -37,6 +38,15 @@ impl<'a> Stream<'a> {
     }
     pub fn points(&mut self) -> Vec<Pt> {
         self.list(Stream::point)
+    }
+    /// Outlines, no matter which are holes
+    pub fn shape(&mut self) -> Shape {
+        let mut out = Shape::default();
+        for _ in 0..self.size() {
+            self.flag();
+            out.push(&self.points());
+        }
+        out
     }
     pub fn text(&mut self) -> String {
         let n = self.size();

@@ -487,10 +487,57 @@ index 30e9f18..5771086 100644
      // Produce perimeter extrusions, gap fill extrusions and fill polygons for input slices.
      void    make_perimeters(
 diff --git a/src/libslic3r/PrintObject.cpp b/src/libslic3r/PrintObject.cpp
-index 9aa02e6..e09afe5 100644
+index 9aa02e6..6a003f2 100644
 --- a/src/libslic3r/PrintObject.cpp
 +++ b/src/libslic3r/PrintObject.cpp
-@@ -657,6 +657,7 @@ std::pair<FillAdaptive::OctreePtr, FillAdaptive::OctreePtr> PrintObject::prepare
+@@ -491,30 +491,6 @@ void PrintObject::ironing()
+     }
+ }
+ 
+-void PrintObject::generate_support_spots()
+-{
+-    if (this->set_started(posSupportSpotsSearch)) {
+-        BOOST_LOG_TRIVIAL(debug) << "Searching support spots - start";
+-        m_print->set_status(65, _u8L("Searching support spots"));
+-        if (!this->shared_regions()->generated_support_points.has_value()) {
+-            PrintTryCancel                cancel_func = m_print->make_try_cancel();
+-            SupportSpotsGenerator::Params params{this->print()->m_config.filament_type.values,
+-                                                 float(this->print()->m_config.perimeter_acceleration.getFloat()),
+-                                                 this->config().raft_layers.getInt(), this->config().brim_type.value,
+-                                                 float(this->config().brim_width.getFloat())};
+-            auto [supp_points, partial_objects] = SupportSpotsGenerator::full_search(this, cancel_func, params);
+-            Transform3d po_transform            = this->trafo_centered();
+-            if (this->layer_count() > 0) {
+-                po_transform = Geometry::translation_transform(Vec3d{0, 0, this->layers().front()->bottom_z()}) * po_transform;
+-            }
+-            this->m_shared_regions->generated_support_points = {po_transform, supp_points, partial_objects};
+-            m_print->throw_if_canceled();
+-        }
+-        BOOST_LOG_TRIVIAL(debug) << "Searching support spots - end";
+-        this->set_done(posSupportSpotsSearch);
+-    }
+-}
+-
+ void PrintObject::generate_support_material()
+ {
+     if (this->set_started(posSupportMaterial)) {
+@@ -536,6 +512,7 @@ void PrintObject::generate_support_material()
+     }
+ }
+ 
++#ifdef COMPARE
+ void PrintObject::estimate_curled_extrusions()
+ {
+     if (this->set_started(posEstimateCurledExtrusions)) {
+@@ -618,6 +595,7 @@ void PrintObject::calculate_overhanging_perimeters()
+         this->set_done(posCalculateOverhangingPerimeters);
+     }
+ }
++#endif
+ 
+ std::pair<FillAdaptive::OctreePtr, FillAdaptive::OctreePtr> PrintObject::prepare_adaptive_infill_data(
+     const std::vector<std::pair<const Surface *, float>> &surfaces_w_bottom_z) const
+@@ -657,6 +635,7 @@ std::pair<FillAdaptive::OctreePtr, FillAdaptive::OctreePtr> PrintObject::prepare
          support_line_spacing  ? build_octree(mesh, overhangs.front(), support_line_spacing, true) : OctreePtr());
  }
  
@@ -498,7 +545,7 @@ index 9aa02e6..e09afe5 100644
  FillLightning::GeneratorPtr PrintObject::prepare_lightning_infill_data()
  {
      bool     has_lightning_infill = false;
-@@ -674,6 +675,7 @@ FillLightning::GeneratorPtr PrintObject::prepare_lightning_infill_data()
+@@ -674,6 +653,7 @@ FillLightning::GeneratorPtr PrintObject::prepare_lightning_infill_data()
  
      return has_lightning_infill ? FillLightning::build_generator(std::as_const(*this), lightning_density, [this]() -> void { this->throw_if_canceled(); }) : FillLightning::GeneratorPtr();
  }
@@ -506,7 +553,7 @@ index 9aa02e6..e09afe5 100644
  
  void PrintObject::clear_layers()
  {
-@@ -1021,7 +1023,8 @@ void PrintObject::cleanup()
+@@ -1021,7 +1001,8 @@ void PrintObject::cleanup()
  // stBottom       - Part of a region, which is not supported by the same region, but it is supported either by another region, or by a soluble interface layer.
  // stInternal     - Part of a region, which is supported by the same region type.
  // If a part of a region is of stBottom and stTop, the stBottom wins.
@@ -516,7 +563,7 @@ index 9aa02e6..e09afe5 100644
  {
      BOOST_LOG_TRIVIAL(info) << "Detecting solid surfaces..." << log_memory_info();
  
-@@ -1221,8 +1224,10 @@ void PrintObject::detect_surfaces_type()
+@@ -1221,8 +1202,10 @@ void PrintObject::detect_surfaces_type()
      // Mark the object to have the region slices classified (typed, which also means they are split based on whether they are supported, bridging, top layers etc.)
      m_typed_slices = true;
  }
@@ -528,7 +575,7 @@ index 9aa02e6..e09afe5 100644
  {
      BOOST_LOG_TRIVIAL(info) << "Processing external surfaces..." << log_memory_info();
  
-@@ -1314,8 +1319,10 @@ void PrintObject::process_external_surfaces()
+@@ -1314,8 +1297,10 @@ void PrintObject::process_external_surfaces()
                  fill.bridge_angle = -1;
      }
  } // void PrintObject::process_external_surfaces()
@@ -540,7 +587,7 @@ index 9aa02e6..e09afe5 100644
  {
      BOOST_LOG_TRIVIAL(info) << "Discovering vertical shells..." << log_memory_info();
  
-@@ -1687,16 +1694,23 @@ void PrintObject::discover_vertical_shells()
+@@ -1687,16 +1672,23 @@ void PrintObject::discover_vertical_shells()
                              // Finally expand the infill a bit to remove tiny gaps between solid infill and the other regions.
                              narrow_sparse_infill_region_radius - tiny_overlap_radius, ClipperLib::jtSquare);
  
@@ -574,7 +621,7 @@ index 9aa02e6..e09afe5 100644
  
                          // The regularization operation may cause scattered tiny drops on the smooth parts of the model, filter them out
                          // If the region checks both following conditions, it is removed:
-@@ -1710,10 +1724,10 @@ void PrintObject::discover_vertical_shells()
+@@ -1710,10 +1702,10 @@ void PrintObject::discover_vertical_shells()
                                                                  &object_volume](const ExPolygon &p) {
                                                                     return (p.area() < min_perimeter_infill_spacing * scaled(1.5) ||
                                                                             (p.area() < min_perimeter_infill_spacing * scaled(8.0) &&
@@ -588,7 +635,7 @@ index 9aa02e6..e09afe5 100644
                                                                 }),
                                                  regularized_shell.end());
                      }
-@@ -1765,6 +1779,7 @@ void PrintObject::discover_vertical_shells()
+@@ -1765,6 +1757,7 @@ void PrintObject::discover_vertical_shells()
  #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
      } // for each region
  } // void PrintObject::discover_vertical_shells()
@@ -596,7 +643,7 @@ index 9aa02e6..e09afe5 100644
  
  // #define DEBUG_BRIDGE_OVER_INFILL
  #ifdef DEBUG_BRIDGE_OVER_INFILL
-@@ -1785,8 +1800,9 @@ template<typename T> void debug_draw(std::string name, const T& a, const T& b, c
+@@ -1785,8 +1778,9 @@ template<typename T> void debug_draw(std::string name, const T& a, const T& b, c
  }
  #endif
  
@@ -607,7 +654,7 @@ index 9aa02e6..e09afe5 100644
  {
      BOOST_LOG_TRIVIAL(info) << "Bridge over infill - Start" << log_memory_info();
  
-@@ -2615,6 +2631,7 @@ void PrintObject::bridge_over_infill()
+@@ -2615,6 +2609,7 @@ void PrintObject::bridge_over_infill()
      BOOST_LOG_TRIVIAL(info) << "Bridge over infill - End" << log_memory_info();
  
  } // void PrintObject::bridge_over_infill()
@@ -615,7 +662,7 @@ index 9aa02e6..e09afe5 100644
  
  static void clamp_exturder_to_default(
      ConfigOptionInt& opt,
-@@ -2905,7 +2922,8 @@ bool PrintObject::update_layer_height_profile(const ModelObject &model_object, c
+@@ -2905,7 +2900,8 @@ bool PrintObject::update_layer_height_profile(const ModelObject &model_object, c
  //     }
  // } // void PrintObject::clip_fill_surfaces()
  
@@ -625,7 +672,7 @@ index 9aa02e6..e09afe5 100644
  {
      BOOST_LOG_TRIVIAL(trace) << "discover_horizontal_shells()";
  
-@@ -3106,11 +3124,13 @@ void PrintObject::discover_horizontal_shells()
+@@ -3106,11 +3102,13 @@ void PrintObject::discover_horizontal_shells()
      } // for each region
  #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
  } // void PrintObject::discover_horizontal_shells()
@@ -640,7 +687,7 @@ index 9aa02e6..e09afe5 100644
  {
      // Work on each region separately.
      for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
-@@ -3226,6 +3246,7 @@ void PrintObject::combine_infill()
+@@ -3226,6 +3224,7 @@ void PrintObject::combine_infill()
          }
      }
  } // void PrintObject::combine_infill()

@@ -79,6 +79,7 @@ const all = {
     start_filament_gcode: [";start {filament_extruder_id} {layer_z}", ""],
     end_filament_gcode: [";end {filament_extruder_id} {e_retracted[0]}"],
     notes: ["", "one\\ntwo"],
+    avoid_crossing_curled_overhangs: ["0", "0", "1"],
 };
 const [program, data, out] = process.argv.slice(2, 5).map((p) => resolve(p)), [a, b] = (process.argv[5] || "1-20").split("-").map(Number); mkdirSync(out, { recursive: true });
 // A program that stops leaves both files where it wrote them.

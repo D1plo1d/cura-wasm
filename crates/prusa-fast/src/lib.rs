@@ -25,6 +25,7 @@ pub mod fitted;
 mod fuzzy;
 mod geo;
 pub mod grow;
+pub mod hang;
 mod hashed;
 pub mod inside;
 pub mod join;

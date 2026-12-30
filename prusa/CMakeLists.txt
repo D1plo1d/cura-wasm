@@ -86,10 +86,11 @@ set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorit
     ${LIGHTNING} ${ARACHNE} ${WALLS} ${L}/MultiMaterialSegmentation.cpp ${VORONOI} ${BEAMS} ${L}/GCode/GCodeProcessor.cpp ${L}/GCode/WipeTower.cpp ${L}/Brim.cpp
     ${L}/Support/SupportCommon.cpp ${L}/Support/TreeSupport.cpp ${L}/Support/TreeSupportCommon.cpp ${L}/Support/OrganicSupport.cpp ${L}/Support/TreeModelVolumes.cpp
     ${SEAMS} ${L}/ShortEdgeCollapse.cpp ${L}/TriangleSetSampling.cpp
-    ${L}/GCode/Wipe.cpp ${L}/GCode/SmoothPath.cpp ${L}/GCode/ExtrusionOrder.cpp ${L}/GCode/SeamScarf.cpp ${L}/GCode/WipeTowerIntegration.cpp)
+    ${L}/GCode/Wipe.cpp ${L}/GCode/SmoothPath.cpp ${L}/GCode/ExtrusionOrder.cpp ${L}/GCode/SeamScarf.cpp ${L}/GCode/WipeTowerIntegration.cpp ${L}/GCode/ExtrusionProcessor.cpp ${L}/SupportSpotsGenerator.cpp)
 # With COMPARE these are inside of what stands for them.
 list(REMOVE_ITEM CORE ${L}/Support/SupportMaterial.cpp ${L}/GCode/CoolingBuffer.cpp ${L}/GCode/PressureEqualizer.cpp ${L}/GCode/SpiralVase.cpp ${L}/GCode/FindReplace.cpp ${L}/GCode/SeamPlacer.cpp
-    ${L}/GCode/AvoidCrossingPerimeters.cpp ${L}/GCode/RetractWhenCrossingPerimeters.cpp ${L}/GCode/Travels.cpp ${L}/JumpPointSearch.cpp ${L}/GCode.cpp)
+    ${L}/GCode/AvoidCrossingPerimeters.cpp ${L}/GCode/RetractWhenCrossingPerimeters.cpp ${L}/GCode/Travels.cpp ${L}/JumpPointSearch.cpp ${L}/GCode.cpp
+    ${L}/GCode/ConflictChecker.cpp ${L}/ArrangeHelper.cpp)
 if(COMPARE)
     add_compile_definitions(COMPARE)
     set_source_files_properties(${L}/TriangleMeshSlicer.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "slice_mesh=old_slice_mesh;slice_mesh_ex=old_slice_mesh_ex;slice_mesh_slabs=old_slice_mesh_slabs;project_mesh=old_project_mesh")
@@ -107,6 +108,7 @@ if(COMPARE)
     set_source_files_properties(${L}/GCode/WipeTower.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "WipeTower=OldWipeTower;WipeTowerWriter=OldWipeTowerWriter")
     set_source_files_properties(${L}/Brim.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "make_brim=old_make_brim")
     set_source_files_properties(${L}/Support/TreeSupport.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "fff_tree_support_generate=old_fff_tree_support_generate;generate_interface_layers=seen_interface_layers;generate_raft_base=seen_raft_base")
+    set_source_files_properties(${L}/PrintObject.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "estimate_curled_extrusions=old_estimate_curled_extrusions;calculate_overhanging_perimeters=old_calculate_overhanging_perimeters")
     list(REMOVE_ITEM CORE ${L}/GCode/GCodeProcessor.cpp)
     set_source_files_properties(src/estimate_old.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "GCodeProcessor=OldGCodeProcessor;GCodeProcessorResult=OldGCodeProcessorResult;EMoveType=OldEMoveType;PrintEstimatedStatistics=OldPrintEstimatedStatistics;ConflictResult=OldConflictResult")
     set_source_files_properties(${L}/PerimeterGenerator.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "thick_polyline_to_multi_path=old_thick_polyline_to_multi_path")
@@ -120,7 +122,7 @@ if(COMPARE)
 else()
     list(REMOVE_ITEM CORE ${IN_RUST})
 endif()
-add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp src/seams_in_rust.cpp src/export_in_rust.cpp)
+add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp src/seams_in_rust.cpp src/export_in_rust.cpp src/object_in_rust.cpp)
 if(COMPARE)
     # Those of ways are only called by the C++ that wrote G-code.
     target_sources(core PRIVATE src/clipper_old.cpp src/estimate_old.cpp src/ways_in_rust.cpp)
