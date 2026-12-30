@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -211,6 +212,24 @@ static void preview(Made &made, const GCodeProcessorResult &result, const Vec2d 
     made.path_layers.push_back(unsigned(made.path.size() / 4));
 }
 
+#ifdef COMPARE
+// Colour changes, pauses and G-code at some heights, to test them
+static void codes_at_heights(Model &model, const DynamicPrintConfig &config, unsigned seed)
+{
+    std::mt19937       any(seed);
+    CustomGCode::Info &all     = model.custom_gcode_per_print_z();
+    const int          nozzles = int(config.option<ConfigOptionFloats>("nozzle_diameter")->values.size());
+    all.mode = nozzles == 1 ? CustomGCode::SingleExtruder : any() % 2 ? CustomGCode::MultiAsSingle : CustomGCode::MultiExtruder;
+    all.gcodes.clear();
+    double z = 0.3;
+    for (unsigned n = 1 + any() % 5; n > 0; --n) {
+        z += 0.2 + (any() % 400) / 100.;
+        const auto type = CustomGCode::Type(any() % 5);
+        all.gcodes.push_back({z, type, 1 + int(any() % nozzles), "#112233", type == CustomGCode::PausePrint ? "Look" : type == CustomGCode::Custom ? "M117 own\nG92 E0" : ""});
+    }
+}
+#endif
+
 Made slice(Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool with_preview,
            const std::function<void(const std::function<void()> &)> &shapes_done)
 {
@@ -237,6 +256,9 @@ Made slice(Model &model, const DynamicPrintConfig &config, const std::function<b
     });
     for (ModelObject *o : model.objects)
         print.auto_assign_extruders(o);
+#ifdef COMPARE
+    if (const char *seed = std::getenv("CODES")) codes_at_heights(model, config, std::atoi(seed));
+#endif
     print.apply(model, config);
     if (const std::string wrong = print.validate(&made.warnings); !wrong.empty())
         throw std::runtime_error(wrong);

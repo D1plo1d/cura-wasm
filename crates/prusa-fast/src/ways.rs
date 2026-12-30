@@ -372,17 +372,17 @@ pub struct Ways {
 /// How to go
 #[repr(C)]
 pub struct Travel {
-    from: Pt,
-    to: Pt,
+    pub from: Pt,
+    pub to: Pt,
     /// How much longer it may get at most, in percent or in millimetres, or 0
-    detour: f64,
+    pub detour: f64,
     /// How far apart walls are
-    spacing: f32,
-    percent: i32,
+    pub spacing: f32,
+    pub percent: i32,
     /// From one object to another
-    outside: i32,
-    support: i32,
-    lifts: i32,
+    pub outside: i32,
+    pub support: i32,
+    pub lifts: i32,
 }
 impl Ways {
     /// `init_layer`. `width`: of outer walls

@@ -8,6 +8,7 @@ use crate::cubes;
 use crate::elephant;
 use crate::ensure;
 use crate::estimate::{self, Estimate};
+use crate::export;
 use crate::external;
 use crate::fuzzy::Fuzzy;
 use crate::inside::{self, More};
@@ -23,11 +24,13 @@ use crate::patterns;
 use crate::perimeters;
 use crate::plastic::{self, Flow, How, Plastic, TooThin};
 use crate::pressure::Pressure;
+use crate::print;
 use crate::reader::Reader;
 use crate::replace::Replace;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::spiral::Spiral;
+use crate::stream::Stream;
 use crate::support_lines::{self, Parts};
 use crate::supports::{self, Supports};
 use crate::surfaces::{self, Surfaces};
@@ -36,6 +39,7 @@ use crate::tree_space;
 use crate::trees;
 use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
+use crate::writing::{Host, State, Var, Vars};
 use crate::{curled, lifts, seam_points, seams, sight, ways};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -2213,4 +2217,247 @@ pub unsafe extern "C" fn fast_lifted(
     let none = lifts::Obstacles::default();
     let out = o.as_ref().unwrap_or(&none).go(list(way, count), z, origin, &*set);
     take(ctx, out.as_ptr(), out.len());
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FastText {
+    text: *const u8,
+    length: usize,
+}
+impl From<&str> for FastText {
+    fn from(s: &str) -> FastText {
+        FastText { text: s.as_ptr(), length: s.len() }
+    }
+}
+/// A value for a user's own G-code
+#[repr(C)]
+pub struct FastVar {
+    name: FastText,
+    /// 0 a whole number, 1 a number, 2 a whole number for so many nozzles
+    kind: i32,
+    count: i32,
+    value: f64,
+}
+#[repr(C)]
+pub struct FastState {
+    at: [f64; 3],
+    nozzles: *mut [f64; 5],
+    count: usize,
+}
+/// What C++ does for `writing::Gen`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FastHost {
+    ctx: *mut c_void,
+    /// Gives G-code, or with 0 what is wrong, to `fast_give`.
+    code:
+        extern "C" fn(*mut c_void, FastText, FastText, u32, *const FastVar, usize, *mut FastState, *mut c_void) -> i32,
+    failed: extern "C" fn(*mut c_void, FastText, FastText),
+    set: extern "C" fn(*mut c_void, FastText, i32),
+    warn: extern "C" fn(*mut c_void, i32, FastText),
+}
+// SAFETY: C++ only gets calls from the one thread at a time that holds the generator.
+unsafe impl Sync for FastHost {}
+unsafe impl Send for FastHost {}
+/// # Safety
+/// `to` has to be the last argument of `FastHost::code`, and `text` that long.
+#[no_mangle]
+pub unsafe extern "C" fn fast_give(to: *mut c_void, text: *const u8, length: usize) {
+    (*to.cast::<String>()).push_str(&String::from_utf8_lossy(list(text, length)));
+}
+impl Host for FastHost {
+    fn code(&self, name: &str, template: &str, nozzle: usize, vars: Vars, state: &mut State) -> Result<String, String> {
+        let one = |(name, v): &(&str, Var)| {
+            let (kind, count, value) = match *v {
+                Var::Whole(v) => (0, 1, v as f64),
+                Var::Number(v) => (1, 1, v),
+                Var::All(n, v) => (2, n as i32, v as f64),
+            };
+            FastVar { name: (*name).into(), kind, count, value }
+        };
+        let vars: Vec<FastVar> = vars.iter().map(one).collect();
+        let mut s = FastState { at: state.at, nozzles: state.nozzles.as_mut_ptr(), count: state.nozzles.len() };
+        let mut out = String::new();
+        let to = (&raw mut out).cast();
+        let fine =
+            (self.code)(self.ctx, name.into(), template.into(), nozzle as u32, vars.as_ptr(), vars.len(), &mut s, to);
+        state.at = s.at;
+        if fine != 0 {
+            Ok(out)
+        } else {
+            Err(out)
+        }
+    }
+    fn failed(&self, name: &str, why: &str) {
+        (self.failed)(self.ctx, name.into(), why.into());
+    }
+    fn set(&self, name: &str, value: i32) {
+        (self.set)(self.ctx, name.into(), value);
+    }
+    fn warn(&self, critical: bool, text: &str) {
+        (self.warn)(self.ctx, critical as i32, text.into());
+    }
+    fn seam(&self, seams: usize, layer: usize, l: &seams::Loop, how: &seams::ScarfHow, last: Pt) -> seams::Seam {
+        // SAFETY: `Object::seams` is from `fast_seams_new`, and C++ keeps it for as long as the generator.
+        let s = unsafe { &*(seams as *const SeamsHeld) };
+        s.made.as_ref().map_or(seams::Seam::At(last), |made| s.object.place(made, layer, l, how, last))
+    }
+}
+/// `replace`: whether the user's own replacements are for that piece
+type TakePiece = extern "C" fn(*mut c_void, i32, *const u8, usize);
+
+/// A print, and then what writes its G-code. The latter borrows from the first two, so it goes first.
+pub struct ExportHeld {
+    export: Option<export::Export>,
+    print: *mut print::Print,
+    host: *mut FastHost,
+}
+impl Drop for ExportHeld {
+    fn drop(&mut self) {
+        self.export = None;
+        // SAFETY: both are from `Box::into_raw`, and nothing else has them any more.
+        unsafe {
+            drop(Box::from_raw(self.print));
+            drop(Box::from_raw(self.host));
+        }
+    }
+}
+/// # Safety
+/// `data` has to be what `print::Print::read` reads, and `host` valid until `fast_export_free`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_new(data: *const u8, length: usize, host: *const FastHost) -> *mut ExportHeld {
+    let print = print::Print::read(&mut Stream(list(data, length)));
+    let print = Box::into_raw(Box::new(print));
+    Box::into_raw(Box::new(ExportHeld { export: None, print, host: Box::into_raw(Box::new(*host)) }))
+}
+/// # Safety
+/// `e` has to be from `fast_export_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_free(e: *mut ExportHeld) {
+    drop(Box::from_raw(e));
+}
+/// An object, or with `layer` a layer of the last one. Only before `fast_export_ready`
+///
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_add(e: *mut ExportHeld, layer: i32, data: *const u8, length: usize) {
+    let print = &mut *(*e).print;
+    let mut s = Stream(list(data, length));
+    if layer != 0 {
+        print.add_layer(&mut s);
+    } else {
+        print.add_object(&mut s);
+    }
+}
+unsafe fn or_wrong<T>(r: Result<T, String>, wrong: TakeText, ctx: *mut c_void) -> Option<T> {
+    r.map_err(|e| wrong(ctx, e.as_ptr(), e.len())).ok()
+}
+/// Once all is there. 0 if something is wrong
+///
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_ready(e: *mut ExportHeld, wrong: TakeText, ctx: *mut c_void) -> i32 {
+    let e = &mut *e;
+    e.export = or_wrong(export::Export::new(&*e.print, &*e.host), wrong, ctx);
+    e.export.is_some() as i32
+}
+unsafe fn ready<'a>(e: *const ExportHeld) -> &'a export::Export {
+    (*e).export.as_ref().expect("fast_export_ready comes first")
+}
+fn pieces(all: export::Pieces, take: TakePiece, ctx: *mut c_void) {
+    all.iter().for_each(|(replace, s)| take(ctx, *replace as i32, s.as_ptr(), s.len()));
+}
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_begin(e: *const ExportHeld, layers: u32, take: TakePiece, ctx: *mut c_void) {
+    pieces(ready(e).begin(layers), take, ctx);
+}
+/// How many layers a run has, after what comes before them. Below 0 if something is wrong
+///
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_start(
+    e: *const ExportHeld,
+    run: usize,
+    take: TakePiece,
+    ctx: *mut c_void,
+    wrong: TakeText,
+    why: *mut c_void,
+) -> i32 {
+    let Some(all) = or_wrong(ready(e).start(run), wrong, why) else { return -1 };
+    pieces(all, take, ctx);
+    ready(e).count(run) as i32
+}
+/// Where the nozzle is
+///
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_at(e: *const ExportHeld, at: *mut [f64; 3]) {
+    *at = ready(e).at();
+}
+/// Gets a layer ready, on any thread
+///
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_fit(e: *const ExportHeld, run: usize, layer: usize) {
+    ready(e).fit(run, layer);
+}
+#[repr(C)]
+pub struct FastMade {
+    id: usize,
+    spiral: i32,
+    flush: i32,
+}
+/// The G-code of a layer, one after the other. 0 and what is wrong if something is
+///
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_layer(
+    e: *const ExportHeld,
+    run: usize,
+    layer: usize,
+    made: *mut FastMade,
+    take: TakeText,
+    ctx: *mut c_void,
+) -> i32 {
+    let Some(m) = or_wrong(ready(e).layer(run, layer), take, ctx) else { return 0 };
+    *made = FastMade { id: m.id, spiral: m.spiral as i32, flush: m.flush as i32 };
+    take(ctx, m.text.as_ptr(), m.text.len());
+    1
+}
+/// All after the last layer. `plain`: the file is a text. 0 and what is wrong if something is
+///
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_end(
+    e: *const ExportHeld,
+    plain: i32,
+    totals: *mut export::Totals,
+    take: TakePiece,
+    ctx: *mut c_void,
+    wrong: TakeText,
+    why: *mut c_void,
+) -> i32 {
+    let Some((all, sum)) = or_wrong(ready(e).end(plain != 0), wrong, why) else { return 0 };
+    *totals = sum;
+    pieces(all, take, ctx);
+    1
+}
+/// Which objects there are
+///
+/// # Safety
+/// As `fast_export_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_export_json(e: *const ExportHeld, take: TakeText, ctx: *mut c_void) {
+    let s = ready(e).json();
+    take(ctx, s.as_ptr(), s.len());
 }
