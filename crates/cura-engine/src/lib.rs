@@ -484,6 +484,9 @@ fn ground(
     let mut mods = support::Modifiers::default();
     let mut kept = vec![];
     for k in 0..outlines.len() {
+        if cs.free > 0 && matches!(from[k], From::Held(_, false)) {
+            outlines[k].par_iter_mut().for_each(|s| *s = s.offset(cs.free));
+        }
         if mods.take(&cs.models[k], &outlines[k]) {
             if !cs.models[k].support_mesh {
                 continue;

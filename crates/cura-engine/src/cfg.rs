@@ -148,6 +148,9 @@ pub struct Settings {
     pub objects: Vec<Map<String, Json>>,
     /// How thick each layer after the first is, from below, if somebody has said so. Cura has nothing like it.
     pub layers: Vec<C>,
+    /// How much further what is painted to have no supports reaches to every side. Cura leaves a rim of them at the
+    /// edges of a model, as wide as the cells that it looks for paint in.
+    pub free: C,
 }
 
 impl Settings {
@@ -193,6 +196,8 @@ pub struct Cfgs {
     pub painted_support: bool,
     /// `Settings::layers`
     pub layers: Vec<C>,
+    /// `Settings::free`
+    pub free: C,
 }
 
 impl Cfgs {
@@ -204,6 +209,7 @@ impl Cfgs {
             models: models.iter().map(|m| Cfg::new(&s.model(m))).collect(),
             painted_support: false,
             layers: s.layers.clone(),
+            free: s.free,
         };
         if count == 0 {
             return Err("The printer has no nozzle.".into());
@@ -231,7 +237,7 @@ impl Cfgs {
             }
             format!("{c:?}")
         })
-        .chain([format!("{:?}", self.layers)])
+        .chain([format!("{:?} {}", self.layers, self.free)])
         .collect()
     }
     /// Another model, with settings `own`
