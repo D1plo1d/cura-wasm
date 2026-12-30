@@ -1058,17 +1058,17 @@ impl Twister {
     fn next(&mut self) -> u64 {
         if self.at == 312 {
             for i in 0..312 {
-                let x = self.state[i] & 0xFFFFFFFF80000000 | self.state[(i + 1) % 312] & 0x7FFFFFFF;
-                self.state[i] = self.state[(i + 156) % 312] ^ x >> 1 ^ (x & 1) * 0xB5026F5AA96619E9;
+                let x = (self.state[i] & 0xFFFFFFFF80000000) | (self.state[(i + 1) % 312] & 0x7FFFFFFF);
+                self.state[i] = self.state[(i + 156) % 312] ^ (x >> 1) ^ ((x & 1) * 0xB5026F5AA96619E9);
             }
             self.at = 0;
         }
         let mut x = self.state[self.at];
         self.at += 1;
-        x ^= x >> 29 & 0x5555555555555555;
-        x ^= x << 17 & 0x71D67FFFEDA60000;
-        x ^= x << 37 & 0xFFF7EEE000000000;
-        x ^ x >> 43
+        x ^= (x >> 29) & 0x5555555555555555;
+        x ^= (x << 17) & 0x71D67FFFEDA60000;
+        x ^= (x << 37) & 0xFFF7EEE000000000;
+        x ^ (x >> 43)
     }
     /// `std::uniform_int_distribution` of GCC, from 0 to below `n`
     fn below(&mut self, n: u64) -> usize {

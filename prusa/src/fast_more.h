@@ -63,6 +63,9 @@ struct FastRows { const FastPoint *points; const uint32_t *ends; size_t count; c
 FastRowsHeld *fast_rows(const FastShape *s, const FastRow *how);
 FastRowsHeld *fast_hatch(const FastShape *s, float angle, int32_t out, const FastSweep *sweeps, size_t count);
 FastRowsHeld *fast_grid(const FastShape *s, int32_t spacing, int32_t left, int32_t right);
+// Joins lines along the outlines around them, or those of the base of supports. bounds: left, top, right, bottom
+FastRowsHeld *fast_join(const FastShape *lines, const FastShape *around, const int32_t *bounds, double spacing, float anchor, float most);
+FastRowsHeld *fast_hold(const FastShape *lines, const FastShape *around, const int32_t *bounds, double spacing, double gap, double first);
 FastRows      fast_rows_at(const FastRowsHeld *s);
 void          fast_rows_free(FastRowsHeld *s);
 

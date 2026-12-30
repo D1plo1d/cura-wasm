@@ -98,4 +98,18 @@ impl Grid {
             }
         }
     }
+    /// The edges in the cells around a point, as `closest_point_signed_distance` goes through them
+    pub fn around(&self, p: Pt, by: i32, mut f: impl FnMut(Edge)) {
+        let (x, y) = (p.x.wrapping_sub(self.left), p.y.wrapping_sub(self.top));
+        if x.wrapping_add(by) < 0 || y.wrapping_add(by) < 0 {
+            return;
+        }
+        let cells =
+            |v: i32, n: i32| (v.wrapping_sub(by).max(0) / self.size)..=(v.wrapping_add(by) / self.size).min(n - 1);
+        for r in cells(y, self.rows) {
+            for c in cells(x, self.cols) {
+                self.cell((r * self.cols + c) as usize).iter().for_each(|e| f(*e));
+            }
+        }
+    }
 }

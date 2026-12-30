@@ -6,6 +6,7 @@ use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Poin
 use crate::elephant;
 use crate::external;
 use crate::inside::{self, More};
+use crate::join;
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
 use crate::rows;
@@ -684,8 +685,40 @@ pub unsafe extern "C" fn fast_grid(s: *const FastShape, spacing: i32, left: i32,
     }
     Box::into_raw(Box::new(Arc::new(all)))
 }
+/// Joins lines along the outlines around them. `bounds`: left, top, right and bottom
+///
 /// # Safety
-/// `s` has to be from one of the three above.
+/// As `fast_rows`. There have to be four bounds.
+#[no_mangle]
+pub unsafe extern "C" fn fast_join(
+    lines: *const FastShape,
+    around: *const FastShape,
+    bounds: *const i32,
+    spacing: f64,
+    anchor: f32,
+    most: f32,
+) -> *mut Arc<rows::Lines> {
+    let (lines, around) = ((*lines).islands().shape, (*around).islands().shape);
+    Box::into_raw(Box::new(join::join(&lines, &around, *(bounds as *const [i32; 4]), spacing, anchor, most)))
+}
+/// The same for the base of supports
+///
+/// # Safety
+/// As `fast_join`
+#[no_mangle]
+pub unsafe extern "C" fn fast_hold(
+    lines: *const FastShape,
+    around: *const FastShape,
+    bounds: *const i32,
+    spacing: f64,
+    gap: f64,
+    first: f64,
+) -> *mut Arc<rows::Lines> {
+    let (lines, around) = ((*lines).islands().shape, (*around).islands().shape);
+    Box::into_raw(Box::new(Arc::new(join::hold(&lines, &around, *(bounds as *const [i32; 4]), spacing, gap, first))))
+}
+/// # Safety
+/// `s` has to be from one of these above.
 #[no_mangle]
 pub unsafe extern "C" fn fast_rows_at(s: *const Arc<rows::Lines>) -> Rows {
     let s = &**s;

@@ -13,6 +13,7 @@ mod ffi;
 mod geo;
 pub mod grow;
 pub mod inside;
+pub mod join;
 mod math;
 pub mod memo;
 pub mod offset;

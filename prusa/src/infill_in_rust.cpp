@@ -57,6 +57,45 @@ struct Rows {
 static FastPoint fast(const Point &p) { return {p.x(), p.y()}; }
 
 #ifdef COMPARE
+void old_connect_infill(Polylines &&lines, const std::vector<const Polygon *> &around, const BoundingBox &box, Polylines &out, const double spacing, const FillParams &params);
+void old_connect_base_support(Polylines &&lines, const std::vector<const Polygon *> &around, const BoundingBox &box, Polylines &out, const double spacing, const FillParams &params, FirstLineSpacing *first);
+#endif
+struct Joined {
+    Flat    lines, around;
+    int32_t bounds[4];
+    Joined(const Polylines &all, const std::vector<const Polygon *> &outer, const BoundingBox &box) : bounds{box.min.x(), box.min.y(), box.max.x(), box.max.y()}
+    {
+        for (const Polyline &l : all) lines.add(l.points, false);
+        for (const Polygon *p : outer) around.add(p->points, false);
+    }
+};
+void Fill::connect_infill(Polylines &&lines, const std::vector<const Polygon *> &around, const BoundingBox &box, Polylines &out, const double spacing, const FillParams &params)
+{
+    const Joined    j(lines, around, box);
+    const FastShape l = j.lines.shape(), a = j.around.shape();
+    Polylines       now = Rows(fast_join(&l, &a, j.bounds, spacing, params.anchor_length, params.anchor_length_max)).lines();
+#ifdef COMPARE
+    Polylines old;
+    old_connect_infill(std::move(lines), around, box, old, spacing, params);
+    check("connect_infill", old, now);
+#endif
+    append(out, std::move(now));
+}
+void Fill::connect_base_support(Polylines &&lines, const std::vector<const Polygon *> &around, const BoundingBox &box, Polylines &out, const double spacing, const FillParams &params, FirstLineSpacing *first)
+{
+    const Joined    j(lines, around, box);
+    const FastShape l = j.lines.shape(), a = j.around.shape();
+    const double    gap = scale_(spacing) / params.density;
+    Polylines       now = Rows(fast_hold(&l, &a, j.bounds, spacing, gap, first ? first->first(gap) : gap)).lines();
+#ifdef COMPARE
+    Polylines old;
+    old_connect_base_support(std::move(lines), around, box, old, spacing, params, first);
+    check("connect_base_support", old, now);
+#endif
+    append(out, std::move(now));
+}
+
+#ifdef COMPARE
 template<class Old> static void compare(const char *what, const Fill &before, const Surface *surface, const FillParams &params, const Polylines &now, double spacing, bool failed)
 {
     Old               old;
