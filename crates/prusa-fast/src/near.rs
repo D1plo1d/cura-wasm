@@ -29,60 +29,11 @@ impl<const D: usize> Tree<D> {
     fn build(&mut self, all: &mut [u32], node: usize, axis: usize) {
         let Some(last) = all.len().checked_sub(1) else { return };
         let mid = last / 2;
-        self.split(all, axis, mid);
+        split(all, mid, |i| self.points[*i as usize][axis]);
         self.nodes[node] = all[mid];
         let axis = (axis + 1) % D;
         self.build(&mut all[..mid], node * 2 + 1, axis);
         self.build(&mut all[mid + 1..], node * 2 + 2, axis);
-    }
-    /// `partition_input`: puts the `k`th one where it belongs, lower ones in front of it and higher ones behind.
-    fn split(&self, all: &mut [u32], axis: usize, k: usize) {
-        if all.len() < 2 {
-            return;
-        }
-        let at = |i: u32| self.points[i as usize][axis];
-        let (mut left, mut right) = (0, all.len() - 1);
-        while left < right {
-            let mid = (left + right) / 2;
-            let (mut a, mut b, mut c) = (at(all[left]), at(all[mid]), at(all[right]));
-            if a > b {
-                all.swap(left, mid);
-                std::mem::swap(&mut a, &mut b);
-            }
-            if a > c {
-                all.swap(left, right);
-                c = a;
-            }
-            if b > c {
-                all.swap(mid, right);
-                b = c;
-            }
-            if right <= left + 2 {
-                return;
-            }
-            let (mut i, mut j) = (left, right - 1);
-            all.swap(mid, j);
-            loop {
-                i += 1;
-                while at(all[i]) < b {
-                    i += 1;
-                }
-                j -= 1;
-                while at(all[j]) > b && i < j {
-                    j -= 1;
-                }
-                if i >= j {
-                    break;
-                }
-                all.swap(i, j);
-            }
-            all.swap(i, right - 1);
-            match k.cmp(&i) {
-                std::cmp::Ordering::Less => right = i - 1,
-                std::cmp::Ordering::Equal => return,
-                std::cmp::Ordering::Greater => left = i + 1,
-            }
-        }
     }
     /// `find_closest_point`: the nearest one that is `good`
     pub fn nearest(&self, p: [f64; D], mut good: impl FnMut(usize) -> bool) -> Option<usize> {
@@ -94,6 +45,17 @@ impl<const D: usize> Tree<D> {
             best.1
         });
         (best.0 != NONE).then_some(best.0)
+    }
+    /// `find_nearby_points`: all that are nearer than `most`
+    pub fn within(&self, p: [f64; D], most: f64) -> Vec<usize> {
+        let mut found = vec![];
+        self.visit(p, 0, 0, &mut |i, d| {
+            if d() < most * most {
+                found.push(i);
+            }
+            most * most
+        });
+        found
     }
     /// `f` gets a point and how far that is, squared, and says how far to look on.
     fn visit(&self, p: [f64; D], node: usize, axis: usize, f: &mut dyn FnMut(usize, &dyn Fn() -> f64) -> f64) {
@@ -108,6 +70,46 @@ impl<const D: usize> Tree<D> {
         }
         if both || d > 0.0 {
             self.visit(p, node * 2 + 2, next, f);
+        }
+    }
+}
+
+/// `partition_input`: puts the `k`th one where it belongs, lower ones in front of it and higher ones behind.
+pub fn split<T, V: Copy + PartialOrd>(all: &mut [T], k: usize, value: impl Fn(&T) -> V) {
+    let Some(mut right) = all.len().checked_sub(1) else { return };
+    let mut left = 0;
+    while left < right {
+        let mid = (left + right) / 2;
+        for (a, b) in [(left, mid), (left, right), (mid, right)] {
+            if value(&all[a]) > value(&all[b]) {
+                all.swap(a, b);
+            }
+        }
+        let pivot = value(&all[mid]);
+        if right <= left + 2 {
+            return;
+        }
+        let (mut i, mut j) = (left, right - 1);
+        all.swap(mid, j);
+        loop {
+            i += 1;
+            while value(&all[i]) < pivot {
+                i += 1;
+            }
+            j -= 1;
+            while value(&all[j]) > pivot && i < j {
+                j -= 1;
+            }
+            if i >= j {
+                break;
+            }
+            all.swap(i, j);
+        }
+        all.swap(i, right - 1);
+        match k.cmp(&i) {
+            std::cmp::Ordering::Less => right = i - 1,
+            std::cmp::Ordering::Equal => return,
+            std::cmp::Ordering::Greater => left = i + 1,
         }
     }
 }

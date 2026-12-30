@@ -71,6 +71,7 @@
 #include "libslic3r/Arachne/WallToolPaths.hpp"
 #include "libslic3r/Arachne/utils/ExtrusionLine.hpp"
 #include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/ShortestPath.hpp"
 #include "libslic3r/Surface.hpp"
 
@@ -292,6 +293,23 @@ PATTERN(Honeycomb, 1, direction.first, 0)
 PATTERN(3DHoneycomb, 2, direction.first, (this->layer_id / layers) % 2)
 PATTERN(Line, 6, direction.first, 0)
 PATTERN(Concentric, 7, direction.first, 0)
+// Walls of any width that fill an area, each beginning near `last`. That goes on to the end of each, if `move`.
+static void rings(const Polygons &outline, const Point &size, coord_t width, double open, const Fill &f, const FillParams &params, Point last, bool move, ThickPolylines &out)
+{
+    Arachne::WallToolPaths paths(outline, width, width, (std::max(size.x(), size.y()) + (move ? width : width - 1)) / width, 0, params.layer_height, *f.print_object_config, *f.print_config);
+    for (const Arachne::VariableWidthLines &loop : paths.getToolPaths())
+        for (const Arachne::ExtrusionLine &wall : loop) {
+            if (wall.size() < 2) continue;
+            ThickPolyline line = Arachne::to_thick_polyline(wall);
+            if (wall.is_closed) {
+                if (wall.is_contour() != params.prefer_clockwise_movements) line.reverse();
+                line.start_at_index(nearest_point_index(line.points, last));
+            }
+            if (move) last = line.last_point();
+            if (move || wall.is_closed) line.clip_end(open);
+            if (line.is_valid() && (move || line.length() > 0)) out.emplace_back(std::move(line));
+        }
+}
 // Rings of any width, which Arachne makes
 void FillConcentric::_fill_surface_single(const FillParams &params, unsigned int layers, const std::pair<float, Point> &direction, ExPolygon area, ThickPolylines &out)
 {
@@ -302,22 +320,66 @@ void FillConcentric::_fill_surface_single(const FillParams &params, unsigned int
         append(out, to_thick_polylines(std::move(lines), width));
         return;
     }
-    const Point            size = area.contour.bounding_box().size();
-    const Polygons         outline = offset(area, float(width) / 2.f); // Only referred to by the next
-    Arachne::WallToolPaths paths(outline, width, width, std::max(size.x(), size.y()) / width + 1, 0, params.layer_height, *this->print_object_config, *this->print_config);
-    Point                  last(0, 0);
-    for (const Arachne::VariableWidthLines &loop : paths.getToolPaths())
-        for (const Arachne::ExtrusionLine &wall : loop) {
-            if (wall.empty()) continue;
-            ThickPolyline line = Arachne::to_thick_polyline(wall);
-            if (wall.is_closed) {
-                if (wall.is_contour() != params.prefer_clockwise_movements) line.reverse();
-                line.start_at_index(nearest_point_index(line.points, last));
-            }
-            last = line.last_point();
-            line.clip_end(this->loop_clipping);
-            if (line.is_valid()) out.emplace_back(std::move(line));
+    rings(offset(area, float(width) / 2.f), area.contour.bounding_box().size(), width, this->loop_clipping, *this, params, Point(0, 0), true, out);
+}
+#ifdef COMPARE
+ThickPolylines old_make_fill_polylines(const Fill *f, const Surface *surface, const FillParams &params, bool, bool, bool);
+#endif
+// FillEnsuring always asks for all three.
+ThickPolylines make_fill_polylines(const Fill *f, const Surface *surface, const FillParams &params, bool, bool, bool)
+{
+    const auto   width = scaled<coord_t>(f->spacing);
+    const double angle = -f->_infill_direction(surface).first + PI;
+    Flat         s;
+    s.add(surface->expolygon);
+    const FastShape shape = s.shape();
+    FastPoint       from;
+    ThickPolylines  lines;
+    {
+        const Rows begun(fast_ensure(&shape, angle, width, f->overlap, &from));
+        for (Polyline &l : begun.lines()) {
+            ThickPolyline &t = lines.emplace_back();
+            t.points = std::move(l.points);
+            t.width.assign(2, width);
+            t.endpoints = {true, true};
         }
+        for (const ExPolygon &open : islands({begun.all.outer, begun.all.outer_ends, begun.all.holes, nullptr, begun.all.outer_count, 0})) {
+            const BoundingBox box = open.contour.bounding_box();
+            rings(to_polygons(open), box.size(), width, width * 0.5, *f, params, box.min, false, lines);
+        }
+    }
+    Flat                 all;
+    std::vector<double>  widths;
+    std::vector<uint8_t> caps;
+    for (const ThickPolyline &l : lines) {
+        all.add(l.points, false);
+        append(widths, l.width);
+        caps.push_back(l.endpoints.first);
+        caps.push_back(l.endpoints.second);
+    }
+    const FastThick in{reinterpret_cast<const FastPoint *>(all.points.data()), all.ends.data(), widths.data(), caps.data(), lines.size()};
+    ThickPolylines  out;
+    fast_ensure_end(&in, &from, width, angle, [](void *to, const FastThick *all) {
+        const auto  *p = reinterpret_cast<const Point *>(all->points);
+        const double *w = all->width;
+        for (size_t i = 0, at = 0; i < all->count; at = all->ends[i], ++i) {
+            ThickPolyline &t = static_cast<ThickPolylines *>(to)->emplace_back();
+            t.points.assign(p + at, p + all->ends[i]);
+            t.width.assign(w, w + (t.points.size() - 1) * 2);
+            w += t.width.size();
+            t.endpoints = {all->caps[i * 2] != 0, all->caps[i * 2 + 1] != 0};
+        }
+    }, &out);
+#ifdef COMPARE
+    const ThickPolylines old = old_make_fill_polylines(f, surface, params, true, true, true);
+    check("FillEnsuring", old.size(), out.size());
+    for (size_t i = 0; i < old.size(); ++i) {
+        check("FillEnsuring, points", old[i].points, out[i].points);
+        check("FillEnsuring, widths", old[i].width, out[i].width);
+        check("FillEnsuring, ends", old[i].endpoints, out[i].endpoints);
+    }
+#endif
+    return out;
 }
 void FillPlanePath::_fill_surface_single(const FillParams &params, unsigned int layers, const std::pair<float, Point> &direction, ExPolygon area, Polylines &out)
 {

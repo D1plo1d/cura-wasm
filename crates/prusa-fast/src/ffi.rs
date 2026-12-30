@@ -3,13 +3,17 @@
 use crate::arachne::Junction;
 use crate::beading::Strategy;
 use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Point, Pt, Pz};
+use crate::cubes;
 use crate::elephant;
+use crate::ensure;
 use crate::external;
 use crate::inside::{self, More};
 use crate::join;
+use crate::lightning;
 use crate::offset::{Line, Offset};
 use crate::ops::Islands;
 use crate::order;
+use crate::over;
 use crate::patterns;
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
@@ -624,6 +628,69 @@ pub unsafe extern "C" fn fast_combine(all: *mut Stack, levels: *const inside::Le
     let levels = list(levels, all.len());
     inside::combine(all, levels, most, (layers > 0).then_some(layers));
 }
+/// Solid infill over sparse infill: see `over.rs`
+pub struct Floors {
+    levels: Vec<over::Level>,
+    bridges: Arc<Vec<Vec<over::Bridge>>>,
+    /// Layer, region and surface that each is from
+    from: Vec<[u32; 3]>,
+    lightning: Vec<Islands>,
+}
+/// `all`: the surfaces of all regions of the first layer, then of the next and so on. `fill`, `how`: for each of those
+///
+/// # Safety
+/// `all` has to be from `fast_stack`, with `regions` for each layer. The other lists have to be as long.
+#[no_mangle]
+pub unsafe extern "C" fn fast_floors(
+    all: *const Stack,
+    fill: *const FastShape,
+    how: *const over::How,
+    print_z: *const f64,
+    regions: usize,
+) -> *mut Floors {
+    let all = &*all;
+    let (fill, how) = (list(fill, all.len()), list(how, all.len()));
+    let level = |(k, z): (usize, &f64)| {
+        let part = |i: usize| over::Part { fill: fill[i].islands().shape, inside: all[i].clone(), how: how[i] };
+        over::Level { print_z: *z, parts: (k * regions..(k + 1) * regions).map(part).collect() }
+    };
+    let levels: Vec<over::Level> = list(print_z, all.len() / regions).iter().enumerate().map(level).collect();
+    let bridges = over::open(&levels);
+    let place = |(k, b): (usize, &over::Bridge)| [k as u32, b.region as u32, b.from as u32];
+    let from = bridges.iter().enumerate().flat_map(|(k, all)| all.iter().map(move |b| (k, b))).map(place).collect();
+    Box::into_raw(Box::new(Floors { levels, bridges, from, lightning: vec![] }))
+}
+/// Where bridges may have to be: layer, region and surface for each
+///
+/// # Safety
+/// `f` has to be from `fast_floors`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_floors_from(f: *const Floors, count: *mut usize) -> *const [u32; 3] {
+    let f = &*f;
+    *count = f.from.len();
+    f.from.as_ptr()
+}
+/// What lightning infill has to fill, for each layer
+///
+/// # Safety
+/// As `fast_floors_from`. `out` has to have room for all layers.
+#[no_mangle]
+pub unsafe extern "C" fn fast_floors_lightning(f: *mut Floors, out: *mut FastShape) {
+    let f = &mut *f;
+    let all = |shape: Shape| Islands { hole: vec![0; shape.ends.len()], shape };
+    f.lightning = over::under_lightning(&f.levels, &f.bridges).into_iter().map(all).collect();
+    f.lightning.iter().enumerate().for_each(|(k, s)| *out.add(k) = of(s, &[]));
+}
+/// Puts the bridges into `all`, and forgets `f`. `lines`: the sparse infill of each layer that has some above it
+///
+/// # Safety
+/// As `fast_floors`
+#[no_mangle]
+pub unsafe extern "C" fn fast_floors_end(f: *mut Floors, lines: *const FastShape, all: *mut Stack) {
+    let f = Box::from_raw(f);
+    let lines: Vec<Shape> = list(lines, f.levels.len()).iter().map(|s| s.islands().shape).collect();
+    *all = over::finish(&f.levels, &f.bridges, &lines).to_vec();
+}
 /// `regions`: how many of the surfaces belong to each of `count` layers
 ///
 /// # Safety
@@ -649,6 +716,8 @@ pub struct Rows {
     outer: *const Pt,
     outer_ends: *const u32,
     outer_count: usize,
+    /// Which of `outer` are holes, if that is known
+    holes: *const u8,
     spacing: f64,
     failed: i32,
 }
@@ -694,6 +763,142 @@ pub unsafe extern "C" fn fast_grid(s: *const FastShape, spacing: i32, left: i32,
 #[no_mangle]
 pub unsafe extern "C" fn fast_pattern(s: *const FastShape, how: *const patterns::Pattern) -> *mut Arc<rows::Lines> {
     Box::into_raw(Box::new(patterns::fill(&(*s).islands(), &*how)))
+}
+/// The first half of `FillEnsuring`. What it leaves open is in `outer`, and `from` gets the corner to begin at.
+///
+/// # Safety
+/// As `fast_rows`. `from` has to have room for a point.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ensure(
+    s: *const FastShape,
+    angle: f64,
+    width: i32,
+    overlap: f64,
+    from: *mut Pt,
+) -> *mut Arc<rows::Lines> {
+    let b = surfaces::with(|t| ensure::begin(t, &(*s).islands().shape, angle, width, overlap));
+    *from = b.from;
+    let mut lines = Shape::default();
+    b.lines.iter().for_each(|(a, b)| lines.push(&[*a, *b]));
+    let holes = b.open.hole;
+    Box::into_raw(Box::new(Arc::new(rows::Lines { lines, outer: b.open.shape, holes, ..rows::Lines::default() })))
+}
+/// Lines whose width changes. `ends`: where the points of each end. `caps`: two for each
+#[repr(C)]
+pub struct FastThick {
+    points: *const Pt,
+    ends: *const u32,
+    width: *const f64,
+    caps: *const u8,
+    count: usize,
+}
+/// The second half of `FillEnsuring`, which calls `take` with the result
+///
+/// # Safety
+/// The lists have to be as long as they say, with two widths for each piece of a line. `take` has to take `ctx`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_ensure_end(
+    lines: *const FastThick,
+    from: *const Pt,
+    width: i32,
+    angle: f64,
+    take: unsafe extern "C" fn(*mut c_void, *const FastThick),
+    ctx: *mut c_void,
+) {
+    let l = &*lines;
+    let ends = list(l.ends, l.count);
+    let points = list(l.points, ends.last().map_or(0, |e| *e as usize));
+    let widths = list(l.width, points.len().saturating_sub(l.count) * 2);
+    let caps = list(l.caps, l.count * 2);
+    let mut at = 0;
+    let all = ends.iter().enumerate().map(|(i, e)| {
+        let from = std::mem::replace(&mut at, *e as usize);
+        ensure::Thick {
+            points: points[from..at].to_vec(),
+            width: widths[(from - i) * 2..(at - i - 1) * 2].to_vec(),
+            ends: [caps[i * 2] != 0, caps[i * 2 + 1] != 0],
+        }
+    });
+    let done = ensure::finish(all.collect(), *from, width, angle);
+    let (mut points, mut ends, mut widths, mut caps) = (vec![], vec![], vec![], vec![]);
+    for l in &done {
+        points.extend(&l.points);
+        ends.push(points.len() as u32);
+        widths.extend(&l.width);
+        caps.extend(l.ends.map(|e| e as u8));
+    }
+    let (points, ends, width, caps) = (points.as_ptr(), ends.as_ptr(), widths.as_ptr(), caps.as_ptr());
+    take(ctx, &FastThick { points, ends, width, caps, count: done.len() });
+}
+/// Cubes for adaptive infill. See `cubes::Cubes::new`
+///
+/// # Safety
+/// The lists have to be as long as they say. `up` may be null. `turn` has to have three rows.
+#[no_mangle]
+pub unsafe extern "C" fn fast_cubes(
+    mesh: *const FastMesh,
+    more: *const [f64; 3],
+    count: usize,
+    gap: f64,
+    up: *const [f64; 3],
+    turn: *const [[f64; 3]; 3],
+) -> *mut cubes::Cubes {
+    let c = cubes::Cubes::new(&(*mesh).mesh(), list(more, count), gap, up.as_ref().copied(), &*turn);
+    Box::into_raw(Box::new(c))
+}
+/// # Safety
+/// `c` has to be from `fast_cubes`, and not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_cubes_free(c: *mut cubes::Cubes) {
+    drop(Box::from_raw(c));
+}
+/// Infill along these cubes
+///
+/// # Safety
+/// As `fast_rows` and `fast_cubes_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_cubic(
+    c: *const cubes::Cubes,
+    s: *const FastShape,
+    how: *const patterns::Pattern,
+) -> *mut Arc<rows::Lines> {
+    Box::into_raw(Box::new(cubes::fill(&*c, &(*s).islands(), &*how)))
+}
+/// The trees of lightning infill in some layers
+///
+/// # Safety
+/// The list has to be as long as it says, and its shapes too.
+#[no_mangle]
+pub unsafe extern "C" fn fast_trees(
+    layers: *const FastShape,
+    count: usize,
+    how: *const lightning::Settings,
+) -> *mut Arc<lightning::Trees> {
+    let areas: Vec<Shape> = list(layers, count).iter().map(|s| s.islands().shape).collect();
+    Box::into_raw(Box::new(lightning::Trees::new(&areas, &*how)))
+}
+/// # Safety
+/// `t` has to be from `fast_trees`, and not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_trees_free(t: *mut Arc<lightning::Trees>) {
+    drop(Box::from_raw(t));
+}
+/// Infill along the trees of a layer. `overlap`: with the walls, in millimetres
+///
+/// # Safety
+/// As `fast_rows` and `fast_trees_free`
+#[no_mangle]
+pub unsafe extern "C" fn fast_lightning(
+    t: *const Arc<lightning::Trees>,
+    layer: usize,
+    s: *const FastShape,
+    overlap: f64,
+    how: *const patterns::Pattern,
+) -> *mut Arc<rows::Lines> {
+    let t = &**t;
+    let mut lines = lightning::fill(t, layer, &(*s).islands(), overlap, &*how);
+    lines.failed |= t.failed;
+    Box::into_raw(Box::new(Arc::new(lines)))
 }
 /// Joins lines along the outlines around them. `bounds`: left, top, right and bottom
 ///
@@ -769,6 +974,7 @@ pub unsafe extern "C" fn fast_rows_at(s: *const Arc<rows::Lines>) -> Rows {
         outer: s.outer.points.as_ptr(),
         outer_ends: s.outer.ends.as_ptr(),
         outer_count: s.outer.ends.len(),
+        holes: if s.holes.is_empty() { std::ptr::null() } else { s.holes.as_ptr() },
         spacing: s.spacing,
         failed: s.failed as i32,
     }

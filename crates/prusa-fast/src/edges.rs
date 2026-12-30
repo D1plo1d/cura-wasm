@@ -8,6 +8,8 @@ use crate::walls::Shape;
 pub type Edge = (u32, u32);
 
 pub struct Grid {
+    /// What it reaches over
+    pub bounds: Bounds,
     left: i32,
     top: i32,
     size: i32,
@@ -21,10 +23,12 @@ pub struct Grid {
 impl Grid {
     /// `size`: of a cell. The grid reaches at least over `bounds`.
     pub fn new(s: &Shape, bounds: Bounds, size: i32) -> Grid {
-        let [left, top, right, bottom] = bounds.with(Bounds::of(&s.points)).wider(16.0).0;
+        let bounds = bounds.with(Bounds::of(&s.points)).wider(16.0);
+        let [left, top, right, bottom] = bounds.0;
         let cells = |a: i32, b: i32| (b.wrapping_sub(a).wrapping_add(size) - 1) / size;
         let (cols, rows) = (cells(left, right), cells(top, bottom));
-        let mut g = Grid { left, top, size, cols, rows, ends: vec![0; cols as usize * rows as usize], edges: vec![] };
+        let mut g =
+            Grid { bounds, left, top, size, cols, rows, ends: vec![0; cols as usize * rows as usize], edges: vec![] };
         let each = |f: &mut dyn FnMut(Edge, usize)| {
             for (i, p) in s.iter().enumerate() {
                 for (j, a) in p.iter().enumerate() {
@@ -86,6 +90,13 @@ impl Grid {
     }
     pub fn cell(&self, k: usize) -> &[Edge] {
         &self.edges[if k == 0 { 0 } else { self.ends[k - 1] as usize }..self.ends[k] as usize]
+    }
+    pub fn cell_or_none(&self, k: usize) -> &[Edge] {
+        if k < self.ends.len() {
+            self.cell(k)
+        } else {
+            &[]
+        }
     }
     /// `visit_cells_intersecting_box`
     pub fn within(&self, p: Pt, by: i32, mut f: impl FnMut(Edge)) {

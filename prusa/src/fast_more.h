@@ -53,6 +53,13 @@ void       fast_combine(FastStack *all, const FastPlace *levels, double most, si
 // `solid_spacing` and the others are in nanometres, `angle` in degrees. See crates/prusa-fast/src/external.rs.
 struct FastLines { int32_t outer_width, outer_spacing, inner_spacing, solid_spacing, walls; double angle; };
 void       fast_external(FastStack *all, const FastLines *lines);
+// Solid infill as bridges over sparse infill: see crates/prusa-fast/src/over.rs.
+struct FastHow { int32_t full, lightning; double turn; int32_t solid_spacing, width, spacing; float spacing_mm, height; };
+struct FastFloors;
+FastFloors     *fast_floors(const FastStack *all, const FastShape *fill, const FastHow *how, const double *print_z, size_t regions);
+const uint32_t *fast_floors_from(const FastFloors *f, size_t *count);
+void            fast_floors_lightning(FastFloors *f, FastShape *out);
+void            fast_floors_end(FastFloors *f, const FastShape *lines, FastStack *all);
 void       fast_above_bridges(FastStack *all, const size_t *regions, size_t count, float by);
 
 // Infill in straight lines: see crates/prusa-fast/src/rows.rs for what these mean.
@@ -60,12 +67,27 @@ struct FastRow { float angle; FastPoint through; double spacing, overlap; float 
 struct FastSweep { float turn; FastPoint through; double back; int32_t margin, spacing, shift; };
 struct FastPattern { int32_t kind; float angle; FastPoint through; double spacing, z, resolution, open; float density, anchor, most; int32_t adjust, odd, clockwise, object[4]; };
 struct FastRowsHeld;
-struct FastRows { const FastPoint *points; const uint32_t *ends; size_t count; const FastPoint *outer; const uint32_t *outer_ends; size_t outer_count; double spacing; int32_t failed; };
+struct FastRows { const FastPoint *points; const uint32_t *ends; size_t count; const FastPoint *outer; const uint32_t *outer_ends; size_t outer_count; const uint8_t *holes; double spacing; int32_t failed; };
 FastRowsHeld *fast_rows(const FastShape *s, const FastRow *how);
 FastRowsHeld *fast_hatch(const FastShape *s, float angle, int32_t out, const FastSweep *sweeps, size_t count);
 FastRowsHeld *fast_grid(const FastShape *s, int32_t spacing, int32_t left, int32_t right);
 // Gyroid, honeycombs, spirals and so on, in one area
 FastRowsHeld *fast_pattern(const FastShape *s, const FastPattern *how);
+// Both halves of FillEnsuring. What the first leaves open is in `outer`, with `holes`.
+struct FastThick { const FastPoint *points; const uint32_t *ends; const double *width; const uint8_t *caps; size_t count; };
+FastRowsHeld *fast_ensure(const FastShape *s, double angle, int32_t width, double overlap, FastPoint *from);
+void          fast_ensure_end(const FastThick *lines, const FastPoint *from, int32_t width, double angle, void (*take)(void *, const FastThick *), void *ctx);
+// Adaptive infill: cubes around a mesh and triangles of overhangs, and the lines along them. `up` may be null. turn: three rows
+struct FastCubes;
+FastCubes    *fast_cubes(const FastMesh *mesh, const double *more, size_t count, double gap, const double *up, const double *turn);
+void          fast_cubes_free(FastCubes *c);
+FastRowsHeld *fast_cubic(const FastCubes *c, const FastShape *s, const FastPattern *how);
+// Lightning infill: trees for what is to be filled in each layer, and the lines along them
+struct FastTrees;
+struct FastTreeHow { int32_t reach, wall, prune, straighten; };
+FastTrees    *fast_trees(const FastShape *layers, size_t count, const FastTreeHow *how);
+void          fast_trees_free(FastTrees *t);
+FastRowsHeld *fast_lightning(const FastTrees *t, size_t layer, const FastShape *s, double overlap, const FastPattern *how);
 // Joins lines along the outlines around them, or those of the base of supports. bounds: left, top, right, bottom
 FastRowsHeld *fast_join(const FastShape *lines, const FastShape *around, const int32_t *bounds, double spacing, float anchor, float most);
 FastRowsHeld *fast_hold(const FastShape *lines, const FastShape *around, const int32_t *bounds, double spacing, double gap, double first);
