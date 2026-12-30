@@ -544,6 +544,8 @@ fn join_pieces(lines: Vec<Line>, max: C) -> Vec<Line> {
         let odd = lines[i].odd;
         let mut chain = lines[i].j.clone();
         let mut close = false;
+        // Whether a ring is better than going on
+        let mut ring = odd;
         for reverse in [false, true] {
             if reverse {
                 chain.reverse();
@@ -563,7 +565,7 @@ fn join_pieces(lines: Vec<Line>, max: C) -> Vec<Line> {
                             return true;
                         }
                         closing = true;
-                        d += if odd { -SNAP } else { SNAP };
+                        d += if ring { -SNAP } else { SNAP };
                     } else if used[k as usize] {
                         return true;
                     }
@@ -593,6 +595,7 @@ fn join_pieces(lines: Vec<Line>, max: C) -> Vec<Line> {
                     len += dist(chain[i - 1].p, chain[i].p);
                 }
                 used[k as usize] = true;
+                ring &= !lines[k as usize].odd;
             }
             if close {
                 if reverse {

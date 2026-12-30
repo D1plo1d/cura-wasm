@@ -3,6 +3,7 @@
 
 pub mod arachne;
 pub mod beading;
+pub mod beams;
 pub mod clipper;
 pub mod cubes;
 pub mod deep;
@@ -15,6 +16,7 @@ mod ffi;
 mod fuzzy;
 mod geo;
 pub mod grow;
+mod hashed;
 pub mod inside;
 pub mod join;
 pub mod lightning;
@@ -28,6 +30,7 @@ pub mod offset;
 pub mod ops;
 pub mod order;
 pub mod over;
+pub mod painted;
 pub mod par;
 pub mod patterns;
 pub mod perimeters;

@@ -5,9 +5,9 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 | | Piece | C++ lines | State |
 |---|---|---|---|
 | 1 | Clipper: cutting and offsetting outlines | 3,600 | Done: the original is no longer compiled, but to compare with |
-| 2 | Arachne walls, and the Voronoi diagrams under them | 5,000 | Done: `walls.rs`, `arachne.rs`, `beading.rs`, `variable.rs`. The diagrams (`diagram.rs`) are still in C++ for painted regions, piece 4 |
+| 2 | Arachne walls, and the Voronoi diagrams under them | 5,000 | Done: `walls.rs`, `arachne.rs`, `beading.rs`, `variable.rs`. The diagrams are in `diagram.rs` |
 | 3 | From the mesh to layers (`TriangleMeshSlicer`) | 2,100 | Done: `slices.rs` |
-| 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`, `Feature`) | 4,500 | Begun: elephant's foot (`elephant.rs`), with the grid of edges that others need too (`edges.rs`) |
+| 4 | What is made of the layers: closing, elephant's foot, painted regions (`PrintObjectSlice`, `MultiMaterialSegmentation`, `ElephantFootCompensation`, `Feature`) | 4,500 | Mostly done: elephant's foot (`elephant.rs`), with the grid of edges that others need too (`edges.rs`), what is painted (`painted.rs`), and beams that hold two materials together (`beams.rs`). Not yet: how the slices of volumes become regions, which goes with the lists of layers and regions |
 | 5 | Walls of a layer: the classic ones, thin walls, overhangs, fuzzy skin (`PerimeterGenerator`, `MedialAxis`, `FuzzySkin`, `LineSegmentation`) | 4,000 | Done: `perimeters.rs`, with lines along the middle of narrow areas (`medial.rs`), the order of Arachne's walls (`nested.rs`), fuzzy skin (`fuzzy.rs`) and what is painted with it (`pieces.rs`). `plastic.rs` is how lines of plastic are kept from here on |
 | 6 | Kinds of surfaces: tops, bottoms, bridges, shells, what infill has to carry (`PrintObject`, `LayerRegion`, `BridgeDetector`) | 5,500 | Mostly done: kinds of surfaces, vertical and horizontal shells, infill of several layers, what lies on bridges (`surfaces.rs`, `inside.rs`), how tops, bottoms and bridges grow into what is around them, and which way bridges go (`grow.rs`, `external.rs`), solid infill as bridges over sparse infill (`over.rs`). What is left in `PrintObject` passes things on, or belongs to other pieces |
 | 7 | Infill | 8,700 | Mostly done: everything in straight lines (`rows.rs`), which is also solid layers and supports; joining lines along the outline (`join.rs`); gyroid, both honeycombs, spirals, Hilbert's curve, zigzag lines and rings (`patterns.rs`); what keeps walls thick enough (`ensure.rs`), adaptive and support cubic (`cubes.rs`), lightning (`lightning.rs`). Not yet: `Fill.cpp`, which says what is filled how. It goes with the lists of layers and regions |
@@ -23,7 +23,7 @@ All of PrusaSlicer's engine is to become Rust. That is some 99,000 lines of its 
 
 1. Its functions get a counterpart in `crates/prusa-fast`, called with plain lists: `ffi.rs` there, `prusa/src/fast_more.h` on the side of C++.
 2. `prusa/src/in_rust.cpp` stands for the C++ file, which is no longer compiled. With `cmake -DCOMPARE=ON` both are, every call goes to both, and the program stops where they differ.
-3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`. For infill and walls, `compare-shapes` (`prusa/test/shapes.cpp`) also fills thousands of random areas and puts random lines in order, within minutes. Walls get random layers below and above them.
+3. That build slices everything in `prusa/test/exact.mjs`, and damaged models with `prusa/test/broken.mjs`. For infill and walls, `compare-shapes` (`prusa/test/shapes.cpp`) also fills thousands of random areas and puts random lines in order, within minutes. Walls get random layers below and above them. `prusa/test/paint.mjs` slices models with spots of colour anywhere on them: what is left of outlines there has many ends that are as far from each other, which finds mistakes that nothing else does.
 4. Then the ordinary build is held against PrusaSlicer itself, natively and in WebAssembly, as on every change.
 
 A function that is only part of a C++ file stays there within `#ifdef COMPARE`, under a name that begins with `old_`.
@@ -33,6 +33,7 @@ As more is in Rust, whole stages call each other there, and the lists in between
 ## What it takes to be the same to the bit
 
 - **`std::sort`** of GNU's library leaves equals in an order of its own, and results depend on it. `boostvoronoi::utils::sort` does the same. Where no two are equal any sort will do, which is faster.
+- **`std::unordered_set`**, `hashed.rs`: outlines are joined in the order in which one goes through it.
 - **`std::unordered_multimap`** gives equals last in, first out. One goes through a `std::unordered_map` in the order of its buckets (`external.rs`, `order`).
 - **Heights in Clipper:** its own `==` looks at x and y alone, while that of its callers looks at the height too.
 - **Eigen** adds up a turn and shift as `t + ((a + b) + c)`. A `dot` of three floats is `a + (b + c)`, one of three doubles `(a + b) + c`.

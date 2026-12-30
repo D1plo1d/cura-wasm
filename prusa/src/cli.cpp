@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <random>
 #include <thread>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -25,8 +26,18 @@ static std::string read(const std::string &path)
 }
 
 // Paints a model by where its dots are, in one of two ways
-static void paint(prusa::Slicer &slicer, const nlohmann::json &made, bool colours)
+// `with`: colours, or a number for spots of any colour anywhere, or something else for seams and supports
+static void paint(prusa::Slicer &slicer, const nlohmann::json &made, const nlohmann::json &with)
 {
+    const bool   colours = with == "colours", spots = with.is_number();
+    std::mt19937 any(spots ? with.get<unsigned>() : 0);
+    struct Spot { double at[3]; int colour; };
+    std::vector<Spot> all;
+    for (unsigned i = 0, n = 2 + any() % 14; spots && i < n; ++i) {
+        Spot &s = all.emplace_back();
+        for (double &v : s.at) v = int(any() % 500) / 10. - 25;
+        s.colour = int(any() % 6);
+    }
     const unsigned     id = made["id"];
     const size_t       w = made["width"], h = made["height"];
     const auto         corners = slicer.triangles(id), places = slicer.places(id);
@@ -42,6 +53,11 @@ static void paint(prusa::Slicer &slicer, const nlohmann::json &made, bool colour
                 const double d = ((u(1) - u(0)) * (y + .5 - v(0)) - (x + .5 - u(0)) * (v(1) - v(0))) / area;
                 if (b < -.01 || d < -.01 || b + d > 1.01) continue;
                 const auto at = [&](int k) { return c[k] + b * (c[3 + k] - c[k]) + d * (c[6 + k] - c[k]); };
+                if (spots) {
+                    const auto far = [&](const Spot &s) { double d = 0; for (int k = 0; k < 3; ++k) d += (s.at[k] - at(k)) * (s.at[k] - at(k)); return d; };
+                    dots[y * w + x] = std::min_element(all.begin(), all.end(), [&](const Spot &p, const Spot &q) { return far(p) < far(q); })->colour << 4;
+                    continue;
+                }
                 dots[y * w + x] = colours ? (at(2) > 12 + at(0) / 3 ? 2 : 1) << 4 : (at(0) > 2 ? 1 : at(0) < -4 ? 2 : 0) | (at(1) > 3 ? 1 : at(1) < -6 ? 2 : 0) << 2;
             }
     }
@@ -145,7 +161,7 @@ try {
                     continue;
                 }
                 if (name == "paint") {
-                    paint(slicer, made, a["with"] == "colours");
+                    paint(slicer, made, a["with"]);
                     continue;
                 }
                 if (name == "picture") {

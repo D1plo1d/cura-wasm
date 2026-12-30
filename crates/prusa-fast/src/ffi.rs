@@ -1,5 +1,6 @@
 //! What C++ calls, see `prusa/src/fast.h`. Results stay until the same thread calls again.
 
+use crate::beams;
 use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Point, Pt, Pz};
 use crate::cubes;
 use crate::elephant;
@@ -14,6 +15,7 @@ use crate::offset::{Line, Offset};
 use crate::ops::Islands;
 use crate::order;
 use crate::over;
+use crate::painted;
 use crate::patterns;
 use crate::perimeters;
 use crate::plastic::{self, Flow, How, Plastic, TooThin};
@@ -1032,4 +1034,59 @@ pub unsafe extern "C" fn fast_plastic_at(s: *const Flattened) -> PlasticAt {
 #[no_mangle]
 pub unsafe extern "C" fn fast_plastic_free(s: *mut Flattened) {
     drop(Box::from_raw(s));
+}
+
+/// `faces`: a mesh for each colour, or null
+#[repr(C)]
+pub struct FastBody {
+    place: slices::Place,
+    mesh: FastMesh,
+    faces: *const FastMesh,
+}
+/// Painted parts of layers: see `painted::parts`. Gives them for each layer, and there for each colour but the first.
+///
+/// # Safety
+/// `layers`, `zs` and `region_ends` have to be `count` long, and `regions` as the last of these says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_painted(
+    layers: *const FastShape,
+    zs: *const f32,
+    count: usize,
+    regions: *const painted::Region,
+    region_ends: *const u32,
+    bodies: *const FastBody,
+    body_count: usize,
+    how: *const painted::Settings,
+) -> *mut Vec<Layer> {
+    let how = &*how;
+    let layers: Vec<Islands> = list(layers, count).iter().map(|s| s.islands()).collect();
+    let ends = list(region_ends, count);
+    let all = list(regions, ends.last().map_or(0, |e| *e as usize));
+    let from = |k: usize| if k == 0 { 0 } else { ends[k - 1] as usize };
+    let regions: Vec<&[painted::Region]> = (0..count).map(|k| &all[from(k)..ends[k] as usize]).collect();
+    let faces = |b: &FastBody| if b.faces.is_null() { 0 } else { how.colors };
+    let body = |b: &'static FastBody| painted::Body {
+        place: b.place,
+        mesh: b.mesh.mesh(),
+        faces: list(b.faces, faces(b)).iter().map(|m| m.mesh()).collect(),
+    };
+    let bodies: Vec<painted::Body> = list(bodies, body_count).iter().map(body).collect();
+    let found = painted::parts(&layers, &regions, list(zs, count), &bodies, how);
+    let layer = |islands: Islands| Layer { islands, colors: vec![] };
+    Box::into_raw(Box::new(found.into_iter().flatten().map(layer).collect()))
+}
+/// Beams that hold materials together: see `beams.rs`. `slices`: those of all regions of all layers. Gives them all changed.
+///
+/// # Safety
+/// `slices` has to be `count` long, and `regions` as `how` says.
+#[no_mangle]
+pub unsafe extern "C" fn fast_beams(
+    slices: *const FastShape,
+    count: usize,
+    regions: *const beams::Region,
+    how: *const beams::Settings,
+) -> *mut Vec<Layer> {
+    let mut all: Vec<Islands> = list(slices, count).iter().map(|s| s.islands()).collect();
+    beams::beams(&mut all, list(regions, (*how).regions), &*how);
+    Box::into_raw(Box::new(all.into_iter().map(|islands| Layer { islands, colors: vec![] }).collect()))
 }
