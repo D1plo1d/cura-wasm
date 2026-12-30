@@ -266,7 +266,7 @@ index a725317..599da4f 100644
  	friend class cereal::access;
  	friend class Slic3r::UndoRedo::StackImpl;
 diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
-index 1b75bf9..0b0d5eb 100644
+index 1b75bf9..c4ef90c 100644
 --- a/src/libslic3r/Print.cpp
 +++ b/src/libslic3r/Print.cpp
 @@ -903,10 +903,22 @@ void Print::auto_assign_extruders(ModelObject* model_object) const
@@ -318,6 +318,38 @@ index 1b75bf9..0b0d5eb 100644
  
      if (this->set_started(psWipeTower)) {
          m_wipe_tower_data.clear();
+@@ -1091,8 +1103,6 @@ void Print::_make_skirt()
+         return;
+     
+     this->throw_if_canceled();
+-    Polygon convex_hull = Slic3r::Geometry::convex_hull(points);
+-    
+     // Skirt may be printed on several layers, having distinct layer heights,
+     // but loops must be aligned so can't vary width/spacing
+     // TODO: use each extruder's own flow
+@@ -1118,6 +1128,13 @@ void Print::_make_skirt()
+     if (this->has_infinite_skirt() && n_skirts == 0)
+         n_skirts = 1;
+ 
++    // The rest is in Rust: see prusa/src/brim_in_rust.cpp.
++    make_skirt(points, n_skirts, m_config, flow, float(first_layer_height), extruders_e_per_mm, m_skirt, m_skirt_convex_hull);
++#ifdef COMPARE
++    ExtrusionEntityCollection now;
++    Points                    now_hull;
++    std::swap(now.entities, m_skirt.entities), std::swap(now_hull, m_skirt_convex_hull);
++    Polygon convex_hull = Slic3r::Geometry::convex_hull(points);
+     // Initial offset of the brim inner edge from the object (possible with a support & raft).
+     // The skirt will touch the brim if the brim is extruded.
+     auto   distance = float(scale_(m_config.skirt_distance.value - spacing/2.));
+@@ -1174,6 +1191,8 @@ void Print::_make_skirt()
+     // Remember the outer edge of the last skirt line extruded as m_skirt_convex_hull.
+     for (Polygon &poly : offset(convex_hull, distance + 0.5f * float(scale_(spacing)), ClipperLib::jtRound, float(scale_(0.1))))
+         append(m_skirt_convex_hull, std::move(poly.points));
++    compare_brims("skirt", m_skirt, now, m_skirt_convex_hull, now_hull);
++#endif
+ }
+ 
+ 
 diff --git a/src/libslic3r/Print.hpp b/src/libslic3r/Print.hpp
 index 16081cf..6c22c01 100644
 --- a/src/libslic3r/Print.hpp

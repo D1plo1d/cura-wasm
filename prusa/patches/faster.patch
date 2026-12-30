@@ -701,6 +701,26 @@ index 4b7088b..3da0213 100644
  };
  }
  
+diff --git a/src/libslic3r/GCode/WipeTower.hpp b/src/libslic3r/GCode/WipeTower.hpp
+index e0d83de..33d3ff2 100644
+--- a/src/libslic3r/GCode/WipeTower.hpp
++++ b/src/libslic3r/GCode/WipeTower.hpp
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <limits>
+ #include <vector>
++#include <memory>
+ #include <cstddef>
+ 
+ #include "libslic3r/Point.hpp"
+@@ -381,6 +382,7 @@ private:
+ 			: z{z_par}, height{layer_height_par}, depth{0} {}
+ 	};
+ 
++	std::shared_ptr<void> m_rust; // It is in Rust: see prusa/src/tower_in_rust.cpp.
+ 	std::vector<WipeTowerInfo> m_plan; 	// Stores information about all layers and toolchanges for the future wipe tower (filled by plan_toolchange(...))
+ 	std::vector<WipeTowerInfo>::iterator m_layer_info = m_plan.end();
+ 
 diff --git a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
 index 057105f..91099f7 100644
 --- a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp

@@ -270,7 +270,7 @@ impl Parser<'_> {
             }
             return self.numbered(None, inside).map(Some);
         }
-        let look = |ahead, not, p: &mut Self, mut f: Flags| {
+        let look = |ahead: bool, not: bool, p: &mut Self, mut f: Flags| {
             let node = Box::new(p.either(&mut f)?);
             p.close()?;
             if !ahead && width(&node).is_none() {

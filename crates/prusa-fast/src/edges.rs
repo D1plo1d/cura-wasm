@@ -23,6 +23,10 @@ pub struct Grid {
 impl Grid {
     /// `size`: of a cell. The grid reaches at least over `bounds`.
     pub fn new(s: &Shape, bounds: Bounds, size: i32) -> Grid {
+        Grid::with_lines(s, 0, bounds, size)
+    }
+    /// The first `lines` of them do not go back to where they begin.
+    pub fn with_lines(s: &Shape, lines: usize, bounds: Bounds, size: i32) -> Grid {
         let bounds = bounds.with(Bounds::of(&s.points)).wider(16.0);
         let [left, top, right, bottom] = bounds.0;
         let cells = |a: i32, b: i32| (b.wrapping_sub(a).wrapping_add(size) - 1) / size;
@@ -31,7 +35,7 @@ impl Grid {
             Grid { bounds, left, top, size, cols, rows, ends: vec![0; cols as usize * rows as usize], edges: vec![] };
         let each = |f: &mut dyn FnMut(Edge, usize)| {
             for (i, p) in s.iter().enumerate() {
-                for (j, a) in p.iter().enumerate() {
+                for (j, a) in p.iter().enumerate().take(p.len() - (i < lines) as usize) {
                     g.along(*a, p[(j + 1) % p.len()], |cell| f((i as u32, j as u32), cell));
                 }
             }

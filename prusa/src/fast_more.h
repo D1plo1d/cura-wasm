@@ -176,6 +176,28 @@ void          fast_estimate_free(FastEstimate *e);
 void          fast_estimate(FastEstimate *e, const char *text, size_t length);
 // The end: `take` gets the G-code with times in it, `wrong` lines that change to tools that there are not, and `done` the rest.
 void          fast_estimate_end(FastEstimate *e, const char *text, size_t length, FastTake take, FastTake wrong, void (*done)(void *, const FastDone *), void *ctx);
+// The tower on which materials change: see crates/prusa-fast/src/tower.rs. flavor: 1 RepRap, 2 Klipper, 3 Marlin
+struct FastTowerSettings { double width, brim, cone, flow, spacing, bridging, travel, infill, perimeter, first, tube_retraction, tube_length, parking, loading; int32_t one_nozzle, high_current, no_sparse, flavor, extra_ramming, monitors; };
+struct FastMaterial { double load, load_first, unload, unload_first, delay, cool_first, cool_last, stamp_speed, stamp, diameter, nozzle, volumetric, ram_volume, ram_flow, purge; int32_t cools, soluble, temperature, first_temperature, rams; };
+struct FastTowerLine { float to[2], width; uint32_t tool; };
+struct FastChange { float z, height, time, start[2], end[2]; int32_t priming, from, to, forced; const char *text; size_t length; const FastTowerLine *lines; size_t line_count; const float (*wipe)[2]; size_t wipe_count; };
+struct FastTowerDone { float depth, brim, height; int32_t swaps, finished; };
+typedef void (*FastTakeChange)(void *, size_t layer, const FastChange *);
+struct FastTower;
+FastTower    *fast_tower_new(const FastTowerSettings *set, const double (*bed)[2], size_t bed_count, const float *volumes, size_t volume_count, uint32_t tool);
+void          fast_tower_free(FastTower *t);
+void          fast_tower_material(FastTower *t, const FastMaterial *m, const char *name, size_t name_length, const char *ramming, size_t ramming_length);
+void          fast_tower_prime(FastTower *t, float height, const uint32_t *tools, size_t count, FastTakeChange take, void *ctx);
+void          fast_tower_plan(FastTower *t, float z, float height, uint32_t from, uint32_t to, float volume);
+FastTowerDone fast_tower_generate(FastTower *t, FastTakeChange take, void (*depths)(void *, const float (*)[2], size_t), void *ctx);
+FastTowerDone fast_tower_end(FastTower *t, int32_t above, float z, float height, FastTakeChange take, void (*used)(void *, float z, const float *, size_t), void *ctx);
+void          fast_tower_cone(double width, double height, double depth, double angle, double *out);
+size_t        fast_tower_volumes(const double *matrix, size_t count, int32_t one_nozzle, const double *own, const double *least, size_t materials, float *out);
+// Brim and skirt: see crates/prusa-fast/src/brim.rs. In what comes back `holes` says what is a ring. `outer`: where the brim is, and the
+// outline of the whole skirt. `skirt`: two outlines, or null
+struct FastBrimObject { const FastShape *regions; size_t region_count; const FastPoint *copies; size_t copy_count; double width, apart; int32_t place, some; };
+FastRowsHeld *fast_brim(const FastBrimObject *objects, size_t count, float spacing, double resolution, const FastShape *skirt, float skirt_spacing);
+FastRowsHeld *fast_skirt(const FastPoint *points, size_t count, size_t rings, double apart, float spacing, double least, const double *flow, size_t nozzles);
 
 // Keeps up to `most` bytes of results for shapes that come up again, or with 0 none. Forgets all there is.
 void fast_memo(size_t most);

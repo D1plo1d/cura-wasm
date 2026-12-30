@@ -1,6 +1,7 @@
 //! What C++ calls, see `prusa/src/fast.h`. Results stay until the same thread calls again.
 
 use crate::beams;
+use crate::brim::{self, Brim, Object, Skirt};
 use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Point, Pt, Pz};
 use crate::cooling;
 use crate::cubes;
@@ -28,6 +29,7 @@ use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::spiral::Spiral;
 use crate::surfaces::{self, Surfaces};
+use crate::tower::{self, Tower};
 use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
 use std::cell::RefCell;
@@ -1324,4 +1326,254 @@ pub unsafe extern "C" fn fast_estimate_end(
         move_count: moves.len(),
     };
     done(ctx, &all);
+}
+
+/// # Safety
+/// `set` has to be as it says, and the lists as long as it says next to them.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_new(
+    set: *const tower::Settings,
+    bed: *const [f64; 2],
+    bed_count: usize,
+    volumes: *const f32,
+    volume_count: usize,
+    tool: u32,
+) -> *mut Tower {
+    Box::into_raw(Box::new(Tower::new(*set, list(bed, bed_count), list(volumes, volume_count), tool as usize)))
+}
+/// # Safety
+/// `t` has to be from `fast_tower_new`, and is not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_free(t: *mut Tower) {
+    drop(Box::from_raw(t));
+}
+/// # Safety
+/// `t` has to be from `fast_tower_new`. All of these come before `fast_tower_prime`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_material(
+    t: *mut Tower,
+    m: *const tower::Material,
+    name: *const u8,
+    name_length: usize,
+    ramming: *const u8,
+    ramming_length: usize,
+) {
+    (*t).material(&*m, list(name, name_length), list(ramming, ramming_length));
+}
+#[repr(C)]
+pub struct FastChange {
+    z: f32,
+    height: f32,
+    time: f32,
+    start: tower::P,
+    end: tower::P,
+    priming: i32,
+    from: i32,
+    to: i32,
+    forced: i32,
+    text: *const u8,
+    length: usize,
+    lines: *const tower::Line,
+    line_count: usize,
+    wipe: *const tower::P,
+    wipe_count: usize,
+}
+type TakeChange = extern "C" fn(*mut c_void, usize, *const FastChange);
+fn give(c: &tower::Change, layer: usize, take: TakeChange, ctx: *mut c_void) {
+    let out = FastChange {
+        z: c.z,
+        height: c.height,
+        time: c.time,
+        start: c.start,
+        end: c.end,
+        priming: c.priming as i32,
+        from: c.from,
+        to: c.to,
+        forced: c.forced as i32,
+        text: c.text.as_ptr(),
+        length: c.text.len(),
+        lines: c.lines.as_ptr(),
+        line_count: c.lines.len(),
+        wipe: c.wipe.as_ptr(),
+        wipe_count: c.wipe.len(),
+    };
+    take(ctx, layer, &out);
+}
+/// # Safety
+/// `t` has to be from `fast_tower_new`, and know all `tools`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_prime(
+    t: *mut Tower,
+    height: f32,
+    tools: *const u32,
+    count: usize,
+    take: TakeChange,
+    ctx: *mut c_void,
+) {
+    (*t).prime(height, list(tools, count)).iter().for_each(|c| give(c, 0, take, ctx));
+}
+/// # Safety
+/// `t` has to be from `fast_tower_new`, and know both tools.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_plan(t: *mut Tower, z: f32, height: f32, from: u32, to: u32, volume: f32) {
+    (*t).plan(z, height, from as usize, to as usize, volume);
+}
+#[repr(C)]
+pub struct FastTowerDone {
+    depth: f32,
+    brim: f32,
+    height: f32,
+    swaps: i32,
+    finished: i32,
+}
+unsafe fn state(t: *const Tower) -> FastTowerDone {
+    let t = &*t;
+    FastTowerDone {
+        depth: t.depth,
+        brim: t.real_brim,
+        height: t.tall,
+        swaps: t.swaps as i32,
+        finished: t.finished as i32,
+    }
+}
+/// `depths` gets heights from which on the tower is only so deep.
+///
+/// # Safety
+/// `t` has to be from `fast_tower_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_generate(
+    t: *mut Tower,
+    take: TakeChange,
+    depths: extern "C" fn(*mut c_void, *const tower::P, usize),
+    ctx: *mut c_void,
+) -> FastTowerDone {
+    for (layer, all) in (*t).generate().iter().enumerate() {
+        all.iter().for_each(|c| give(c, layer, take, ctx));
+    }
+    let d = (*t).depths();
+    depths(ctx, d.as_ptr(), d.len());
+    state(t)
+}
+/// The end, which takes the filament out, on a layer of its own if `above`. `used` gets for each height how much of each filament has
+/// gone into the tower by then.
+///
+/// # Safety
+/// `t` has to be from `fast_tower_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_end(
+    t: *mut Tower,
+    above: i32,
+    z: f32,
+    height: f32,
+    take: TakeChange,
+    used: extern "C" fn(*mut c_void, f32, *const f32, usize),
+    ctx: *mut c_void,
+) -> FastTowerDone {
+    if above != 0 {
+        (*t).set_layer(z, height);
+    }
+    give(&(*t).tool_change(None), 0, take, ctx);
+    (*t).used_until.iter().for_each(|(z, u)| used(ctx, *z, u.as_ptr(), u.len()));
+    state(t)
+}
+/// How wide the cone under a tower is, and how much less so along x
+///
+/// # Safety
+/// `out` has to have room for two.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_cone(width: f64, height: f64, depth: f64, angle: f64, out: *mut f64) {
+    let (r, wide) = tower::cone(width, height, depth, angle);
+    *out = r;
+    *out.add(1) = wide;
+}
+/// `out` has to have room for as many as the matrix has. Gives how many there are of them.
+///
+/// # Safety
+/// `matrix` has to be `count` long, and `least` as well as `own`, if there is one, `materials`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_tower_volumes(
+    matrix: *const f64,
+    count: usize,
+    one_nozzle: i32,
+    own: *const f64,
+    least: *const f64,
+    materials: usize,
+    out: *mut f32,
+) -> usize {
+    let own = (!own.is_null()).then(|| list(own, materials));
+    let all = tower::volumes(list(matrix, count), one_nozzle != 0, own, list(least, materials));
+    std::ptr::copy_nonoverlapping(all.as_ptr(), out, all.len());
+    all.len()
+}
+
+#[repr(C)]
+pub struct FastBrimObject {
+    /// What it has on the first layer, for each region
+    regions: *const FastShape,
+    region_count: usize,
+    /// Where each copy is
+    copies: *const Pt,
+    copy_count: usize,
+    width: f64,
+    apart: f64,
+    place: i32,
+    some: i32,
+}
+/// The lines of the brim, with `holes` for rings, and as `outer` where it is. `skirt`: the innermost ring and the outermost one, if
+/// they can be in the way, or null
+///
+/// # Safety
+/// The lists have to be as long as it says next to them.
+#[no_mangle]
+pub unsafe extern "C" fn fast_brim(
+    objects: *const FastBrimObject,
+    count: usize,
+    spacing: f32,
+    resolution: f64,
+    skirt: *const FastShape,
+    skirt_spacing: f32,
+) -> *mut Arc<rows::Lines> {
+    let of = |o: &FastBrimObject| {
+        let regions: Vec<Shape> = list(o.regions, o.region_count).iter().map(|s| s.islands().shape).collect();
+        Object {
+            place: brim::Where::of(o.place),
+            width: o.width,
+            apart: o.apart,
+            some: o.some != 0,
+            at: list(o.copies, o.copy_count).to_vec(),
+            layer: brim::bottom(&regions),
+        }
+    };
+    let all: Vec<Object> = list(objects, count).iter().map(of).collect();
+    let skirt = (!skirt.is_null()).then(|| {
+        let s = (*skirt).islands().shape;
+        ([s.get(0).to_vec(), s.get(1).to_vec()], skirt_spacing)
+    });
+    let spacing_nm = crate::geo::whole32(rows::scale(spacing as f64));
+    let l = brim::brim(&all, &Brim { spacing, spacing_nm, resolution, skirt });
+    Box::into_raw(Box::new(Arc::new(rows::Lines {
+        lines: l.lines,
+        outer: l.area,
+        holes: l.rings,
+        ..Default::default()
+    })))
+}
+/// The rings of a skirt, and as `outer` the outline of all of it
+///
+/// # Safety
+/// The lists have to be as long as it says next to them.
+#[no_mangle]
+pub unsafe extern "C" fn fast_skirt(
+    points: *const Pt,
+    count: usize,
+    rings: usize,
+    apart: f64,
+    spacing: f32,
+    least: f64,
+    flow: *const f64,
+    nozzles: usize,
+) -> *mut Arc<rows::Lines> {
+    let how = Skirt { count: rings, apart, spacing, least, flow: list(flow, nozzles) };
+    let (lines, outer) = brim::skirt(list(points, count), &how);
+    Box::into_raw(Box::new(Arc::new(rows::Lines { lines, outer, ..Default::default() })))
 }
