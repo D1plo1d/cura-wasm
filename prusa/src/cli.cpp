@@ -26,17 +26,18 @@ static std::string read(const std::string &path)
 }
 
 // Paints a model by where its dots are, in one of two ways
-// `with`: colours, or a number for spots of any colour anywhere, or something else for seams and supports
+// `with`: colours, or a number for spots of any colour anywhere, or {"seams": number} for spots with and without seams, or something else
+// for seams and supports
 static void paint(prusa::Slicer &slicer, const nlohmann::json &made, const nlohmann::json &with)
 {
-    const bool   colours = with == "colours", spots = with.is_number();
-    std::mt19937 any(spots ? with.get<unsigned>() : 0);
+    const bool   colours = with == "colours", seams = with.is_object(), spots = with.is_number() || seams;
+    std::mt19937 any(spots ? (seams ? with["seams"] : with).get<unsigned>() : 0);
     struct Spot { double at[3]; int colour; };
     std::vector<Spot> all;
     for (unsigned i = 0, n = 2 + any() % 14; spots && i < n; ++i) {
         Spot &s = all.emplace_back();
         for (double &v : s.at) v = int(any() % 500) / 10. - 25;
-        s.colour = int(any() % 6);
+        s.colour = seams ? int(any() % 3) : int(any() % 6) << 4;
     }
     const unsigned     id = made["id"];
     const size_t       w = made["width"], h = made["height"];
@@ -55,7 +56,7 @@ static void paint(prusa::Slicer &slicer, const nlohmann::json &made, const nlohm
                 const auto at = [&](int k) { return c[k] + b * (c[3 + k] - c[k]) + d * (c[6 + k] - c[k]); };
                 if (spots) {
                     const auto far = [&](const Spot &s) { double d = 0; for (int k = 0; k < 3; ++k) d += (s.at[k] - at(k)) * (s.at[k] - at(k)); return d; };
-                    dots[y * w + x] = std::min_element(all.begin(), all.end(), [&](const Spot &p, const Spot &q) { return far(p) < far(q); })->colour << 4;
+                    dots[y * w + x] = std::min_element(all.begin(), all.end(), [&](const Spot &p, const Spot &q) { return far(p) < far(q); })->colour;
                     continue;
                 }
                 dots[y * w + x] = colours ? (at(2) > 12 + at(0) / 3 ? 2 : 1) << 4 : (at(0) > 2 ? 1 : at(0) < -4 ? 2 : 0) | (at(1) > 3 ? 1 : at(1) < -6 ? 2 : 0) << 2;

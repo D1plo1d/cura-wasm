@@ -10,12 +10,12 @@ use crate::pieces;
 use crate::plastic::sub;
 
 /// `std::mt19937`
-struct Random {
+pub struct Random {
     state: [u32; 624],
     at: usize,
 }
 impl Random {
-    fn new(seed: u32) -> Random {
+    pub fn new(seed: u32) -> Random {
         let mut state = [seed; 624];
         for i in 1..624 {
             let before = state[i - 1];
@@ -23,7 +23,7 @@ impl Random {
         }
         Random { state, at: 624 }
     }
-    fn next(&mut self) -> u32 {
+    pub fn next(&mut self) -> u32 {
         if self.at == 624 {
             for i in 0..624 {
                 let y = self.state[i] & 0x8000_0000 | self.state[(i + 1) % 624] & 0x7fff_ffff;

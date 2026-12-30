@@ -36,6 +36,7 @@ use crate::tree_space;
 use crate::trees;
 use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
+use crate::{seam_points, seams, sight};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -1683,6 +1684,16 @@ pub struct Lines {
     ends: *const u32,
     count: usize,
 }
+impl Lines {
+    /// # Safety
+    /// The lists have to be as long as they say.
+    unsafe fn parts(&self) -> Vec<&[Pt]> {
+        let ends = list(self.ends, self.count);
+        let points = list(self.points, ends.last().map_or(0, |e| *e as usize));
+        let from = [0].into_iter().chain(ends.iter().map(|e| *e as usize));
+        from.zip(ends).map(|(a, b)| &points[a..*b as usize]).collect()
+    }
+}
 fn lines(s: &Shape) -> Lines {
     Lines { points: s.points.as_ptr(), ends: s.ends.as_ptr(), count: s.ends.len() }
 }
@@ -1815,4 +1826,194 @@ pub unsafe extern "C" fn fast_support_parts_print(
         take(ctx, &FastSupportPrinted { id: l.id, height: l.height, z: l.z, held });
     }
     0
+}
+
+/// `Seams::Placer` for one object: see `seams.rs`
+pub struct SeamsHeld {
+    object: seams::Object,
+    wanted: Vec<sight::Body>,
+    unwanted: Vec<sight::Body>,
+    made: Option<Arc<seams::Seams>>,
+}
+#[repr(C)]
+pub struct FastSeamsHow {
+    turn: slices::Place,
+    foot: f64,
+    /// 0 random, 1 nearest, 2 aligned, 3 rear
+    place: i32,
+    staggered: i32,
+    thick_bridges: i32,
+}
+/// # Safety
+/// `how` has to be valid.
+#[no_mangle]
+pub unsafe extern "C" fn fast_seams_new(how: *const FastSeamsHow) -> *mut SeamsHeld {
+    use seams::Where::*;
+    let h = &*how;
+    let object = seams::Object {
+        place: [Random, Nearest, Aligned, Rear][h.place as usize],
+        turn: h.turn,
+        volumes: vec![],
+        painted: Default::default(),
+        layers: vec![],
+        counts: vec![],
+        foot: h.foot,
+        staggered: h.staggered != 0,
+        thick_bridges: h.thick_bridges != 0,
+    };
+    Box::into_raw(Box::new(SeamsHeld { object, wanted: vec![], unwanted: vec![], made: None }))
+}
+/// # Safety
+/// `s` has to be from `fast_seams_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_seams_free(s: *mut SeamsHeld) {
+    drop(Box::from_raw(s));
+}
+/// `kind`: 0 part of the model, 1 what is taken away from it, 2 and 3 where seams are wanted and where not
+///
+/// # Safety
+/// `s` has to be from `fast_seams_new`, and the lists as long as they say.
+#[no_mangle]
+pub unsafe extern "C" fn fast_seams_body(
+    s: *mut SeamsHeld,
+    kind: i32,
+    place: *const slices::Place,
+    mesh: *const FastMesh,
+) {
+    let (s, m) = (&mut *s, (*mesh).mesh());
+    let body = sight::Body { corners: m.corners.to_vec(), faces: m.faces.to_vec() };
+    match kind {
+        2 => s.wanted.push(body.moved(&*place)),
+        3 => s.unwanted.push(body.moved(&*place)),
+        _ => s.object.volumes.push(sight::Volume { body, place: *place, cuts: kind == 1 }),
+    }
+}
+#[repr(C)]
+pub struct FastWall {
+    width: f64,
+    /// How many paths it has
+    paths: u32,
+    island: u32,
+    /// 0 a path, 1 several that go on without a gap, 2 a loop
+    kind: i32,
+}
+#[repr(C)]
+pub struct FastWalls {
+    height: f64,
+    z: f64,
+    /// 0: on nothing, 1: on the layer before, 2: on `below`
+    on: i32,
+    /// Of all walls, inner ones too
+    count: u32,
+    below: FastShape,
+    slices: FastShape,
+    islands: FastShape,
+    walls: *const FastWall,
+    wall_count: usize,
+    paths: Lines,
+    /// For each path whether it is a bridge
+    bridges: *const u8,
+}
+/// # Safety
+/// `s` has to be from `fast_seams_new`, and the lists as long as they say.
+#[no_mangle]
+pub unsafe extern "C" fn fast_seams_layer(s: *mut SeamsHeld, l: *const FastWalls) {
+    use seam_points::{Below, Kind, Layer, Wall};
+    let (o, l) = (&mut (*s).object, &*l);
+    let mut paths = l.paths.parts().into_iter().zip(list(l.bridges, l.paths.count)).map(|(p, b)| (p, *b != 0));
+    let walls = list(l.walls, l.wall_count).iter().map(|w| {
+        let some: Vec<_> = paths.by_ref().take(w.paths as usize).collect();
+        Wall::new(w.island, w.width, [Kind::Path, Kind::Row, Kind::Loop][w.kind as usize], &some)
+    });
+    o.layers.push(Layer {
+        height: l.height,
+        z: l.z,
+        below: match l.on {
+            0 => Below::Nothing,
+            1 => Below::Last,
+            _ => Below::Other(l.below.islands().shape),
+        },
+        slices: l.slices.islands().shape,
+        islands: l.islands.islands(),
+        walls: walls.collect(),
+    });
+    o.counts.push(l.count);
+}
+/// Works out all that can be known before the first line is written.
+///
+/// # Safety
+/// `s` has to be from `fast_seams_new`.
+#[no_mangle]
+pub unsafe extern "C" fn fast_seams_make(s: *mut SeamsHeld) {
+    let s = &mut *s;
+    s.object.painted = seam_points::Painted {
+        wanted: seams::paint(std::mem::take(&mut s.wanted)),
+        unwanted: seams::paint(std::mem::take(&mut s.unwanted)),
+    };
+    s.made = Some(s.object.seams());
+    s.object.layers = vec![];
+    s.object.volumes = vec![];
+    s.object.painted = Default::default();
+}
+#[repr(C)]
+pub struct FastLoop {
+    paths: Lines,
+    last: Pt,
+    width: f32,
+    role: u16,
+    flipped: u16,
+}
+#[repr(C)]
+pub struct FastSeam {
+    from: Pt,
+    to: Pt,
+    before_to: usize,
+    scarf: i32,
+}
+/// Where a loop begins, or its scarf
+///
+/// # Safety
+/// `fast_seams_make` has to be done, and the lists as long as they say.
+#[no_mangle]
+pub unsafe extern "C" fn fast_seams_place(
+    s: *const SeamsHeld,
+    layer: usize,
+    l: *const FastLoop,
+    how: *const seams::ScarfHow,
+) -> FastSeam {
+    let (s, l) = (&*s, &*l);
+    let own = seams::Loop { paths: l.paths.parts(), role: l.role, width: l.width, flipped: l.flipped != 0 };
+    let Some(made) = &s.made else { return FastSeam { from: l.last, to: l.last, before_to: 0, scarf: 0 } };
+    match s.object.place(made, layer, &own, &*how, l.last) {
+        seams::Seam::At(to) => FastSeam { from: to, to, before_to: 0, scarf: 0 },
+        seams::Seam::Scarf { from, to, before_to } => FastSeam { from, to, before_to, scarf: 1 },
+    }
+}
+/// What was chosen for a layer, to compare: for each outer wall the numbers of the points around the seam, and where it is
+///
+/// # Safety
+/// `fast_seams_make` has to be done.
+#[no_mangle]
+pub unsafe extern "C" fn fast_seams_chosen(
+    s: *const SeamsHeld,
+    layer: usize,
+    take: extern "C" fn(*mut c_void, *const f64, usize),
+    ctx: *mut c_void,
+) {
+    let give = |spot: Option<&seams::Spot>, o: &seam_points::Outline| {
+        let mut v = spot.map_or(vec![], |s| vec![s.from as f64, s.to as f64, s.at.0, s.at.1]);
+        v.push(o.hole as i32 as f64);
+        for i in 0..o.points.len() {
+            let kinds = o.worth(i) as f64 * 3.0 + o.bends[i] as i32 as f64;
+            v.extend([o.points[i].0, o.points[i].1, o.angles[i], kinds]);
+        }
+        take(ctx, v.as_ptr(), v.len());
+    };
+    match (*s).made.as_deref() {
+        Some(seams::Seams::Chosen(all)) => {
+            all.get(layer).into_iter().flatten().for_each(|c| give(Some(&c.spot), &c.outline))
+        }
+        Some(seams::Seams::Open(all)) => all.get(layer).into_iter().flatten().for_each(|o| give(None, &o.0)),
+        None => {}
+    }
 }

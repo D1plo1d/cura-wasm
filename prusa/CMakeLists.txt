@@ -78,12 +78,16 @@ file(GLOB BEAMS ${L}/Feature/Interlocking/*.cpp)
 file(GLOB VORONOI ${L}/Geometry/Voronoi*.cpp)
 file(GLOB_RECURSE ARACHNE ${L}/Arachne/*.cpp)
 set(WALLS ${L}/PerimeterGenerator.cpp ${L}/Feature/FuzzySkin/FuzzySkin.cpp ${L}/Algorithm/LineSegmentation/LineSegmentation.cpp ${L}/Geometry/MedialAxis.cpp)
+foreach(N ModelVisibility SeamAligned SeamChoice SeamGeometry SeamPainting SeamPerimeters SeamRandom SeamRear SeamShells)
+    list(APPEND SEAMS ${L}/GCode/${N}.cpp)
+endforeach()
 set(IN_RUST ${L}/TriangleMeshSlicer.cpp ${L}/InfillAboveBridges.cpp ${L}/Algorithm/RegionExpansion.cpp ${L}/ElephantFootCompensation.cpp ${L}/ShortestPath.cpp
     ${L}/Fill/FillRectilinear.cpp ${L}/Fill/FillGyroid.cpp ${L}/Fill/FillHoneycomb.cpp ${L}/Fill/Fill3DHoneycomb.cpp ${L}/Fill/FillPlanePath.cpp ${L}/Fill/FillLine.cpp ${L}/Fill/FillConcentric.cpp ${L}/Fill/FillEnsuring.cpp ${L}/Fill/FillAdaptive.cpp
     ${LIGHTNING} ${ARACHNE} ${WALLS} ${L}/MultiMaterialSegmentation.cpp ${VORONOI} ${BEAMS} ${L}/GCode/GCodeProcessor.cpp ${L}/GCode/WipeTower.cpp ${L}/Brim.cpp
-    ${L}/Support/SupportCommon.cpp ${L}/Support/TreeSupport.cpp ${L}/Support/TreeSupportCommon.cpp ${L}/Support/OrganicSupport.cpp ${L}/Support/TreeModelVolumes.cpp)
+    ${L}/Support/SupportCommon.cpp ${L}/Support/TreeSupport.cpp ${L}/Support/TreeSupportCommon.cpp ${L}/Support/OrganicSupport.cpp ${L}/Support/TreeModelVolumes.cpp
+    ${SEAMS} ${L}/ShortEdgeCollapse.cpp ${L}/TriangleSetSampling.cpp)
 # With COMPARE these are inside of what stands for them.
-list(REMOVE_ITEM CORE ${L}/Support/SupportMaterial.cpp ${L}/GCode/CoolingBuffer.cpp ${L}/GCode/PressureEqualizer.cpp ${L}/GCode/SpiralVase.cpp ${L}/GCode/FindReplace.cpp)
+list(REMOVE_ITEM CORE ${L}/Support/SupportMaterial.cpp ${L}/GCode/CoolingBuffer.cpp ${L}/GCode/PressureEqualizer.cpp ${L}/GCode/SpiralVase.cpp ${L}/GCode/FindReplace.cpp ${L}/GCode/SeamPlacer.cpp)
 if(COMPARE)
     add_compile_definitions(COMPARE)
     set_source_files_properties(${L}/TriangleMeshSlicer.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "slice_mesh=old_slice_mesh;slice_mesh_ex=old_slice_mesh_ex;slice_mesh_slabs=old_slice_mesh_slabs;project_mesh=old_project_mesh")
@@ -114,7 +118,7 @@ if(COMPARE)
 else()
     list(REMOVE_ITEM CORE ${IN_RUST})
 endif()
-add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp)
+add_library(core STATIC ${CORE} src/in_rust.cpp src/infill_in_rust.cpp src/cubes_in_rust.cpp src/lightning_in_rust.cpp src/paths_in_rust.cpp src/walls_in_rust.cpp src/painted_in_rust.cpp src/gcode_in_rust.cpp src/estimate_in_rust.cpp src/tower_in_rust.cpp src/brim_in_rust.cpp src/supports_in_rust.cpp src/seams_in_rust.cpp)
 if(COMPARE)
     target_sources(core PRIVATE src/clipper_old.cpp src/estimate_old.cpp)
     set_source_files_properties(src/clipper_old.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "OLD_CLIPPER=\"${P}/src/clipper/clipper.cpp\"")

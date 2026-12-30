@@ -65,19 +65,33 @@ struct Store {
     most: AtomicUsize,
     bytes: AtomicUsize,
 }
-static STORE: Store =
-    Store { parts: [const { Mutex::new(None) }; 32], most: AtomicUsize::new(0), bytes: AtomicUsize::new(0) };
+const fn store() -> Store {
+    Store { parts: [const { Mutex::new(None) }; 32], most: AtomicUsize::new(0), bytes: AtomicUsize::new(0) }
+}
+static STORE: Store = store();
+/// What is the same for all printers of a set, however different they are
+static LASTING: Store = store();
 
+impl Store {
+    fn open(&self, most: usize) {
+        for p in &self.parts {
+            if let Ok(mut p) = p.lock() {
+                *p = None;
+            }
+        }
+        self.bytes.store(0, Relaxed);
+        self.most.store(most, Relaxed);
+    }
+}
 /// Forgets everything, and keeps up to `most` bytes from now on.
 #[no_mangle]
 pub extern "C" fn fast_memo(most: usize) {
-    for p in &STORE.parts {
-        if let Ok(mut p) = p.lock() {
-            *p = None;
-        }
-    }
-    STORE.bytes.store(0, Relaxed);
-    STORE.most.store(most, Relaxed);
+    STORE.open(most);
+}
+/// The same for what a whole set has in common
+#[no_mangle]
+pub extern "C" fn fast_memo_lasting(most: usize) {
+    LASTING.open(most);
 }
 
 /// What `make` gives, or gave for the same `key`. `size`: about how many bytes that takes
@@ -86,23 +100,40 @@ pub fn known<T: Send + Sync + 'static>(
     size: impl Fn(&T) -> usize,
     make: impl FnOnce() -> T,
 ) -> Arc<T> {
-    if STORE.most.load(Relaxed) == 0 {
-        return Arc::new(make());
+    STORE.known(key, size, make)
+}
+pub fn known_to_all<T: Send + Sync + 'static>(
+    key: impl FnOnce() -> Key,
+    size: impl Fn(&T) -> usize,
+    make: impl FnOnce() -> T,
+) -> Arc<T> {
+    LASTING.known(key, size, make)
+}
+impl Store {
+    fn known<T: Send + Sync + 'static>(
+        &self,
+        key: impl FnOnce() -> Key,
+        size: impl Fn(&T) -> usize,
+        make: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        if self.most.load(Relaxed) == 0 {
+            return Arc::new(make());
+        }
+        let key = key();
+        let part = &self.parts[key.1 as usize % 32];
+        let found = part.lock().ok().and_then(|p| p.as_ref()?.get(&key).cloned());
+        if let Some(found) = found.and_then(|f| f.downcast::<T>().ok()) {
+            return found;
+        }
+        let made = Arc::new(make());
+        let bytes = size(&made) + 128;
+        if self.bytes.fetch_add(bytes, Relaxed) + bytes > self.most.load(Relaxed) {
+            self.bytes.fetch_sub(bytes, Relaxed);
+        } else if let Ok(mut p) = part.lock() {
+            p.get_or_insert_default().insert(key, made.clone());
+        }
+        made
     }
-    let key = key();
-    let part = &STORE.parts[key.1 as usize % 32];
-    let found = part.lock().ok().and_then(|p| p.as_ref()?.get(&key).cloned());
-    if let Some(found) = found.and_then(|f| f.downcast::<T>().ok()) {
-        return found;
-    }
-    let made = Arc::new(make());
-    let bytes = size(&made) + 128;
-    if STORE.bytes.fetch_add(bytes, Relaxed) + bytes > STORE.most.load(Relaxed) {
-        STORE.bytes.fetch_sub(bytes, Relaxed);
-    } else if let Ok(mut p) = part.lock() {
-        p.get_or_insert_default().insert(key, made.clone());
-    }
-    made
 }
 
 pub fn size_of_shape(s: &Shape) -> usize {
