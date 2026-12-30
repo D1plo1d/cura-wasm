@@ -1,12 +1,11 @@
 //! What C++ calls, see `prusa/src/fast.h`. Results stay until the same thread calls again.
 
-use crate::arachne::Junction;
-use crate::beading::Strategy;
 use crate::clipper::{self, Clipper, Fill, Head, Height, Kind, Op, Outlines, Point, Pt, Pz};
 use crate::cubes;
 use crate::elephant;
 use crate::ensure;
 use crate::external;
+use crate::fuzzy::Fuzzy;
 use crate::inside::{self, More};
 use crate::join;
 use crate::lightning;
@@ -16,10 +15,13 @@ use crate::ops::Islands;
 use crate::order;
 use crate::over;
 use crate::patterns;
+use crate::perimeters;
+use crate::plastic::{self, Flow, How, Plastic, TooThin};
 use crate::rows;
 use crate::slices::{self, Layer, Mesh};
 use crate::surfaces::{self, Surfaces};
-use crate::walls::{Settings, Shape, Tools, Walls};
+use crate::variable::{size_of, Rings, Variable};
+use crate::walls::{Shape, Tools};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -44,7 +46,6 @@ pub struct Found<Z = ()> {
 #[derive(Default)]
 struct Bench {
     tools: Tools,
-    walls: Lines,
 }
 impl Bench {
     fn found(&self, fine: bool) -> Found {
@@ -190,113 +191,6 @@ pub unsafe extern "C" fn fast_offset(
         let fine = of.execute(tree != 0, &mut b.tools.clipper, &mut b.tools.room, &mut b.tools.out);
         b.found(fine)
     })
-}
-
-/// How to make walls
-#[repr(C)]
-pub struct WallSettings {
-    beads: Strategy,
-    small_area: f64,
-    filter_deviation: i32,
-    /// `generateLocalMaximaSingleBeads` for a radius
-    dot: extern "C" fn(i32, *mut Pt),
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct WallLine {
-    /// Which list of lines it is in
-    list: u32,
-    inset: u32,
-    odd: i32,
-    closed: i32,
-    junctions: u32,
-}
-
-#[derive(Default)]
-struct Lines {
-    lines: Vec<WallLine>,
-    junctions: Vec<Junction>,
-    lists: u32,
-    inner: Shape,
-}
-
-#[repr(C)]
-pub struct FoundWalls {
-    lines: *const WallLine,
-    count: u32,
-    lists: u32,
-    junctions: *const Junction,
-    inner: *const Pt,
-    /// Where each outline ends
-    ends: *const u32,
-    outlines: u32,
-    /// 0: made, 1: there is nothing to make walls in, 2: the original has to look at it
-    how: i32,
-}
-
-/// `WallToolPaths::generate`
-///
-/// # Safety
-/// `ends` has to have `count` numbers, and `points` as many as the last of them says.
-#[no_mangle]
-pub unsafe extern "C" fn fast_walls(points: *const Pt, ends: *const u32, count: usize, s: &WallSettings) -> FoundWalls {
-    let ends = list(ends, count);
-    let points = list(points, ends.last().map_or(0, |e| *e as usize));
-    let outline = Shape { points: points.to_vec(), ends: ends.to_vec() };
-    let dot = |r: i32| {
-        let mut six = [Pt::new(0, 0); 6];
-        (s.dot)(r, six.as_mut_ptr());
-        six
-    };
-    let settings = Settings { beads: s.beads, small_area: s.small_area, filter_deviation: s.filter_deviation };
-    BENCH.with_borrow_mut(|b| {
-        let w = &mut b.walls;
-        w.lines.clear();
-        w.junctions.clear();
-        w.lists = 0;
-        w.inner = Shape::default();
-        let how = match b.tools.walls(&outline, &settings, &dot) {
-            Walls::Made(lists, inner) => {
-                w.lists = lists.len() as u32;
-                w.inner = inner;
-                for (list, l) in lists.iter().enumerate().flat_map(|(i, l)| l.iter().map(move |l| (i as u32, l))) {
-                    let junctions = l.j.len() as u32;
-                    w.lines.push(WallLine {
-                        list,
-                        inset: l.inset,
-                        odd: l.odd as i32,
-                        closed: l.closed as i32,
-                        junctions,
-                    });
-                    w.junctions.extend_from_slice(&l.j);
-                }
-                0
-            }
-            Walls::None => 1,
-            Walls::Odd => 2,
-        };
-        FoundWalls {
-            lines: w.lines.as_ptr(),
-            count: w.lines.len() as u32,
-            lists: w.lists,
-            junctions: w.junctions.as_ptr(),
-            inner: w.inner.points.as_ptr(),
-            ends: w.inner.ends.as_ptr(),
-            outlines: w.inner.ends.len() as u32,
-            how,
-        }
-    })
-}
-
-/// True if some point in the outlines, the first around all others, is for sure farther than `d` from all of them
-///
-/// # Safety
-/// As `fast_walls`
-#[no_mangle]
-pub unsafe extern "C" fn fast_deeper(points: *const Pt, ends: *const u32, count: usize, d: f64) -> i32 {
-    let ends = list(ends, count);
-    crate::deep::deeper(list(points, ends.last().map_or(0, |e| *e as usize)), ends, d) as i32
 }
 
 #[repr(C)]
@@ -765,25 +659,6 @@ pub unsafe extern "C" fn fast_grid(s: *const FastShape, spacing: i32, left: i32,
 pub unsafe extern "C" fn fast_pattern(s: *const FastShape, how: *const patterns::Pattern) -> *mut Arc<rows::Lines> {
     Box::into_raw(Box::new(patterns::fill(&(*s).islands(), &*how)))
 }
-/// The first half of `FillEnsuring`. What it leaves open is in `outer`, and `from` gets the corner to begin at.
-///
-/// # Safety
-/// As `fast_rows`. `from` has to have room for a point.
-#[no_mangle]
-pub unsafe extern "C" fn fast_ensure(
-    s: *const FastShape,
-    angle: f64,
-    width: i32,
-    overlap: f64,
-    from: *mut Pt,
-) -> *mut Arc<rows::Lines> {
-    let b = surfaces::with(|t| ensure::begin(t, &(*s).islands().shape, angle, width, overlap));
-    *from = b.from;
-    let mut lines = Shape::default();
-    b.lines.iter().for_each(|(a, b)| lines.push(&[*a, *b]));
-    let holes = b.open.hole;
-    Box::into_raw(Box::new(Arc::new(rows::Lines { lines, outer: b.open.shape, holes, ..rows::Lines::default() })))
-}
 /// Lines whose width changes. `ends`: where the points of each end. `caps`: two for each
 #[repr(C)]
 pub struct FastThick {
@@ -825,35 +700,40 @@ pub unsafe extern "C" fn fast_axis(
     give_thick(&made, take, ctx);
     sound as i32
 }
-/// The second half of `FillEnsuring`, which calls `take` with the result
+/// Rings that fill an area from the outside in, for `take`: `FillConcentric`, or with `ensure` lines at an `angle` first and
+/// rings where those do not fit: `FillEnsuring`. `open`: how much of the end of a ring is left out
 ///
 /// # Safety
-/// The lists have to be as long as they say, with two widths for each piece of a line. `take` has to take `ctx`.
+/// As `fast_rows`. `take` has to take `ctx`.
 #[no_mangle]
-pub unsafe extern "C" fn fast_ensure_end(
-    lines: *const FastThick,
-    from: *const Pt,
-    width: i32,
-    angle: f64,
+pub unsafe extern "C" fn fast_rings(
+    s: *const FastShape,
+    how: *const RingsHow,
+    variable: *const Variable,
     take: unsafe extern "C" fn(*mut c_void, *const FastThick),
     ctx: *mut c_void,
 ) {
-    let l = &*lines;
-    let ends = list(l.ends, l.count);
-    let points = list(l.points, ends.last().map_or(0, |e| *e as usize));
-    let widths = list(l.width, points.len().saturating_sub(l.count) * 2);
-    let caps = list(l.caps, l.count * 2);
-    let mut at = 0;
-    let all = ends.iter().enumerate().map(|(i, e)| {
-        let from = std::mem::replace(&mut at, *e as usize);
-        ensure::Thick {
-            points: points[from..at].to_vec(),
-            width: widths[(from - i) * 2..(at - i - 1) * 2].to_vec(),
-            ends: [caps[i * 2] != 0, caps[i * 2 + 1] != 0],
+    let (area, h) = ((*s).islands(), &*how);
+    let how = Rings { width: h.width, height: h.height, open: h.open, clockwise: h.clockwise != 0 };
+    let all = surfaces::with(|t| {
+        if h.ensure != 0 {
+            let how = Rings { open: h.width as f64 * 0.5, ..how };
+            return ensure::fill(t, &area.shape, h.angle, h.overlap, how, &*variable);
         }
+        let outline = t.offset_islands(&area, h.width as f32 / 2.0);
+        (*variable).rings(t, &outline, size_of(area.shape.get(0)), how, Pt::new(0, 0), true)
     });
-    let done = ensure::finish(all.collect(), *from, width, angle);
-    give_thick(&done, take, ctx);
+    give_thick(&all, take, ctx);
+}
+#[repr(C)]
+pub struct RingsHow {
+    width: i32,
+    ensure: i32,
+    clockwise: i32,
+    height: f64,
+    open: f64,
+    angle: f64,
+    overlap: f64,
 }
 /// Cubes for adaptive infill. See `cubes::Cubes::new`
 ///
@@ -1008,5 +888,148 @@ pub unsafe extern "C" fn fast_rows_at(s: *const Arc<rows::Lines>) -> Rows {
 /// As `fast_rows_at`, and not used after this.
 #[no_mangle]
 pub unsafe extern "C" fn fast_rows_free(s: *mut Arc<rows::Lines>) {
+    drop(Box::from_raw(s));
+}
+
+/// Lines of plastic for C++: see `FastPlastic` in fast_more.h
+#[derive(Default)]
+pub struct Flattened {
+    parts: Vec<[i32; 2]>,
+    how: Vec<How>,
+    ends: Vec<u32>,
+    points: Vec<Pt>,
+    fill: Shape,
+    holes: Vec<u8>,
+    counts: Vec<[u32; 3]>,
+    failed: i32,
+}
+impl Flattened {
+    fn path(&mut self, p: &plastic::Path) {
+        self.points.extend(&p.points);
+        self.ends.push(self.points.len() as u32);
+        self.how.push(p.how);
+    }
+    fn add(&mut self, e: &Plastic) {
+        match e {
+            Plastic::Path(p, turns) => {
+                self.parts.push([0, *turns as i32]);
+                self.path(p);
+            }
+            Plastic::Row(p) => {
+                self.parts.push([1, p.len() as i32]);
+                p.iter().for_each(|p| self.path(p));
+            }
+            Plastic::Loop(p, inner) => {
+                self.parts.push([2 + *inner as i32, p.len() as i32]);
+                p.iter().for_each(|p| self.path(p));
+            }
+            Plastic::All(all, sortable) => {
+                self.parts.push([4 + *sortable as i32, all.len() as i32]);
+                all.iter().for_each(|e| self.add(e));
+            }
+        }
+    }
+}
+#[repr(C)]
+pub struct PlasticAt {
+    parts: *const [i32; 2],
+    count: usize,
+    how: *const How,
+    ends: *const u32,
+    paths: usize,
+    points: *const Pt,
+    counts: *const [u32; 3],
+    fill: FastShape,
+    failed: i32,
+}
+/// The walls of the surfaces of a region: see `perimeters::make`. `more`: how many walls more each of the `surfaces` has.
+/// `lower`, `upper`: the layers next to it, or null. `regions`: parts of the surfaces with a skin of their own
+///
+/// # Safety
+/// As `fast_rows`, with a number in `more` for each island of `surfaces`
+#[no_mangle]
+pub unsafe extern "C" fn fast_perimeters(
+    surfaces: *const FastShape,
+    more: *const i32,
+    lower: *const FastShape,
+    upper: *const FastShape,
+    regions: *const FastShape,
+    fuzzy: *const Fuzzy,
+    count: usize,
+    s: *const perimeters::Settings,
+) -> *mut Flattened {
+    let all = (*surfaces).islands();
+    let surfaces: Vec<_> = all.each().map(|r| all.some(r)).collect();
+    let more = list(more, surfaces.len());
+    let surfaces: Vec<_> = surfaces.into_iter().zip(more.iter().copied()).collect();
+    let (lower, upper) = (lower.as_ref().map(|l| l.islands()), upper.as_ref().map(|u| u.islands()));
+    let regions: Vec<_> = list(regions, count).iter().zip(list(fuzzy, count)).map(|(r, f)| (r.islands(), *f)).collect();
+    let made = perimeters::make(&surfaces, lower.as_ref(), upper.as_ref(), &regions, &*s);
+    let mut out = Flattened::default();
+    match &*made {
+        Ok(m) => {
+            m.walls.iter().chain(&m.gaps).for_each(|e| out.add(e));
+            out.fill = m.fill.shape.clone();
+            out.holes = m.fill.hole.clone();
+            out.counts = m.ends.clone();
+        }
+        Err(TooThin::Spacing) => out.failed = 1,
+        Err(TooThin::Flow) => out.failed = 2,
+    }
+    Box::into_raw(Box::new(out))
+}
+/// One line whose width changes as paths: see `plastic::pieces`
+///
+/// # Safety
+/// `line` has to be one line as `fast_ensure_end` takes them.
+#[no_mangle]
+pub unsafe extern "C" fn fast_pieces(
+    line: *const FastThick,
+    role: u16,
+    flow: *const Flow,
+    step: f32,
+    merge: f32,
+    wall: i32,
+) -> *mut Flattened {
+    let l = &*line;
+    let n = *l.ends as usize;
+    let points = list(l.points, n).to_vec();
+    let thick = ensure::Thick { points, width: list(l.width, (n - 1) * 2).to_vec(), ends: [false; 2] };
+    let mut out = Flattened::default();
+    match plastic::pieces(&thick, role, &*flow, step, merge, wall) {
+        Ok(p) => out.add(&Plastic::Row(p)),
+        Err(TooThin::Spacing) => out.failed = 1,
+        Err(TooThin::Flow) => out.failed = 2,
+    }
+    Box::into_raw(Box::new(out))
+}
+/// # Safety
+/// `s` has to be from one of the two above.
+#[no_mangle]
+pub unsafe extern "C" fn fast_plastic_at(s: *const Flattened) -> PlasticAt {
+    let s = &*s;
+    PlasticAt {
+        parts: s.parts.as_ptr(),
+        count: s.parts.len(),
+        how: s.how.as_ptr(),
+        ends: s.ends.as_ptr(),
+        paths: s.ends.len(),
+        points: s.points.as_ptr(),
+        counts: s.counts.as_ptr(),
+        fill: FastShape {
+            points: s.fill.points.as_ptr(),
+            ends: s.fill.ends.as_ptr(),
+            holes: s.holes.as_ptr(),
+            kinds: std::ptr::null(),
+            count: s.fill.ends.len(),
+            islands: 0,
+        },
+        failed: s.failed,
+    }
+}
+/// # Safety
+/// As `fast_plastic_at`, and not used after this.
+#[no_mangle]
+pub unsafe extern "C" fn fast_plastic_free(s: *mut Flattened) {
     drop(Box::from_raw(s));
 }

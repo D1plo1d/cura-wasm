@@ -9,6 +9,7 @@ use crate::math::{atan2, cos, sin};
 use crate::near::Tree;
 use crate::ops::Islands;
 use crate::rows::{scale, turned};
+use crate::variable::{size_of, Rings, Variable};
 use crate::walls::{Shape, Tools};
 use std::collections::{HashSet, VecDeque};
 use std::f64::consts::PI;
@@ -50,13 +51,26 @@ fn moved(p: Pt, x: i32, y: i32) -> Pt {
 }
 
 /// Straight lines, and what they leave open. All is turned by `angle` still.
-pub struct Begun {
-    pub lines: Vec<Line>,
-    pub open: Islands,
-    pub from: Pt,
+struct Begun {
+    lines: Vec<Line>,
+    open: Islands,
+    from: Pt,
+}
+/// `FillEnsuring`: straight lines, and rings where those do not fit
+pub fn fill(t: &mut Tools, s: &Shape, angle: f64, overlap: f64, how: Rings, variable: &Variable) -> Vec<Thick> {
+    let b = begin(t, s, angle, how.width, overlap);
+    let straight = |(a, b): &Line| Thick { points: vec![*a, *b], width: vec![how.width as f64; 2], ends: [true; 2] };
+    let mut all: Vec<Thick> = b.lines.iter().map(straight).collect();
+    for r in b.open.each() {
+        let area = b.open.some(r).shape;
+        let bounds = Bounds::of(area.get(0)).0;
+        let from = Pt::new(bounds[0], bounds[1]);
+        all.extend(variable.rings(t, &area, size_of(area.get(0)), how, from, false));
+    }
+    finish(all, b.from, how.width, angle)
 }
 /// `width`: from line to line. `overlap`: with the walls, in millimetres
-pub fn begin(t: &mut Tools, s: &Shape, angle: f64, width: i32, overlap: f64) -> Begun {
+fn begin(t: &mut Tools, s: &Shape, angle: f64, width: i32, overlap: f64) -> Begun {
     let (c, n) = (cos(angle), sin(angle));
     let mut area = s.clone();
     area.points.iter_mut().for_each(|p| *p = turned(*p, c, n));
@@ -242,7 +256,7 @@ struct End {
     used: bool,
 }
 /// Joins straight lines and walls, puts them in order and turns them back by `angle`.
-pub fn finish(mut all: Vec<Thick>, from: Pt, width: i32, angle: f64) -> Vec<Thick> {
+fn finish(mut all: Vec<Thick>, from: Pt, width: i32, angle: f64) -> Vec<Thick> {
     let w = width as f64;
     sort_by(&mut all, |l| {
         let b = Bounds::of(&l.points).0;

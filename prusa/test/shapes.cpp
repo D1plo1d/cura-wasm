@@ -9,10 +9,12 @@
 #include "libslic3r/Fill/FillRectilinear.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/Fill/FillAdaptive.hpp"
+#include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/ShortestPath.hpp"
 #include "libslic3r/Surface.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "../src/walls_in_rust.h"
 using namespace Slic3r;
 
 struct Dice {
@@ -121,6 +123,72 @@ static void middles(Dice &any)
     }
 }
 
+// Walls, with other layers below and above, and with random settings
+static void walls(Dice &any)
+{
+    const int                size = 5000000 + any(20) * 1000000;
+    static const PrintConfig usual;
+    PrintConfig              print  = usual;
+    PrintObjectConfig        object = PrintObjectConfig::defaults();
+    PrintRegionConfig        region = PrintRegionConfig::defaults();
+    object.perimeter_generator.value               = any(2) ? PerimeterGeneratorType::Arachne : PerimeterGeneratorType::Classic;
+    object.brim_width.value                        = any(2) * 3;
+    object.support_material.value                  = any(2);
+    object.support_material_contact_distance.value = any(6) ? 0.2 : 0;
+    object.wall_distribution_count.value           = 1 + any(3);
+    print.gcode_resolution.value                   = any(3) ? 0.0125 : 0.05;
+    region.perimeters.value                        = any(12) ? 1 + any(4) : any(2) * 9;
+    region.overhangs.value                         = any(6) != 0;
+    region.extra_perimeters_on_overhangs.value     = any(4) != 0;
+    region.thin_walls.value                        = any(2);
+    region.gap_fill_enabled.value                  = any(3) != 0;
+    region.external_perimeters_first.value         = any(2);
+    region.only_one_perimeter_first_layer.value    = any(2);
+    region.top_one_perimeter_type.value            = TopOnePerimeterType(any(3));
+    region.fuzzy_skin.value                        = any(3) ? FuzzySkinType::None : FuzzySkinType(any(3));
+    region.fill_density.value                      = any(4) * 20;
+    region.infill_overlap                          = ConfigOptionFloatOrPercent(any(2) ? 25 : 0.1, false);
+    if (region.infill_overlap.value > 1) region.infill_overlap.percent = true;
+    const float  height = 0.1f + any(3) * 0.1f, width = 0.4f + any(5) * 0.05f;
+    const Flow   inner(width, height, 0.4f), outer(any(2) ? width : 0.45f, height, 0.4f), solid(0.45f, height, 0.4f);
+    const Flow   bridge = any(2) ? Flow::bridging_flow(0.4f, 0.4f) : inner;
+    Surfaces     surfaces;
+    for (const ExPolygon &e : shape(any, size)) surfaces.emplace_back(stInternal, e).extra_perimeters = any(5) == 0;
+    // Often much of them is the same as the layer next to it.
+    const auto other = [&] {
+        ExPolygons all = shape(any, size);
+        if (any(2)) {
+            ExPolygons same;
+            for (const Surface &s : surfaces) same.push_back(s.expolygon);
+            all = any(2) ? diff_ex(same, all) : union_ex(to_polygons(same));
+        }
+        return all;
+    };
+    const ExPolygons       lower = other(), upper = other();
+    // Parts of them that are fuzzy in another way
+    struct Part { const PrintRegion *region; ExPolygons expolygons; BoundingBox bbox; }; // PerimeterRegion can only be made of layers.
+    std::vector<std::unique_ptr<PrintRegion>> regions;
+    PerimeterRegions                          parts;
+    if (any(3) == 0) {
+        ExPolygons all;
+        for (const Surface &s : surfaces) all.push_back(s.expolygon);
+        for (int k = 0, n = 1 + any(3); k < n; ++k) {
+            PrintRegionConfig own = region;
+            own.fuzzy_skin.value            = FuzzySkinType(any(3));
+            own.fuzzy_skin_thickness.value  = 0.1 + any(3) * 0.1;
+            own.fuzzy_skin_point_dist.value = 0.4 + any(3) * 0.4;
+            regions.push_back(std::make_unique<PrintRegion>(own));
+            const ExPolygons cut = shape(any, size);
+            const Part       part{regions.back().get(), intersection_ex(all, cut), {}};
+            all = diff_ex(all, cut);
+            parts.push_back(reinterpret_cast<const PerimeterRegion &>(part));
+        }
+    }
+    const PerimeterGenerator::Parameters params(height, any(4), inner, outer, bridge, solid, region, object, print, parts, any(12) == 0);
+    Walls out;
+    make_walls(params, surfaces, params.layer_id == 0 ? nullptr : &lower, any(5) ? &upper : nullptr, out);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) return 1;
@@ -130,6 +198,7 @@ int main(int argc, char **argv)
         if (std::getenv("TELL")) std::fprintf(stderr, "seed %d\n", seed);
         order(any);
         middles(any);
+        walls(any);
         if (seed % 4 == 0) cubes(any);
         const int size = 2000000 + any(20) * 1000000;
         for (const ExPolygon &e : shape(any, size)) {
@@ -159,7 +228,7 @@ int main(int argc, char **argv)
             f->print_config        = &PrintConfig::defaults();
             f->print_object_config = &PrintObjectConfig::defaults();
             p.layer_height         = 0.2;
-            if (pattern == ipEnsuring) {
+            if (pattern == ipEnsuring || (pattern == ipConcentric && any(2))) {
                 f->spacing = 0.3 + any(100) / 300.;
                 f->fill_surface_arachne(&s, p);
                 continue;

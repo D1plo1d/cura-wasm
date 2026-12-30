@@ -37,6 +37,20 @@ pub fn distance2(p: Pt, (a, b): Line) -> f64 {
     let d = (k * v.0 - w.0, k * v.1 - w.1);
     dot(d, d)
 }
+/// `line_alg::distance_to_squared`: the nearest point on a line
+pub fn foot(p: Pt, a: Pt, b: Pt) -> Pt {
+    let (v, w) = (sub(b, a), sub(p, a));
+    let l2 = v.0 * v.0 + v.1 * v.1;
+    let t = w.0 * v.0 + w.1 * v.1;
+    if l2 == 0.0 || t <= 0.0 {
+        a
+    } else if t >= l2 {
+        b
+    } else {
+        let k = t / l2;
+        Pt::new(whole32(a.x as f64 + k * v.0), whole32(a.y as f64 + k * v.1))
+    }
+}
 /// `line_alg::intersection`
 pub fn crossing((a, b): Line, (c, d): Line) -> Option<Pt> {
     let cross = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 - a.1 * b.0;

@@ -23,8 +23,10 @@ All of it is to become Rust, one piece after the other: [rust.md](rust.md) has t
 | | |
 |---|---|
 | `clipper.rs`, `offset.rs` | Clipper: cutting, joining and offsetting outlines. `prusa/shim/clipper` gives the C++ that is left what it used to get from the original |
-| `diagram.rs`, `vendor/boostvoronoi` | The Voronoi diagram of an outline, and whether it is sound. PrusaSlicer turns an outline a little and tries again where it is not; that is left to the C++ |
-| `arachne.rs`, `beading.rs`, `walls.rs` | From an outline to its walls: PrusaSlicer's `WallToolPaths` |
+| `diagram.rs`, `vendor/boostvoronoi` | The Voronoi diagram of an outline, and whether it is sound. Where it is not, the outline is turned a little and tried again |
+| `arachne.rs`, `beading.rs`, `walls.rs`, `variable.rs` | From an outline to walls whose width changes, and rings of those as infill: PrusaSlicer's `WallToolPaths` |
+| `perimeters.rs`, `nested.rs`, `medial.rs`, `fuzzy.rs`, `pieces.rs` | The walls of a layer: which there are and in which order, thin ones and gaps, those over air, and rough ones |
+| `plastic.rs` | Lines of plastic, with how wide and high they are and what they are for |
 | `slices.rs` | From a mesh to the outlines of its layers: `TriangleMeshSlicer` |
 | `surfaces.rs`, `inside.rs` | Which parts of a layer are tops, bottoms and inside, and what has to be solid |
 | `grow.rs`, `external.rs` | How tops, bottoms and bridges grow into what is around them, and which way bridges go |

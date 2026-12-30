@@ -6,7 +6,7 @@ use crate::edges::Grid;
 use crate::geo::whole32;
 use crate::grow::Bounds;
 use crate::join::join;
-use crate::lines::distance2;
+use crate::lines::{distance2, foot};
 use crate::memo::{self, Maker};
 use crate::ops::Islands;
 use crate::order;
@@ -410,20 +410,6 @@ impl Layer {
             self.draw(node.children[(first + k) % count], line, out, any);
             out[line].push(node.p);
         }
-    }
-}
-/// `line_alg::distance_to_squared`: the nearest point on a line
-fn foot(p: Pt, a: Pt, b: Pt) -> Pt {
-    let (v, w) = (at(sub(b, a)), at(sub(p, a)));
-    let l2 = v.0 * v.0 + v.1 * v.1;
-    let t = w.0 * v.0 + w.1 * v.1;
-    if l2 == 0.0 || t <= 0.0 {
-        a
-    } else if t >= l2 {
-        b
-    } else {
-        let k = t / l2;
-        whole((a.x as f64 + k * v.0, a.y as f64 + k * v.1))
     }
 }
 /// `removeJunctionOverlap`: takes a bit off the end of each line, and whole lines that are shorter.

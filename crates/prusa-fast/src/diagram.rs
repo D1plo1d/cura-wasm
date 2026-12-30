@@ -158,8 +158,8 @@ impl Skeleton {
     }
     fn make(sides: &[Side], exact: bool) -> Option<(Skeleton, Spots, Events<i32>)> {
         let input = sides.iter().map(|s| [s.from.x, s.from.y, s.to.x, s.to.y]);
-        let b = Builder::<i32>::default().with_segments(input).ok()?;
-        let (d, events) = if exact { b.as_boost() } else { b }.build_quick().ok()?;
+        let b = Builder::<i32>::default();
+        let (d, events) = if exact { b.as_boost() } else { b }.with_segments(input).ok()?.build_quick().ok()?;
         let none = |v: Option<u32>| v.unwrap_or(NONE);
         let edges: Vec<Edge> = d
             .edges()

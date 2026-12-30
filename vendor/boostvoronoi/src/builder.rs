@@ -161,7 +161,18 @@ impl<I: InputType> Builder<I> {
         type Cb = vd::ColorBits;
         for line in segments.into_iter().map(|s| -> Line<I> { s.into() }) {
             #[allow(clippy::branches_sharing_code)]
-            let se = if line.start == line.end {
+            let exact = matches!(self.how_, vp::lazy_circle_formation::How::Exact);
+            let se = if exact && line.start == line.end {
+                // Boost has three points then, of which the last still counts as a segment.
+                for part in [Cb::SEGMENT_START_POINT__BIT, Cb::SEGMENT_END_POINT__BIT] {
+                    let mut s = vse::SiteEvent::<I>::new(vse::Site::Point(line.start), self.index_);
+                    s.or_source_category(part);
+                    self.site_events_.push(s);
+                }
+                let mut s = vse::SiteEvent::<I>::new(vse::Site::Point(line.start), self.index_);
+                s.or_source_category(Cb::REVERSE_SEGMENT);
+                s
+            } else if line.start == line.end {
                 // take care of the case when a line is actually a point
                 let mut se = vse::SiteEvent::<I>::new(vse::Site::Point(line.start), self.index_);
                 se.or_source_category(Cb::SINGLE_POINT__BIT);
@@ -196,7 +207,7 @@ impl<I: InputType> Builder<I> {
     }
 
     /// Works everything out as Boost does from the start. Only lines that cross each other make a difference: with those Boost
-    /// comes upon places that are not numbers.
+    /// comes upon places that are not numbers. This has to come before the lines.
     pub fn as_boost(mut self) -> Self {
         self.how_ = vp::lazy_circle_formation::How::Exact;
         self
