@@ -4,25 +4,22 @@ use std::sync::Arc;
 
 use boostvoronoi::utils::sort::sort;
 
-use crate::check::{check, too_large};
 use crate::clipper::Pt;
 use crate::config::{Fixed, OfObject, OfRegion, OfTower, Table};
 use crate::geo::whole32;
 use crate::heights::{Heights, EPSILON};
 use crate::mixed::Mixed;
-use crate::model::Shape;
 use crate::model::{
     after, near, put, put_near, reach, Model, Part, Thing as Item, COLORS, HERE, ROUGH, SEAM, SUPPORTS,
 };
 use crate::object::{Body, Box3, Kind, Painted, Range, Source, Volume};
 use crate::options::{full, retract_keys, Of, Settings, Value};
-use crate::paint::{Own, Paint, Painted as Cut};
+use crate::paint::{Own, Painted as Cut};
 use crate::painted;
 use crate::par;
 use crate::rows::scale;
 use crate::slices::{Mesh, Place};
-use crate::stream::Stream;
-use crate::whole::{Code, Instance, Job, Thing};
+use crate::whole::{Instance, Job, Thing};
 
 /// Triangles that come out of what is painted on a part: all with their colours, and those of each colour
 #[derive(Default)]
@@ -586,75 +583,4 @@ fn shrink(all: &Settings, used: &[usize]) -> f64 {
         Some(v) => 100.0 / (100.0 - v.clamp(-99.0, 99.0)),
         None => 1.0,
     }
-}
-
-/// Settings and a model from C++, to compare
-pub fn unpack(model: &mut Stream, meshes: &[Mesh]) -> (Settings, Model) {
-    let place = |s: &mut Stream| -> Place { std::array::from_fn(|_| std::array::from_fn(|_| s.f64())) };
-    let all = Settings::unpack(model);
-    let things = model.list(|s| Item {
-        name: s.text(),
-        file: s.text(),
-        place: place(s),
-        own: Settings::unpack(s),
-        parts: s.list(|s| {
-            let kind = [Kind::Part, Kind::Negative, Kind::Modifier, Kind::Blocker, Kind::Enforcer][s.size()];
-            let (name, place, mesh) = (s.text(), place(s), meshes[s.size()]);
-            let (corners, faces) = (mesh.corners.to_vec(), mesh.faces.to_vec());
-            let shape = Shape { corners, faces, ..Shape::default() };
-            let own = Settings::unpack(s);
-            let paint = std::array::from_fn(|_| Paint::read(s.list(|s| (s.size(), s.text())).into_iter()));
-            Part { name, kind, shape: Arc::new(shape), place, own, paint }
-        }),
-        ranges: s.list(|s| ([s.f64(), s.f64()], Settings::unpack(s))),
-        profile: s.list(Stream::f64),
-    });
-    let model = Model {
-        things,
-        filaments: model.list(Mixed::read),
-        tower: [model.f64(), model.f64()],
-        turn: model.f64(),
-        mode: model.i32(),
-        codes: model.list(|s| Code { z: s.f64(), kind: s.i32(), nozzle: s.i32(), color: s.text(), text: s.text() }),
-    };
-    (all, model)
-}
-/// What differs between a job made here and what C++ made of the same model
-pub fn compare(model: &mut Stream, theirs: &mut Stream, meshes: &[Mesh]) -> Option<String> {
-    let said = (model.text(), model.list(Stream::text));
-    let (all, model) = unpack(model, meshes);
-    let theirs = format!("{:#?}", Job::read(theirs, meshes));
-    let paints = Paints::new(&model, all.nums("nozzle_diameter").len());
-    let ours = Job::new(&model, &paints, &all);
-    let now = match check(&ours, &model, &all) {
-        Ok(odd) => (String::new(), odd),
-        Err(why) => (why, said.1.clone()),
-    };
-    if said != now {
-        return Some(format!("{said:?} and not {now:?}"));
-    }
-    if let Some(name) = too_large(&model, &all) {
-        return Some(format!("{name} is too large"));
-    }
-    let ours = format!("{ours:#?}");
-    if ours == theirs {
-        return None;
-    }
-    let mut out = String::new();
-    let (a, b): (Vec<&str>, Vec<&str>) = (ours.lines().collect(), theirs.lines().collect());
-    for (i, (x, y)) in a.iter().zip(&b).enumerate().filter(|(_, (x, y))| x != y).take(12) {
-        // What it is in
-        let deep = |s: &str| s.len() - s.trim_start().len();
-        let mut names = vec![];
-        let mut now = deep(x);
-        for l in a[..i].iter().rev() {
-            if deep(l) < now {
-                now = deep(l);
-                names.push(l.trim().trim_end_matches([' ', '{', '[', '(']).to_string());
-            }
-        }
-        names.reverse();
-        out += &format!("{}: {} and not {}\n", names.join(" "), x.trim(), y.trim());
-    }
-    Some(format!("{out}{} and {} lines", a.len(), b.len()))
 }

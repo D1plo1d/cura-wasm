@@ -3,7 +3,7 @@
 
 use serde_json::{json, Map, Value as Json};
 
-use crate::options::{all, def, escape, escape_all, full, profile, Def, Of, Settings, Type, Value, NOTHING_TO_PUT};
+use crate::options::{def, escape, escape_all, full, profile, Def, Of, Settings, Type, Value, NOTHING_TO_PUT};
 
 type Trouble = String;
 
@@ -589,62 +589,4 @@ pub fn tell(setup: &Setup, nozzle: Option<usize>, own: Option<&Map<String, Json>
         "variants": variants, "variants_name": "Nozzle size", "qualities": qualities, "exclude_materials": [],
         "materials": materials, "choice": choice(&setup.nozzles[n]),
         "nozzles": setup.nozzles.iter().map(choice).collect::<Vec<_>>(), "categories": categories, "settings": settings}))
-}
-/// Names of all settings that a model can have of its own
-pub fn per_object() -> impl Iterator<Item = &'static str> {
-    all().filter(|d| d.of == Of::Object || d.of == Of::Region).map(|d| &d.key[..])
-}
-
-/// Compares what comes out here with what the C++ made of the same, and says what differs.
-pub fn compare(what: &Json) -> Vec<String> {
-    let texts = |s: &Settings| -> Json {
-        s.0.iter()
-            .map(|(key, v)| (key.clone(), json!(def(key).map_or(String::new(), |d| d.write(v)))))
-            .collect::<Map<_, _>>()
-            .into()
-    };
-    let make = || -> Result<Json, Trouble> {
-        if what["what"] == "finish" {
-            let mut s = Settings::default();
-            for (key, v) in what["config"].as_object().into_iter().flatten() {
-                s.read_raw(key, v.as_str().unwrap_or(""))?;
-            }
-            s.finish()?;
-            return Ok(texts(&s));
-        }
-        let mut setup = Setup::new(what["printer"].clone())?;
-        setup.choose(&what["choice"])?;
-        let n = what["nozzle"].as_i64().unwrap_or(-1);
-        let n = (n >= 0).then_some(n as usize);
-        if what["what"] == "tell" {
-            tell(&setup, n, what["own"].as_object())
-        } else {
-            Ok(texts(&setup.config(what["changes"] == true, n)?))
-        }
-    };
-    fn differ(at: &str, a: &Json, b: &Json, out: &mut Vec<String>) {
-        match (a, b) {
-            (Json::Object(a), Json::Object(b)) if a.contains_key("error") == b.contains_key("error") => {
-                for key in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
-                    let nothing = Json::Null;
-                    differ(&format!("{at}/{key}"), a.get(key).unwrap_or(&nothing), b.get(key).unwrap_or(&nothing), out);
-                }
-            }
-            (Json::Array(a), Json::Array(b)) if a.len() == b.len() => {
-                for (i, (a, b)) in a.iter().zip(b).enumerate() {
-                    differ(&format!("{at}/{i}"), a, b, out);
-                }
-            }
-            (Json::Number(a), Json::Number(b)) if a.as_f64() == b.as_f64() => {}
-            _ if a == b => {}
-            _ => {
-                let short = |j: &Json| j.to_string().chars().take(300).collect::<String>();
-                out.push(format!("{at}: {} and not {}", short(a), short(b)));
-            }
-        }
-    }
-    let mut out = vec![];
-    let ours = make().unwrap_or_else(|e| json!({ "error": e }));
-    differ(text(what, "what"), &ours, &what["result"], &mut out);
-    out
 }

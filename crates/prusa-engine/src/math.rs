@@ -1,5 +1,5 @@
-//! The maths of the C library that PrusaSlicer is linked with: glibc's, or in the browser its functions from `prusa/libm`. Those
-//! of Rust may differ in the last digit.
+//! The maths of the C library that PrusaSlicer is linked with: glibc's, or in the browser the same functions in Rust. Those of other
+//! libraries may differ in the last digit.
 
 #[cfg(target_os = "unknown")]
 pub use crate::glibc::{acos, asin, asinf, atan, atan2, cos, cosf, hypot, sin, sinf, tan, tanf};

@@ -533,11 +533,11 @@ impl<'a> Tasks<'a> {
     }
     fn go(self) -> Vec<Done> {
         if self.list.len() > 1 {
-            memo::fast_memo_lasting(MOST_KEPT / 4);
+            memo::keep_for_long(MOST_KEPT / 4);
         }
         self.from(0);
-        memo::fast_memo(0);
-        memo::fast_memo_lasting(0);
+        memo::keep(0);
+        memo::keep_for_long(0);
         let made = self.made.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()));
         let odd = || Err("This could not be sliced.".into());
         self.list.into_iter().zip(made.map(|m| m.unwrap_or_else(odd))).collect()
@@ -547,8 +547,8 @@ impl<'a> Tasks<'a> {
     fn from(&self, start: usize) {
         for at in start..self.line.len() {
             match self.group[at] {
-                2 => memo::fast_memo(MOST_KEPT / 2),
-                0 => memo::fast_memo(0),
+                2 => memo::keep(MOST_KEPT / 2),
+                0 => memo::keep(0),
                 _ => {}
             }
             let next = AtomicBool::new(false);

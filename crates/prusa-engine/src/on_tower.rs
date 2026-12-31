@@ -90,14 +90,14 @@ impl Gen<'_> {
             } else if let Some(l) = self.last {
                 self.travel([l.x, l.y, nm(now)], to, MIXED, REMARK, false, false, out);
             } else {
-                self.w.to_xy(self.place(p), REMARK, out);
-                self.w.to_z_always(z, REMARK, out);
+                self.w.go_xy(self.place(p), REMARK, out);
+                self.w.go_z_always(z, REMARK, out);
             }
             self.w.unretract(out);
         }
         if down {
             self.w.retract(false, false, out);
-            self.w.to_z(z, "Travel down to the last wipe tower layer.", out);
+            self.w.go_z(z, "Travel down to the last wipe tower layer.", out);
             self.w.unretract(out);
         }
         let (mut change, mut after) = (String::new(), String::new());
@@ -107,7 +107,7 @@ impl Gen<'_> {
             }
             self.change(to, c.z as f64, &mut change);
             if f.wipe_tower {
-                self.w.to_z_always(z, "restore layer Z", &mut after);
+                self.w.go_z_always(z, "restore layer Z", &mut after);
                 self.w.unretract(&mut after);
             }
         }
@@ -117,11 +117,11 @@ impl Gen<'_> {
         }
         unescape(&text, out);
         self.w.accelerate(false, rounded_up(f.default_acceleration) as u32, out);
-        self.w.to_xy([end[0] as f64, end[1] as f64], "", &mut String::new());
+        self.w.go_xy([end[0] as f64, end[1] as f64], "", &mut String::new());
         self.last = Some(self.to_object(end));
         if down {
             self.w.retract(false, false, out);
-            self.w.to_z(now, "Travel back up to the topmost object layer.", out);
+            self.w.go_z(now, "Travel back up to the topmost object layer.", out);
             self.w.unretract(out);
         } else {
             self.wipe.set(c.wipe.iter().map(|p| Seg::to(self.to_object(t.place(*p)))).collect());

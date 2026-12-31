@@ -1,49 +1,51 @@
-# PrusaSlicer's engine in the browser
+# PrusaSlicer in Rust
 
-This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/prusa-engine`; the rest is its own C++, compiled to WebAssembly. `prusa/get.sh` fetches the source from Prusa's repository and applies `prusa/patches`; nothing of it is kept in this repository. Around it stand small replacements for what a browser has no use for or does otherwise.
-
-| | |
-|---|---|
-| `prusa/patches/hashes-of-64-bits.patch` | Hash tables have the same order as on a 64-bit computer |
-| `prusa/patches/nothing-kept.patch` | A print keeps nothing for the next one: PrusaSlicer has values that stay as the first print of the program had them |
-| `prusa/patches/same-each-time.patch` | Where the original gives something else each time, one of its answers, always the same (below) |
-| `prusa/patches/faster.patch`, `patches/boost` | Calls to the parts in Rust, and the same results sooner: what nothing asks for is left out, and results that come up again are looked up |
-| `crates/prusa-engine` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them. `process_in_rust.cpp` hands a print over, `export_in_rust.cpp` has its G-code written |
-| `prusa/shim/tbb*` | One pool of threads for all prints in place of oneTBB |
-| `prusa/shim/clipper` | Clipper's names for C++, with the work done in Rust |
-| `prusa/shim/wasm` | GCC's sorting, hash tables and random numbers, whose order ends up in the G-code |
-| `prusa/libm` | glibc's sine, power and so on, taken from its source: other libraries differ in the last digit, and a corner then goes to another micron |
-| `prusa/src` | What the page calls: printers and profiles, models, painting, several printers at once, the list of settings |
-
-## The parts in Rust
-
-All of it is to become Rust, one piece after the other: [rust.md](rust.md) has the plan. Each has to give the same files to the byte before the next one starts, so that the slicer works all the time and a mistake shows in the piece that made it.
+This is PrusaSlicer 2.9.8 from its models, settings and profiles to G-code, ported to Rust: some 99,000 lines of its own C++ and what it used of 70,000 lines of libraries have become 60,000 lines in `crates/prusa-engine`. It gives the same files to the byte. The port went piece by piece, and for each a build with both ran every call twice and stopped where the two differed. Nothing in C++ is left; that build is in the history of this repository, up to December 2026. [prusa-quirks.md](prusa-quirks.md) has what it took to be the same to the last bit.
 
 | | |
 |---|---|
-| `clipper.rs`, `offset.rs` | Clipper: cutting, joining and offsetting outlines. `prusa/shim/clipper` gives the C++ that is left what it used to get from the original |
+| `crates/prusa-engine` | All of it, see below |
+| `crates/prusa-web` | What the page calls, under the same names as in `crates/cura-web` |
+| `tools/prusa-cli` | A command line, for tests, and to put printers together from Prusa's profiles |
+| `prusa/get.sh` | Fetches those profiles |
+| `prusa/original.sh` | Builds PrusaSlicer itself from its unchanged source, to compare with |
+| `prusa/patches/same-each-time.patch` | For the comparison only: where the original gives something else each time, one of its answers, always the same (below) |
+| `prusa/test` | The comparisons |
+
+## Where things are
+
+| | |
+|---|---|
+| `slicer.rs` | What the page calls: printers, models, and slicing for all of them |
+| `setup.rs`, `options.rs` | A printer with what the user chose, the list of settings, and settings by name with how each is read and written. `options.json` has all of them as PrusaSlicer's own program lists them, and `pages.json` the order of its window |
+| `files.rs`, `project.rs`, `zip.rs`, `xml.rs` | STL, with damaged ones repaired as admesh does it, OBJ and 3MF, and projects for the original |
+| `model.rs`, `paint.rs` | Models with their places and parts, and how what is painted becomes triangles |
+| `one.rs`, `start.rs`, `check.rs` | One print from start to end; which settings each part of a model has; what cannot be printed |
+| `codes.rs` | The language in start codes, and in the conditions of profiles |
 | `whole.rs`, `object.rs`, `print.rs` | A print from its models to all that G-code is made from, an object with its layers, and a print as those who write G-code see it |
+| `slices.rs`, `heights.rs` | How high layers are, and from a mesh to their outlines: `TriangleMeshSlicer` |
+| `clipper.rs`, `offset.rs`, `ops.rs`, `deep.rs` | Clipper: cutting, joining and offsetting outlines |
 | `diagram.rs`, `vendor/boostvoronoi` | The Voronoi diagram of an outline, and whether it is sound. Where it is not, the outline is turned a little and tried again |
-| `arachne.rs`, `beading.rs`, `walls.rs`, `variable.rs` | From an outline to walls whose width changes, and rings of those as infill: PrusaSlicer's `WallToolPaths` |
+| `arachne.rs`, `beading.rs`, `walls.rs`, `variable.rs` | From an outline to walls whose width changes, and rings of those as infill: `WallToolPaths` |
 | `perimeters.rs`, `nested.rs`, `medial.rs`, `fuzzy.rs`, `pieces.rs` | The walls of a layer: which there are and in which order, thin ones and gaps, those over air, and rough ones |
-| `plastic.rs` | Lines of plastic, with how wide and high they are and what they are for |
-| `slices.rs` | From a mesh to the outlines of its layers: `TriangleMeshSlicer` |
-| `surfaces.rs`, `inside.rs` | Which parts of a layer are tops, bottoms and inside, and what has to be solid |
-| `grow.rs`, `external.rs` | How tops, bottoms and bridges grow into what is around them, and which way bridges go |
-| `painted.rs`, `beams.rs` | Which parts of a layer have which colour, and beams that hold two materials together |
+| `ready.rs`, `islands.rs`, `surfaces.rs`, `inside.rs`, `grow.rs`, `external.rs`, `over.rs` | From slices to what is filled: tops, bottoms and shells, how they and bridges grow into what is around them, which way bridges go, and what lies on sparse infill |
+| `painted.rs`, `beams.rs`, `mixed.rs` | Which parts of a layer have which colour, beams that hold two materials together, and filaments mixed from others |
 | `elephant.rs`, `edges.rs` | The first layer made smaller where it is pressed onto the bed |
-| `rows.rs`, `join.rs`, `patterns.rs` | Infill: in straight lines, also for solid layers and supports, how lines are joined along the outline, and other patterns |
-| `ensure.rs`, `cubes.rs`, `lightning.rs` | Infill that keeps walls thick enough, adaptive cubes, and lightning. `lines.rs` and `rstar.rs` find what is near |
-| `over.rs` | Solid infill as bridges over sparse infill |
-| `order.rs`, `near.rs` | In which order lines are drawn, so that the ways between them are short |
-| `memo.rs` | Keeps results for shapes that come up again |
-| `ops.rs` | `ClipperUtils`: joining, cutting and growing islands with holes in them |
-| `par.rs` | Work for all cores, on the threads that C++ has |
-| `deep.rs` | Whether anything is left of an area if it gets smaller, without making it smaller |
+| `fills.rs`, `rows.rs`, `join.rs`, `patterns.rs`, `ensure.rs`, `cubes.rs`, `lightning.rs` | Infill: what is filled how, straight lines, how they are joined along the outline, other patterns, what keeps walls thick enough, adaptive cubes, and lightning |
+| `supports.rs`, `tree_space.rs`, `trees.rs`, `tree_shapes.rs`, `support_lines.rs`, `holding.rs` | Supports: grid, snug, trees and organic |
+| `brim.rs`, `tower.rs`, `nozzles.rs` | Skirt and brim, the wipe tower, and which nozzle prints when |
+| `seams.rs`, `seam_points.rs`, `sight.rs`, `order.rs` | Where walls begin, how much of a model can be seen from where, and in which order lines, areas and objects come |
+| `export.rs`, `turns.rs`, `writing.rs`, `fitted.rs`, `arcs.rs`, `on_tower.rs`, `ways.rs`, `curled.rs`, `lifts.rs`, `writer.rs` | Writing G-code: what comes when, lines and arcs, scarfs, travels around walls and curled edges, retractions |
+| `cooling.rs`, `pressure.rs`, `spiral.rs`, `replace.rs`, `regex.rs`, `hang.rs` | What changes G-code once it is written, with an engine for Perl's expressions for the user's replacements, and how far lines hang over |
+| `estimate.rs` | Follows the G-code as a printer would, for times and filament |
+| `file.rs`, `bgcode.rs`, `deflate.rs` | The whole file with the user's codes, and binary G-code with zlib's, heatshrink's and MeatPack's packing |
+| `plastic.rs`, `lines.rs`, `rstar.rs`, `near.rs`, `raster.rs`, `smooth.rs` | Lines of plastic, and what finds things that are near |
+| `glibc.rs`, `math.rs`, `text.rs`, `hashed.rs` | Sines, numbers as text and hash tables just as the original's libraries have them |
+| `par.rs`, `memo.rs` | Work for all cores, and results for shapes that come up again |
 
 ## What was compared, and with what
 
-The reference is PrusaSlicer 2.9.8 built from its unchanged source with GCC for 64-bit Linux, as `prusa/original.sh` does it. Each print goes to it as a project file. Files are compared whole, to the byte, comments and settings included, with the clock standing still because the date is in them.
+The reference is PrusaSlicer 2.9.8 built from its unchanged source with GCC for 64-bit Linux, as `prusa/original.sh` does it. Each print goes to it as a project file. Files are compared whole, to the byte, comments and settings included, with the clock standing still because the date is in them. What the browser runs is held against the command line in the same way, by `prusa/test/wasm.mjs`, which starts it in Node with the page's own workers.
 
 Builds for Windows and Mac use other compilers and other maths libraries. They were not compared, and may differ from the Linux build in last digits.
 

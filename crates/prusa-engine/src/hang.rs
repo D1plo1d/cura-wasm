@@ -10,7 +10,6 @@ use crate::par;
 use crate::plastic::How;
 use crate::print::{Line, Part};
 use crate::rows::scale;
-use crate::stream::Stream;
 use crate::surfaces::with;
 use crate::walls::Shape;
 use std::f64::consts::PI;
@@ -208,11 +207,7 @@ pub struct Layer {
     pub shape: Shape,
     pub walls: Vec<(f32, Vec<Pt>)>,
 }
-impl Layer {
-    pub fn read(s: &mut Stream) -> Layer {
-        Layer { height: s.f32(), shape: s.shape(), walls: s.list(|s| (s.f32(), s.points())) }
-    }
-}
+impl Layer {}
 /// `estimate_curled_up_height`
 fn curled(far: f32, bend: f32, height: f32, width: f32, below: f32) -> f32 {
     let mut out = 0.0f32;
@@ -294,10 +289,6 @@ pub struct Under {
     heights: Vec<f32>,
 }
 impl Under {
-    pub fn read(s: &mut Stream) -> Under {
-        let below = s.shape();
-        Under::new(&below, &s.list(|s| Curl { line: [s.point(), s.point()], height: s.f32() }))
-    }
     pub fn new(below: &Shape, curls: &[Curl]) -> Under {
         Under {
             edge: Fine::new(outlines(below)),
@@ -373,22 +364,6 @@ impl Under {
             if !same && i + 1 < all.len() {
                 from = i;
                 out.push(begin(i));
-            }
-        }
-        out
-    }
-    /// For each line of a list what becomes of it
-    pub fn pieces(&self, all: &[Part]) -> Vec<Vec<Line>> {
-        let mut out = vec![];
-        for p in all {
-            match p {
-                Part::Loop(l) => {
-                    let mut l = l.clone();
-                    join_ends(&mut l);
-                    out.extend(l.iter().map(|l| self.split(l)));
-                }
-                Part::All(all, ..) => out.extend(self.pieces(all)),
-                p => out.extend(p.all().into_iter().map(|l| self.split(l))),
             }
         }
         out

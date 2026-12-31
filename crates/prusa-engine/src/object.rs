@@ -6,7 +6,7 @@ use boostvoronoi::utils::sort::sort;
 
 use crate::beams;
 use crate::clipper::Pt;
-use crate::config::{Fixed, OfObject, OfRegion, Table};
+use crate::config::{Fixed, OfObject, OfRegion};
 use crate::cubes::Cubes;
 use crate::elephant;
 use crate::geo::whole32;
@@ -25,7 +25,6 @@ use crate::plastic::{Flow, Path, Plastic, TooThin};
 use crate::print;
 use crate::rows::scale;
 use crate::slices::{self, Mesh, Mode, Place};
-use crate::stream::Stream;
 use crate::support_lines::Printed;
 use crate::surfaces::{kind, with};
 use crate::walls::Shape;
@@ -238,61 +237,6 @@ fn nozzle_of(r: &OfRegion, what: For) -> i32 {
     }
 }
 impl Source<'_> {
-    pub fn read<'a>(s: &mut Stream, meshes: &[Mesh<'a>]) -> Source<'a> {
-        let fixed = Arc::new(Fixed::new(&Table::read(s)));
-        let set = OfObject::new(&Table::read(s));
-        let (regions, mixed) =
-            s.list(|s| (OfRegion::new(&Table::read(s)), s.flag().then(|| s.size()))).into_iter().unzip();
-        let filaments = s.list(Mixed::read);
-        let mut mesh = |s: &mut Stream| meshes[s.size()];
-        let place = |s: &mut Stream| -> Place { std::array::from_fn(|_| std::array::from_fn(|_| s.f64())) };
-        let whole = place(s);
-        let bodies = s.list(|s| {
-            let kind = [Kind::Part, Kind::Negative, Kind::Modifier, Kind::Blocker, Kind::Enforcer][s.size()];
-            Body { kind, rank: s.size(), place: place(s), own: place(s), mesh: mesh(s) }
-        });
-        let mut paint =
-            |s: &mut Stream| s.list(|s| painted::Body { place: place(s), mesh: mesh(s), faces: s.list(&mut mesh) });
-        let (colors, fuzzy, held) = (paint(s), paint(s), paint(s));
-        let ranges = s.list(|s| Range {
-            z: [s.f64(), s.f64()],
-            bodies: s.list(Stream::size),
-            volumes: s.list(|s| Volume {
-                body: s.size(),
-                parent: s.size(),
-                region: s.flag().then(|| s.size()),
-                bounds: std::array::from_fn(|_| std::array::from_fn(|_| s.f32())),
-            }),
-            painted: s.list(|s| Painted { nozzle: s.size(), parent: s.size(), region: s.size() }),
-            rough: s.list(|s| (s.size(), s.size())),
-        });
-        let nozzles = s.list(Stream::size);
-        let (height, shrink) = (s.f64(), s.f64());
-        let given = s.list(Stream::f64);
-        let steps = s.list(|s| ([s.f64(), s.f64()], s.f64()));
-        let heights = Heights::new(&fixed, &set, height, &nozzles, shrink);
-        let layers = heights.layers(&heights.profile(&given, &steps));
-        let (half, name, brim) = (s.point(), s.text(), s.flag());
-        Source {
-            fixed,
-            set,
-            regions,
-            mixed,
-            filaments,
-            place: whole,
-            bodies,
-            colors,
-            fuzzy,
-            held,
-            nozzles,
-            ranges,
-            heights,
-            layers,
-            half,
-            name,
-            brim,
-        }
-    }
     /// `PrintRegion::extruder`, from 1
     pub fn nozzle(&self, region: usize, what: For) -> i32 {
         nozzle_of(&self.regions[region], what)

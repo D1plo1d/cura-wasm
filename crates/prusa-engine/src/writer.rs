@@ -411,7 +411,7 @@ impl Writer {
         [self.at[0], self.at[1]] = p;
     }
     /// `travel_to_xy_force`
-    pub fn to_xy_always(&mut self, p: P2, remark: &str, out: &mut String) {
+    pub fn go_xy_always(&mut self, p: P2, remark: &str, out: &mut String) {
         out.push_str("G1");
         Writer::xy(&p, out);
         axis(out, 'F', self.set.travel_speed * 60.0, PLACE);
@@ -422,22 +422,22 @@ impl Writer {
     fn is_there(&self, p: P2) -> bool {
         (p[0] - self.at[0]).abs() < CLOSE && (p[1] - self.at[1]).abs() < CLOSE
     }
-    pub fn to_xy(&mut self, p: P2, remark: &str, out: &mut String) {
+    pub fn go_xy(&mut self, p: P2, remark: &str, out: &mut String) {
         if !self.is_there(p) {
-            self.to_xy_always(p, remark, out);
+            self.go_xy_always(p, remark, out);
         }
     }
     /// `travel_to_xyz`
-    pub fn to_xyz(&mut self, p: P3, remark: &str, out: &mut String) {
+    pub fn go_xyz(&mut self, p: P3, remark: &str, out: &mut String) {
         let level = (p[2] - self.at[2]).abs() < CLOSE;
         match (self.is_there([p[0], p[1]]), level) {
             (true, true) => {}
-            (true, false) => self.to_z_always(p[2], remark, out),
-            (false, true) => self.to_xy_always([p[0], p[1]], remark, out),
-            (false, false) => self.to_xyz_always(p, remark, out),
+            (true, false) => self.go_z_always(p[2], remark, out),
+            (false, true) => self.go_xy_always([p[0], p[1]], remark, out),
+            (false, false) => self.go_xyz_always(p, remark, out),
         }
     }
-    pub fn to_xyz_always(&mut self, p: P3, remark: &str, out: &mut String) {
+    pub fn go_xyz_always(&mut self, p: P3, remark: &str, out: &mut String) {
         out.push_str("G1");
         Writer::xy(&p, out);
         axis(out, 'Z', p[2], PLACE);
@@ -456,12 +456,12 @@ impl Writer {
         out.push('\n');
         self.at = p;
     }
-    pub fn to_z(&mut self, z: f64, remark: &str, out: &mut String) {
+    pub fn go_z(&mut self, z: f64, remark: &str, out: &mut String) {
         if (self.at[2] - z).abs() >= CLOSE {
-            self.to_z_always(z, remark, out);
+            self.go_z_always(z, remark, out);
         }
     }
-    pub fn to_z_always(&mut self, z: f64, remark: &str, out: &mut String) {
+    pub fn go_z_always(&mut self, z: f64, remark: &str, out: &mut String) {
         let v = self.set.travel_speed_z;
         out.push_str("G1");
         axis(out, 'Z', z, PLACE);

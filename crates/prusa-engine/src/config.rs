@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 
 use crate::options::{def, Settings, Type, Value as Set};
-use crate::stream::Stream;
 
 /// A number, or a percentage of something else
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -41,17 +40,6 @@ pub const NOTHING: i32 = i32::MAX;
 #[derive(Default)]
 pub struct Table(HashMap<String, Value>);
 impl Table {
-    pub fn read(s: &mut Stream) -> Table {
-        let mut out = HashMap::new();
-        for (key, v) in s.list(|s| {
-            let key = s.text();
-            let numbers = s.list(|s| Share { value: s.f64(), percent: s.flag() });
-            (key, Value { numbers, texts: s.list(Stream::text) })
-        }) {
-            out.insert(key, v);
-        }
-        Table(out)
-    }
     pub fn of(s: &Settings) -> Table {
         let mut out = HashMap::new();
         for (key, v) in &s.0 {

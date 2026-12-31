@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 use serde_json::Value as Json;
 
 use crate::config::{Share, NOTHING};
-use crate::stream::Stream;
 use crate::text::{general, real, whole, Whole};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -575,28 +574,6 @@ pub fn profile(name: &str) -> &'static Settings {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings(pub BTreeMap<String, Value>);
 impl Settings {
-    /// From C++, to compare: `Bytes::settings`
-    pub fn unpack(s: &mut Stream) -> Settings {
-        let mut out = Settings::default();
-        s.list(|s| {
-            let key = s.text();
-            let nums = s.list(|s| Share { value: s.f64(), percent: s.flag() });
-            let texts = s.list(Stream::text);
-            let Some(d) = def(&key) else { return };
-            let v = match d.kind {
-                Type::Float | Type::Percent => Value::Nums(nums.iter().map(|n| n.value).collect()),
-                Type::Int | Type::Enum => Value::Ints(nums.iter().map(|n| n.value as i32).collect()),
-                Type::Text => Value::Texts(texts),
-                Type::Share => Value::Shares(nums),
-                Type::Point | Type::Point3 => {
-                    Value::Points(nums.chunks_exact(2).map(|p| [p[0].value, p[1].value]).collect())
-                }
-                Type::Bool => Value::Flags(nums.iter().map(|n| n.value as u8).collect()),
-            };
-            out.0.insert(key, v);
-        });
-        out
-    }
     pub fn has(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }

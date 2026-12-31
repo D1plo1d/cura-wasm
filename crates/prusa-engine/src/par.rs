@@ -11,17 +11,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
-/// Calls `run(ctx, i)` for each `i` below `count`, in any order, on any threads, and comes back once all are done.
-pub type Each = extern "C" fn(count: usize, ctx: *const c_void, run: extern "C" fn(*const c_void, usize));
-static EACH: OnceLock<Each> = OnceLock::new();
-
-/// Has somebody else's threads do all of it.
-#[no_mangle]
-pub extern "C" fn fast_threads(each: Each) {
-    let _ = EACH.set(each);
-}
-
-type Run = extern "C" fn(*const c_void, usize);
+type Run = fn(*const c_void, usize);
 struct Job {
     next: AtomicUsize,
     count: usize,
@@ -164,25 +154,24 @@ pub fn finish() {
 }
 
 fn run_all<F: Fn(usize) + Sync>(count: usize, large: bool, f: F) {
-    extern "C" fn run<F: Fn(usize) + Sync>(ctx: *const c_void, i: usize) {
+    fn run<F: Fn(usize) + Sync>(ctx: *const c_void, i: usize) {
         // SAFETY: it is the `f` below, which outlives all calls.
         unsafe { (*ctx.cast::<F>())(i) }
     }
-    match EACH.get() {
-        Some(each) if count > 1 => each(count, (&raw const f).cast(), run::<F>),
-        None if count > 1 && threads() > 1 => ask(&Job {
-            next: AtomicUsize::new(0),
-            count,
-            run: run::<F>,
-            ctx: (&raw const f).cast(),
-            failed: AtomicBool::new(false),
-            error: Mutex::new(None),
-            inside: Cell::new(0),
-            large,
-            below: Cell::new(std::ptr::null()),
-        }),
-        _ => (0..count).for_each(f),
+    if count < 2 || threads() == 1 {
+        return (0..count).for_each(f);
     }
+    ask(&Job {
+        next: AtomicUsize::new(0),
+        count,
+        run: run::<F>,
+        ctx: (&raw const f).cast(),
+        failed: AtomicBool::new(false),
+        error: Mutex::new(None),
+        inside: Cell::new(0),
+        large,
+        below: Cell::new(std::ptr::null()),
+    });
 }
 pub fn each<F: Fn(usize) + Sync>(count: usize, f: F) {
     run_all(count, false, f);
@@ -230,7 +219,7 @@ pub type Step<'a, T, E> = &'a (dyn Fn(usize, &mut T) -> Result<(), E> + Sync);
 /// Takes `count` things through all steps. Each step does one thing at a time, in order, and different steps can be done at once.
 /// No more than `most` things are on their way.
 pub fn line<T: Default + Send, E: Send>(count: usize, most: usize, steps: &[Step<T, E>]) -> Result<(), E> {
-    if threads() == 1 && EACH.get().is_none() {
+    if threads() == 1 {
         for i in 0..count {
             let mut t = T::default();
             steps.iter().try_for_each(|s| s(i, &mut t))?;
@@ -296,7 +285,7 @@ pub fn line<T: Default + Send, E: Send>(count: usize, most: usize, steps: &[Step
     };
     // With several prints other threads have better things to do than to wait here.
     let lanes = if LARGE.load(Relaxed) > 0 { 3 } else { steps.len() };
-    each(lanes.min(most).min(if EACH.get().is_some() { lanes } else { threads() }), lane);
+    each(lanes.min(most).min(threads()), lane);
     state.into_inner().unwrap_or_else(|e| e.into_inner()).wrong.map_or(Ok(()), Err)
 }
 

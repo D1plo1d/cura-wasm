@@ -768,12 +768,12 @@ impl<'a> Gen<'a> {
             }
             if height && i == 0 {
                 if (to[0] - self.w.at[0]).abs() < CLOSE && (to[1] - self.w.at[1]).abs() < CLOSE {
-                    self.w.to_z_always(to[2], remark, out);
+                    self.w.go_z_always(to[2], remark, out);
                 } else {
-                    self.w.to_xyz_always(to, remark, out);
+                    self.w.go_xyz_always(to, remark, out);
                 }
             } else {
-                self.w.to_xyz(to, remark, out);
+                self.w.go_xyz(to, remark, out);
             }
             self.last = Some(Pt::new(p[0], p[1]));
         }
@@ -803,14 +803,14 @@ impl<'a> Gen<'a> {
             }
             if *f.retract_length.at(id) > 0.0 && self.last.is_none() {
                 self.w.retract(false, false, out);
-                self.w.to_z_always(from_z + lift, "lift", out);
+                self.w.go_z_always(from_z + lift, "lift", out);
             }
             const REMARK: &str = "move to first layer point";
             if label {
                 self.label_now(out);
             }
-            self.w.to_xy_always([p[0], p[1]], REMARK, out);
-            self.w.to_z_always(p[2], REMARK, out);
+            self.w.go_xy_always([p[0], p[1]], REMARK, out);
+            self.w.go_z_always(p[2], REMARK, out);
             (self.outside_once, self.straight_once) = (false, false);
             self.last = Some(Pt::new(to[0], to[1]));
             self.w.at = p;
@@ -839,7 +839,7 @@ impl<'a> Gen<'a> {
         }
         for p in lifts::lifted(&way, from[2], &r) {
             let p = self.place3(p);
-            self.w.to_xyz_always(p, "layer change", out);
+            self.w.go_xyz_always(p, "layer change", out);
         }
     }
 
@@ -965,8 +965,8 @@ impl<'a> Gen<'a> {
                 const REMARK: &str = "move to print after unknown position";
                 self.retract_and_wipe(false, out);
                 self.label_now(out);
-                self.w.to_xy(self.place(start.at), REMARK, out);
-                self.w.to_z_always(self.z as f64, REMARK, out);
+                self.w.go_xy(self.place(start.at), REMARK, out);
+                self.w.go_z_always(self.z as f64, REMARK, out);
             }
             Some(last) if last != start.at => {
                 let remark = format!("move to first {remark}{on_bridge} point");
@@ -1129,7 +1129,7 @@ impl<'a> Gen<'a> {
         if !self.wipe.on && outer && self.layer.is_some() && self.region.perimeters > 1 && some {
             let far = scale(*self.fixed.nozzle_diameter.at(self.id()));
             if let Some(p) = hide_seam(&w.way, w.turned, far) {
-                self.w.to_xy(self.place(p), "move inwards before travel", out);
+                self.w.go_xy(self.place(p), "move inwards before travel", out);
                 self.last = Some(p);
             }
         }

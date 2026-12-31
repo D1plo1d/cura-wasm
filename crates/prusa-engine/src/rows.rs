@@ -53,8 +53,6 @@ pub struct Lines {
     pub lines: Shape,
     /// The outlines within which they are
     pub outer: Shape,
-    /// Which of those are holes, where that counts
-    pub holes: Vec<u8>,
     /// How far apart they are now
     pub spacing: f64,
     pub failed: bool,

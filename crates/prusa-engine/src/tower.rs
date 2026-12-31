@@ -74,7 +74,6 @@ pub struct Change {
     pub lines: Vec<Line>,
     pub start: P,
     pub end: P,
-    pub time: f32,
     pub priming: bool,
     /// Where the nozzle can be wiped after it
     pub wipe: Vec<P>,
@@ -225,7 +224,6 @@ struct Writer {
     tool: usize,
     flow: f32,
     hidden: bool,
-    time: f32,
     turn: f32,
     shift: f32,
     width: f32,
@@ -321,7 +319,6 @@ impl Writer {
             }
         }
         self.at = to;
-        self.time += way / self.feed * 60.0;
     }
     fn travel(&mut self, to: P, f: f32) {
         self.go(to, 0.0, f, false, true);
@@ -659,7 +656,6 @@ impl Tower {
             tool: self.tool,
             flow: self.flow,
             hidden: false,
-            time: 0.0,
             turn: 0.0,
             shift: 0.0,
             width: 0.0,
@@ -677,7 +673,6 @@ impl Tower {
             height: self.height,
             start: w.start,
             end: if priming { w.at } else { w.turned(w.at) },
-            time: w.time,
             priming,
             from: from as i32,
             to: self.tool as i32,
@@ -1370,21 +1365,6 @@ impl Tower {
             }
         }
         all
-    }
-    /// `get_z_and_depth_pairs`
-    pub fn depths(&self) -> Vec<P> {
-        let mut out = vec![[0.0, self.depth]];
-        let mut last = self.depth;
-        for l in &self.plan {
-            if l.depth < last - NEAR {
-                out.push([l.z, l.depth]);
-                last = l.depth;
-            }
-        }
-        if out[out.len() - 1][0] < self.tall - NEAR {
-            out.push([self.tall, 0.0]);
-        }
-        out
     }
 }
 

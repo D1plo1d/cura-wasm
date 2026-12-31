@@ -154,7 +154,7 @@ struct Joint<Z> {
     off: Point<Z>,
 }
 
-/// Outlines one after the other, as C++ gets them
+/// Outlines one after the other
 #[derive(Clone, Debug, Default)]
 pub struct Outlines<Z = ()> {
     pub points: Vec<Point<Z>>,

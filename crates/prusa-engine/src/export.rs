@@ -303,7 +303,7 @@ impl<'a> Export<'a> {
         heat_chamber(g, &start, *f.chamber_temperature.at(first), false, &mut put);
         let mut s = String::new();
         g.w.preamble(&mut s);
-        g.w.to_z(f.z_offset, "", &mut String::new());
+        g.w.go_z(f.z_offset, "", &mut String::new());
         put(s);
         if self.print.tower.is_none() || !f.single_extruder_multi_material_priming {
             let mut s = String::new();
@@ -351,10 +351,10 @@ impl<'a> Export<'a> {
                 one(&mut |s| g.retract_and_wipe(false, s));
                 one(&mut |s| g.stop(s));
                 let z = g.w.at[2];
-                one(&mut |s| g.w.to_z_always(z, "ensure z position", s));
+                one(&mut |s| g.w.go_z_always(z, "ensure z position", s));
                 let high = g.highest as f64;
                 let high = if z < high { high } else { z };
-                one(&mut |s| g.w.to_z_always(high, "ensure z position to clear all already printed objects", s));
+                one(&mut |s| g.w.go_z_always(high, "ensure z position to clear all already printed objects", s));
                 if let Some(l) = g.last {
                     let remark = "move to origin position for next object";
                     one(&mut |s| g.travel([l.x, l.y, nm(high)], [0, 0, nm(high)], 0, remark, false, false, s));
@@ -1090,7 +1090,7 @@ impl Gen<'_> {
             self.w.at = to;
             self.last = Some(self.point([to[0], to[1]]));
         } else if !first {
-            self.w.to_z_always(z, "simple layer change", out);
+            self.w.go_z_always(z, "simple layer change", out);
         } else {
             self.w.at[2] += f.z_offset;
         }

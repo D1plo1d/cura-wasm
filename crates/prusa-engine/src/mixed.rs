@@ -1,7 +1,5 @@
 //! Filaments that are mixed from others, one layer of this and one of that: PrusaSlicer's `FullSpectrum`
 
-use crate::stream::Stream;
-
 /// How many layers each step of a fade has at least, and how many steps there are at most
 const PER_BAND: usize = 10;
 const MOST_BANDS: usize = 11;
@@ -92,12 +90,6 @@ fn weights(stops: &[(usize, f64)], t: f64) -> Vec<f64> {
     out
 }
 impl Mixed {
-    pub fn read(s: &mut Stream) -> Mixed {
-        let part = |s: &mut Stream| (s.size(), s.f64());
-        let maybe = |s: &mut Stream| s.flag().then(|| s.f64());
-        let (id, parts) = (s.size(), s.list(part));
-        Mixed { id, parts, fade: s.flag().then(|| Fade { from: maybe(s), to: maybe(s), stops: s.list(part) }) }
-    }
     /// `expand_virtual_extruders`: all filaments it can be
     pub fn used(&self) -> impl Iterator<Item = usize> + '_ {
         let of = |p: &(usize, f64)| p.0;

@@ -8,7 +8,6 @@ use crate::geo::whole32;
 use crate::heights::EPSILON;
 use crate::options::{def, texts, Def, Settings, Type, Value};
 use crate::regex::Regex;
-use crate::stream::Stream;
 use crate::text::general;
 
 /// A value that is no setting
@@ -1617,52 +1616,4 @@ pub fn truth(code: &str, words: Words) -> Result<bool, String> {
         }
     };
     all().map_err(|w| message(code, &w))
-}
-
-/// Runs a code with what C++ packed, and says what differs from what it got.
-pub fn compare(s: &mut Stream) -> Option<String> {
-    let named = |s: &mut Stream| -> Named {
-        let one = |s: &mut Stream| {
-            let (key, kind) = (s.text(), s.size());
-            let nums = s.list(|s| Share { value: s.f64(), percent: s.flag() });
-            let texts = s.list(Stream::text);
-            let ints = || nums.iter().map(|n| n.value as i32).collect();
-            let plain = || nums.iter().map(|n| n.value).collect();
-            let (kind, many) = (Type::numbered(kind), kind & 0x4000 != 0);
-            let value = match kind {
-                Type::Float | Type::Percent => Value::Nums(plain()),
-                Type::Int | Type::Enum => Value::Ints(ints()),
-                Type::Text => Value::Texts(texts),
-                Type::Share => Value::Shares(nums),
-                Type::Point | Type::Point3 => {
-                    Value::Points(nums.chunks_exact(2).map(|p| [p[0].value, p[1].value]).collect())
-                }
-                Type::Bool => Value::Flags(nums.iter().map(|n| n.value as u8).collect()),
-            };
-            (key, Opt { kind, many, value })
-        };
-        s.list(one).into_iter().collect()
-    };
-    let (code, nozzle) = (s.text(), s.size());
-    let (given, known, settings) = (named(s), named(s), Settings::unpack(s));
-    let (mut out, mut global, mut random) = (named(s), named(s), 1);
-    let words = Words {
-        given: Some(&given),
-        known: Some(&known),
-        settings: &settings,
-        out: Some(&mut out),
-        global: Some(&mut global),
-        nozzle,
-        random: Some(&mut random),
-    };
-    let ours = process(&code, words);
-    let theirs = if s.flag() { Ok(s.text()) } else { Err(s.text()) };
-    let (their_out, their_global) = (named(s), named(s));
-    if ours != theirs {
-        return Some(format!("{ours:?} and not {theirs:?}"));
-    }
-    if ours.is_ok() && (out != their_out || global != their_global) {
-        return Some(format!("{out:?} {global:?} and not {their_out:?} {their_global:?}"));
-    }
-    None
 }

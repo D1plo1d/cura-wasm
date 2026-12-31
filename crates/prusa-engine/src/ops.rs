@@ -1,7 +1,6 @@
 //! PrusaSlicer's `ClipperUtils`: joining, cutting and growing outlines, with what comes out in the same order.
 
 use crate::clipper::{Fill, Kind, Op, Outlines, Pt};
-use crate::stream::Stream;
 use crate::walls::{Shape, Tools};
 
 /// `ExPolygons`: outlines, each with its holes after it
@@ -42,15 +41,6 @@ impl Islands {
     }
     pub fn append(&mut self, o: &Islands) {
         o.shape.iter().zip(&o.hole).for_each(|(p, h)| self.push(p, *h));
-    }
-    /// Takes one island after the other from a list of outlines.
-    pub fn read(s: &mut Stream) -> Islands {
-        let mut out = Islands::default();
-        for _ in 0..s.size() {
-            let hole = s.flag() as u8;
-            out.push(&s.points(), hole);
-        }
-        out
     }
     /// Some of its outlines
     pub fn some(&self, r: std::ops::Range<usize>) -> Islands {

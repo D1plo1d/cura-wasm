@@ -7,7 +7,7 @@ use boostvoronoi::utils::sort::sort;
 
 use crate::brim::{self, Brim, Skirt};
 use crate::clipper::{Fill, Op, Pt};
-use crate::config::{flavor, Fixed, OfObject, OfRegion, OfTower, Table};
+use crate::config::{flavor, Fixed, OfObject, OfRegion, OfTower};
 use crate::geo::whole32;
 use crate::holding::places;
 use crate::math::{cos, sin};
@@ -23,7 +23,6 @@ use crate::seam_points::{self, Below, Wall};
 use crate::seams::{self, Placed};
 use crate::sight;
 use crate::slices::{self, Mesh, Place};
-use crate::stream::Stream;
 use crate::surfaces::{kind, with};
 use crate::tower::{self, Tower};
 use crate::walls::Shape;
@@ -159,36 +158,6 @@ fn stopped() -> Trouble {
 }
 
 impl<'a> Job<'a> {
-    pub fn read(s: &mut Stream, meshes: &[Mesh<'a>]) -> Job<'a> {
-        let t = Table::read(s);
-        let (fixed, tower) = (Arc::new(Fixed::new(&t)), OfTower::new(&t));
-        let place = |s: &mut Stream| -> Place { std::array::from_fn(|_| std::array::from_fn(|_| s.f64())) };
-        let mut out = Job {
-            fixed,
-            tower,
-            object: OfObject::new(&t),
-            region: OfRegion::new(&t),
-            usual: OfRegion::new(&Table::read(s)),
-            regions: s.list(|s| OfRegion::new(&Table::read(s))),
-            at: [s.f64(), s.f64()],
-            turn: s.f64(),
-            mode: s.i32(),
-            codes: s.list(|s| Code { z: s.f64(), kind: s.i32(), nozzle: s.i32(), color: s.text(), text: s.text() }),
-            foot: s.f64(),
-            staggered: s.flag(),
-            sources: vec![],
-            things: vec![],
-        };
-        for _ in 0..s.size() {
-            out.sources.push(Source::read(s, meshes));
-            out.things.push(Thing {
-                regions: s.list(Stream::size),
-                copies: s.list(|s| Instance { at: s.point(), object: s.size(), copy: s.size(), places: s.list(place) }),
-                seams: s.list(|s| (place(s), [meshes[s.size()], meshes[s.size()]])),
-            });
-        }
-        out
-    }
     /// `first_merging_eps`
     fn joint(&self) -> f32 {
         let joint = |s: &&Source| {

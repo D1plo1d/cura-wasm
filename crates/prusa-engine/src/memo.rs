@@ -84,13 +84,11 @@ impl Store {
     }
 }
 /// Forgets everything, and keeps up to `most` bytes from now on.
-#[no_mangle]
-pub extern "C" fn fast_memo(most: usize) {
+pub fn keep(most: usize) {
     STORE.open(most);
 }
 /// The same for what a whole set has in common
-#[no_mangle]
-pub extern "C" fn fast_memo_lasting(most: usize) {
+pub fn keep_for_long(most: usize) {
     LASTING.open(most);
 }
 

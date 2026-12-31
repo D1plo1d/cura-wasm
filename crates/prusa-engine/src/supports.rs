@@ -181,8 +181,6 @@ pub struct Layer {
     pub z: f64,
     pub bottom: f64,
     pub height: f64,
-    pub above: Option<u32>,
-    pub below: Option<u32>,
     pub bridging: bool,
     pub area: Shape,
     pub contact: Option<Shape>,
@@ -714,14 +712,8 @@ impl Supports<'_> {
     /// `new_contact_layer`: one or two layers that hold an overhang, without areas
     fn new_contacts(&self, k: usize) -> Option<(Layer, Option<Layer>)> {
         let (s, l) = (self.set, &self.levels[k]);
-        let new = |z: f64, bottom: f64, height: f64| Layer {
-            kind: kind::TOP_CONTACT,
-            z,
-            bottom,
-            height,
-            above: Some(k as u32),
-            ..Layer::default()
-        };
+        let new =
+            |z: f64, bottom: f64, height: f64| Layer { kind: kind::TOP_CONTACT, z, bottom, height, ..Layer::default() };
         if k == 0 {
             return Some((new(s.raft_contact_top, s.raft_interface_top, s.contact_height), None));
         }
@@ -882,7 +874,6 @@ impl Supports<'_> {
                 height,
                 z: if s.soluble != 0 { above.z } else { l.z + height + s.gap_above },
                 bottom: l.z,
-                below: Some(k as u32),
                 bridging: s.soluble == 0 && s.thick_bridges != 0,
                 area: t.square(|t| t.offset(&touching, whole32(scale(s.line_width as f64)) as f32)),
                 ..Layer::default()
