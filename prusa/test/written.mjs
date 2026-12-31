@@ -116,7 +116,7 @@ for (let seed = a; seed <= b; seed++) {
     if (others) {
         const printer = JSON.parse(readFileSync(list[0][1].file, "utf8"));
         for (const p of printer.prints) p.config.gcode_substitutions = others;
-        list[0][1].file = `${out}/printer.json`, writeFileSync(list[0][1].file, JSON.stringify(printer));
+        list[0][1].file = `${out}/own.json`, writeFileSync(list[0][1].file, JSON.stringify(printer));
     }
     writeFileSync(`${out}/calls.json`, JSON.stringify(list));
     const p = spawnSync(program, ["run", `${out}/calls.json`, out], { env: { ...process.env, TELL: "1", TEXT: out, ...(any(3) ? {} : { CODES: seed }) }, encoding: "utf8", maxBuffer: 1 << 29 });

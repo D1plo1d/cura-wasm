@@ -91,9 +91,12 @@ impl Placed {
             }
             v
         };
+        // Layers above the last wall may not be there.
         match &*self.seams {
-            Seams::Chosen(all) => all[layer].iter().map(|c| give(Some(&c.spot), &c.outline)).collect(),
-            Seams::Open(all) => all[layer].iter().map(|o| give(None, &o.0)).collect(),
+            Seams::Chosen(all) => {
+                all.get(layer).into_iter().flatten().map(|c| give(Some(&c.spot), &c.outline)).collect()
+            }
+            Seams::Open(all) => all.get(layer).into_iter().flatten().map(|o| give(None, &o.0)).collect(),
         }
     }
     pub fn how(&self) -> (f64, bool, bool, &[u32]) {
