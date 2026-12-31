@@ -67,7 +67,7 @@ jobs:
           curl -sSfL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN/wasm-bindgen-$WASM_BINDGEN-x86_64-unknown-linux-musl.tar.gz | tar xz --strip-components 1 -C ~/.cargo/bin
           cd web && npm install --no-audit --no-fund
       - run: prusa/get.sh
-      - run: SLICERS=prusa WASM_OPT=$PWD/web/node_modules/.bin/wasm-opt ./build.sh target/prusa-profiles
+      - run: SLICERS=prusa WASM_OPT=$PWD/web/node_modules/.bin/wasm-opt ./build.sh prusa/profiles
       - run: mkdir cli && cp target/release/prusa-cli cli/ && node prusa/test/versus.mjs make cli/prusa-cli versus
       - uses: actions/upload-artifact@v4
         with:

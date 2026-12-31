@@ -90,8 +90,8 @@ It needs Rust 1.97 with `rust-src` and the `wasm32-unknown-unknown` target, `was
 ```sh
 git clone --depth 1 --branch 5.14.0 https://github.com/Ultimaker/Cura.git ../cura-source
 git clone --depth 1 --branch 5.14.0 https://github.com/Ultimaker/fdm_materials.git ../fdm_materials
-prusa/get.sh                                           # PrusaSlicer's profiles, into target/prusa-profiles
-./build.sh ../cura-source/resources ../fdm_materials target/prusa-profiles   # makes web/dist
+prusa/get.sh                                           # PrusaSlicer's profiles, into prusa/profiles
+./build.sh ../cura-source/resources ../fdm_materials prusa/profiles   # makes web/dist
 node web/serve.mjs                                     # http://localhost:8080
 ```
 
