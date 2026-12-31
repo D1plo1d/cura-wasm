@@ -60,9 +60,19 @@ fn now() -> (When, u64) {
     (When { utc: of(utc), here: of(here) }, at as u64)
 }
 
-/// A print with the models as the original reads them from a project
+/// A print with the models as the original reads them from a project. It writes one setting anew there: `handle_legacy_composite`.
 fn as_read(model: &Model, all: &Settings) -> Out<Made> {
-    let model = project::again(model);
+    let mut all = all.clone();
+    let kind = all.write("thumbnails_format");
+    let picture = |p: &str| {
+        let (size, kind) = p.trim().split_once('/').unwrap_or((p.trim(), &kind));
+        format!("{size}/{}", kind.to_ascii_uppercase())
+    };
+    let pictures: Vec<String> = all.text("thumbnails").split_terminator(',').map(picture).collect();
+    if !pictures.is_empty() {
+        all.read("thumbnails", &pictures.join(", "))?;
+    }
+    let (model, all) = (project::again(model), &all);
     let paints = Paints::new(&model, all.nums("nozzle_diameter").len());
     let (when, random) = now();
     let ask = Ask { when, random, drawn: true, tell: &|_| true };
