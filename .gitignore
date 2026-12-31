@@ -3,3 +3,4 @@ web/dist/
 web/data/
 node_modules/
 web/artifact/
+/prusa/profiles

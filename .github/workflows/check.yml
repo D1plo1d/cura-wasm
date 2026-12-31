@@ -9,8 +9,6 @@ env:
   CURA: 5.14.0
   RUST: 1.97.0
   WASM_BINDGEN: 0.2.130
-  EMSCRIPTEN: 4.0.9
-  BINARYEN: "134.a"
 
 jobs:
   test:
@@ -47,44 +45,37 @@ jobs:
           git clone --quiet --depth 1 --filter=blob:none --sparse --branch $CURA https://github.com/Ultimaker/Cura.git ../cura-source
           git -C ../cura-source sparse-checkout set resources
           git clone --quiet --depth 1 --branch $CURA https://github.com/Ultimaker/fdm_materials.git ../fdm_materials
-      - run: WASM_OPT=$PWD/web/node_modules/.bin/wasm-opt ./build.sh ../cura-source/resources ../fdm_materials
+      - run: SLICERS=cura WASM_OPT=$PWD/web/node_modules/.bin/wasm-opt ./build.sh ../cura-source/resources ../fdm_materials
       - run: cargo run --release --locked -p cura-cli -- check web/dist/data
       - uses: actions/upload-artifact@v4
         with: { name: app, path: web/dist }
       - uses: actions/upload-artifact@v4
         with: { name: cura-cli, path: target/release/cura-cli }
 
-  # PrusaSlicer's engine: its own C++ and the parts in Rust, compiled for the browser and for tests
   prusa:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install $RUST --profile minimal --component rust-src && rustup default $RUST && rustup target add wasm32-unknown-unknown
-      - uses: actions/cache@v4
-        with: { path: ~/.cache/ccache, key: "prusa-${{ github.run_id }}", restore-keys: prusa- }
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-directories: "target/prusa\ntarget/prusa_single" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
       - name: Tools
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ninja-build ccache clang-18 > /dev/null
-          git clone --quiet --depth 1 -b $EMSCRIPTEN https://github.com/emscripten-core/emsdk ~/emsdk
-          ~/emsdk/emsdk install $EMSCRIPTEN > /dev/null && ~/emsdk/emsdk activate $EMSCRIPTEN > /dev/null
-          curl -sSfL https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/binaryen-version_$BINARYEN-x86_64-linux.tar.gz | tar xz -C ~
-          echo ~/emsdk/upstream/emscripten >> $GITHUB_PATH
-          { echo "EM_CONFIG=$HOME/emsdk/.emscripten"; echo "EM_BINARYEN_ROOT=$HOME/binaryen-version_$BINARYEN"; echo EM_COMPILER_WRAPPER=ccache; echo CC=clang-18; echo CXX=clang++-18; } >> $GITHUB_ENV
+          curl -sSfL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN/wasm-bindgen-$WASM_BINDGEN-x86_64-unknown-linux-musl.tar.gz | tar xz --strip-components 1 -C ~/.cargo/bin
+          cd web && npm install --no-audit --no-fund
       - run: prusa/get.sh
-      - run: prusa/build.sh tests
-      - run: |
-          mkdir cli && cp target/prusa/native/prusa-cli target/prusa/prusa/prusa-cli.{js,wasm} cli/
-          # Safari has little stack, so natively 128 kB have to do for each thread.
-          printf '#!/bin/bash\nulimit -s 128\nexec "%s/cli/prusa-cli" "$@"\n' "$PWD" > little && chmod +x little
-          node prusa/test/versus.mjs make ./little versus
+      - run: SLICERS=prusa WASM_OPT=$PWD/web/node_modules/.bin/wasm-opt ./build.sh prusa/profiles
+      - run: mkdir cli && cp target/release/prusa-cli cli/ && node prusa/test/versus.mjs make cli/prusa-cli versus
       - uses: actions/upload-artifact@v4
         with:
           name: prusa
           path: |
             web/dist/prusa
             web/dist/prusa*
-            web/dist/pack_web.wasm
+            web/dist/engine.js
       - uses: actions/upload-artifact@v4
         with: { name: prusa-cli, path: cli }
       - uses: actions/upload-artifact@v4
@@ -108,7 +99,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: original, path: original }
 
-  # The G-code against that of PrusaSlicer, byte by byte, and sets of printers against each printer alone
+  # The G-code against that of PrusaSlicer, byte by byte, that of the page's own files against that, and sets of printers against
+  # each printer alone
   prusa-exact:
     needs: [prusa, original]
     runs-on: ubuntu-24.04
@@ -129,14 +121,14 @@ jobs:
       - run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq faketime > /dev/null
           chmod +x cli/prusa-cli original/{original,steady,prusa-slicer,prusa-slicer-steady}
-          printf '#!/bin/bash\nexec node --stack-size=4000 "%s/cli/prusa-cli.js" "$@"\n' "$PWD" > cli/wasm && chmod +x cli/wasm
       - if: matrix.part != 'sets'
-        run: node prusa/test/exact.mjs original/original web/dist/prusa work --ours cli/prusa-cli --ours cli/wasm --steady original/steady ${{ matrix.part }}
+        run: node prusa/test/exact.mjs original/original web/dist/prusa work --ours cli/prusa-cli --ours prusa/test/wasm.mjs --steady original/steady ${{ matrix.part }}
       - if: matrix.part == 'sets'
         run: |
           node prusa/test/profiles.mjs original/original original/resources/profiles cli/prusa-cli web/dist/prusa
           node prusa/test/same.mjs cli/prusa-cli web/dist/prusa work 1-30
-          node prusa/test/same.mjs cli/wasm web/dist/prusa work 31-42
+          # Safari gives a worker 512 kB.
+          STACK=0.5 node prusa/test/same.mjs prusa/test/wasm.mjs web/dist/prusa work 31-42
 
   prusa-speed:
     needs: [app, prusa, original]

@@ -7,7 +7,7 @@ export const canThread = () => self.crossOriginIsolated === true && typeof Share
  *  worker itself */
 const SLICERS = {
     cura: { several: "cura", one: "cura_single", self: 0 },
-    prusa: { several: "prusa", one: "prusa_single", self: 1, extra: "pack_web.wasm" },
+    prusa: { several: "prusa", one: "prusa_single", self: 1 },
 };
 
 export class Engine {
@@ -27,9 +27,9 @@ export class Engine {
         const kind = this.#kind, name = this.threads > 1 ? kind.several : kind.one, at = (file) => new URL(file, import.meta.url);
         // The page loads the module, and the workers' scripts import nothing: behind a service worker, which is what
         // makes some hosts' pages isolated, Safari keeps workers from loading anything themselves.
-        const load = (file = `${name}_bg.wasm`) => fetch(at(file));
-        const compiled = (file) => WebAssembly.compileStreaming(load(file)).catch(async () => WebAssembly.compile(await (await load(file)).arrayBuffer()));
-        const [module, extra] = await Promise.all([compiled(), kind.extra && compiled(kind.extra)]);
+        const load = () => fetch(at(`${name}_bg.wasm`));
+        const compiled = () => WebAssembly.compileStreaming(load()).catch(async () => WebAssembly.compile(await (await load()).arrayBuffer()));
+        const module = await compiled();
         // Safari's compiler goes on improving a module while it runs, and now and then crashes the page when several
         // workers share one. With a copy each it does not, but the first slice takes longer.
         const apart = this.threads > 1 && /^Apple/.test(navigator.vendor);
@@ -37,14 +37,13 @@ export class Engine {
         this.#worker = new Worker(at(`${name}.worker.js`));
         this.#worker.onmessage = ({ data }) => this.#answer(data);
         this.#worker.onerror = (e) => this.#fail(e.message || "The slicer could not start.");
-        const { memory, progress, stop } = await this.call("load", { threaded: this.threads > 1, module, extra });
+        const { memory, progress, stop } = await this.call("load", { threaded: this.threads > 1, module });
         if (this.threads > 1) {
             // The workers are made here and not by the slicer's own worker, which Safari cannot do
             // behind a service worker.
-            const more = this.threads - kind.self, ports = [];
+            const more = this.threads - kind.self;
             await Promise.all(Array.from({ length: more }, () => new Promise((ok, no) => {
-                // The name tells Emscripten's modules what they are.
-                const t = new Worker(at(`${name}.thread.js`), { name: "em-pthread" }), { port1, port2 } = new MessageChannel();
+                const t = new Worker(at(`${name}.thread.js`));
                 t.onmessage = ok;
                 t.onerror = (e) => {
                     const why = e.message || "A thread could not start.";
@@ -52,14 +51,13 @@ export class Engine {
                     // Whoever waits for this thread would wait for ever.
                     this.#fail(why);
                 };
-                if (kind.self) ports.push(port2);
-                t.postMessage({ module: own, memory, port: port1 }, [port1]);
+                t.postMessage({ module: own, memory });
                 this.#threads.push(t);
             })));
             this.#memory = memory;
             this.#progress = new Float32Array(memory.buffer, progress, 1);
             this.#stop = new Uint32Array(memory.buffer, stop, 1);
-            await this.call("threads", { n: more, ports }, ports);
+            await this.call("threads", more);
         }
         return this;
     }

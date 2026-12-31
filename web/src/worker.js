@@ -14,17 +14,17 @@ function sharedMemory(initial) {
 
 const calls = {
     /** `module` comes compiled from the page. The slicer's glue is in front of this script: see build.sh. */
-    async load({ threaded, module, extra }) {
+    async load({ threaded, module }) {
         wasm = wasm_bindgen;
         if (!threaded) {
-            await wasm({ module_or_path: module, extra });
+            await wasm({ module_or_path: module });
             return {};
         }
-        const memory = sharedMemory(wasm.pages || 64);
-        await wasm({ module_or_path: module, memory, extra });
+        const memory = sharedMemory(256);
+        await wasm({ module_or_path: module, memory });
         return { memory, progress: wasm.Slicer.progress_address(), stop: wasm.Slicer.stop_address() };
     },
-    threads({ n, ports }) { wasm.take?.(ports); wasm.start_threads(n); },
+    threads(n) { wasm.start_threads(n); },
     open({ base, materials }) { slicer = new wasm.Slicer(base, materials); },
     printer(json) { slicer.set_printer(json); },
     /** How many nozzles of the printer are in use */
@@ -70,9 +70,7 @@ const calls = {
     bundle(group) { return slicer.bundle(group); },
     /** What `pack` needs of each file of a print */
     parts(group) {
-        const list = slicer.parts(group);
-        return typeof list !== "string" ? list
-            : JSON.parse(list).map((p) => ({ ...p, gcode: slicer.gcode(p.file), flow: slicer.flow(p.file), areas: slicer.areas(p.file) }));
+        return JSON.parse(slicer.parts(group)).map((p) => ({ ...p, gcode: slicer.text(p.file), flow: slicer.flow(p.file), areas: slicer.areas(p.file) }));
     },
     /** One small file with those of both slicers. Only PrusaSlicer's worker has this. */
     pack: (parts) => wasm.Slicer.pack(parts),

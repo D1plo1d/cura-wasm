@@ -1,0 +1,19 @@
+[package]
+name = "prusa-engine"
+description = "PrusaSlicer 2.9.8 in Rust, with the same G-code to the byte"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+boostvoronoi = "0.12.1"
+miniz_oxide = "0.8"
+serde_json = { version = "1", features = ["preserve_order"] }
+smallvec = "1.15"
+
+[lints]
+workspace = true

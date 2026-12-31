@@ -1,0 +1,14 @@
+[package]
+name = "prusa-cli"
+description = "PrusaSlicer's engine on the command line, for tests and for comparing it with the original"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+prusa-engine = { path = "../../crates/prusa-engine" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints]
+workspace = true

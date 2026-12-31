@@ -1,6 +1,6 @@
 # Cura and PrusaSlicer in the browser
 
-[UltiMaker Cura](https://github.com/Ultimaker/Cura)'s slicer, ported to Rust and running as WebAssembly on all the cores of a phone or a computer. Models stay on the device: there is no server. [PrusaSlicer's engine](#prusaslicer) is there too, to choose where the printers are.
+[UltiMaker Cura](https://github.com/Ultimaker/Cura)'s slicer, ported to Rust and running as WebAssembly on all the cores of a phone or a computer. Models stay on the device: there is no server. [PrusaSlicer](#prusaslicer) is there too, ported in the same way, to choose where the printers are.
 
 ![The app on a desktop and on a phone](docs/app.jpg)
 
@@ -60,7 +60,7 @@ The app has a speed test under "⋯" that slices the same sample part, so any de
 
 ## PrusaSlicer
 
-The app also slices with PrusaSlicer 2.9.8: 249 printers with their nozzles, filaments and print profiles, all settings, painting, a file for each model, files for several printers at once and the same `.printpack`. It is being ported to Rust piece by piece. Outlines, walls, cutting the model into layers, and finding tops, bottoms and shells are Rust now ([docs/rust.md](docs/rust.md)), and the rest is still Prusa's own C++, compiled for the browser with a few patches. [docs/prusa.md](docs/prusa.md) says which, and what is left out.
+The app also slices with PrusaSlicer 2.9.8: 249 printers with their nozzles, filaments and print profiles, all settings, painting, a file for each model, files for several printers at once and the same `.printpack`. All of it is Rust now, with nothing left of Prusa's C++. [docs/prusa.md](docs/prusa.md) says where things are and what is left out, and [docs/prusa-quirks.md](docs/prusa-quirks.md) what it takes to give the same to the last bit.
 
 **The same G-code as PrusaSlicer 2.9.8**, down to the byte, comments included. The reference is its unchanged source built for 64-bit Linux:
 
@@ -90,24 +90,22 @@ It needs Rust 1.97 with `rust-src` and the `wasm32-unknown-unknown` target, `was
 ```sh
 git clone --depth 1 --branch 5.14.0 https://github.com/Ultimaker/Cura.git ../cura-source
 git clone --depth 1 --branch 5.14.0 https://github.com/Ultimaker/fdm_materials.git ../fdm_materials
-./build.sh ../cura-source/resources ../fdm_materials   # makes web/dist
+prusa/get.sh                                           # PrusaSlicer's profiles, into prusa/profiles
+./build.sh ../cura-source/resources ../fdm_materials prusa/profiles   # makes web/dist
 node web/serve.mjs                                     # http://localhost:8080
 ```
 
 `web/dist` is a static site. Threads need the headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Where a host cannot send them, as on GitHub Pages, a service worker adds them. Without either, the app slices on one core.
 
-PrusaSlicer's part is optional, and needs [Emscripten](https://emscripten.org) 4.0.9, [Binaryen](https://github.com/WebAssembly/binaryen/releases) 134.a in `EM_BINARYEN_ROOT`, CMake, Ninja and Clang. It takes a while the first time:
-
-```sh
-prusa/get.sh     # PrusaSlicer's source and its libraries, into target/prusa
-prusa/build.sh   # adds its files to web/dist
-```
+`SLICERS=cura` or `SLICERS=prusa` in front of `./build.sh` builds only one of the two.
 
 `node web/artifact.mjs` turns that into `web/artifact`, for a Claude artifact. Those are not isolated, so it slices on one core there.
 
 Tests: `cargo test --workspace --release` and, after a build, `node web/test/app.mjs`. With a CuraEngine that you give them, `web/test/exact.mjs` compares the G-code and `web/test/versus.mjs` the speed.
 
-There is also a command line: `cargo run --release -p cura-cli -- slice web/dist/data creality_ender3 out.gcode model.stl -s infill_sparse_density=30`.
+PrusaSlicer has its own in `prusa/test`: see [docs/prusa.md](docs/prusa.md).
+
+There are also command lines: `cargo run --release -p cura-cli -- slice web/dist/data creality_ender3 out.gcode model.stl -s infill_sparse_density=30`, and `prusa-cli`, which says what it can do.
 
 ## G-code for several printers
 
@@ -211,7 +209,7 @@ A setting that is not there yet says so in the app, and again after slicing if i
 | `crates/gcode-pack` | The G-code of a print for several printers in one file |
 | `crates/cura-web` | What the page calls, threads, and the memory allocator (the only `unsafe` in the slicer) |
 | `prusa` | PrusaSlicer's engine: how it is fetched, patched and compiled, what stands around it, and its tests |
-| `crates/prusa-fast` | The parts of PrusaSlicer that are in Rust: Clipper, Voronoi diagrams, walls, layers of a mesh, kinds of surfaces |
+| `crates/prusa-engine` | The parts of PrusaSlicer that are in Rust: Clipper, Voronoi diagrams, walls, layers of a mesh, kinds of surfaces |
 | `crates/pack-web` | Makes `.printpack` files from PrusaSlicer's G-code |
 | `tools/cura-cli` | Packs Cura's files for the web, and slices on the command line |
 | `web` | The app: plain JavaScript and WebGL 2, with no dependencies |
