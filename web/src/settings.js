@@ -94,8 +94,11 @@ export class Settings {
                 ...s.options.map(([k, v]) => el("option", { value: k }, v)));
             put = (n) => { field.value = n.value; };
         } else if (s.kind === "float" || s.kind === "int") {
-            field = el("input", { class: "field", id, inputMode: "decimal", autocomplete: "off", onfocus: () => field.select() });
+            // Answers to earlier changes come late, and must not take away what is being typed.
+            let typing = false;
+            field = el("input", { class: "field", id, inputMode: "decimal", autocomplete: "off", onfocus: () => { typing = false; field.select(); }, oninput: () => { typing = true; } });
             field.onchange = () => {
+                typing = false;
                 const v = number(field.value), n = row.setting;
                 let wrong = "";
                 if (!Number.isFinite(v) || (s.kind === "int" && !Number.isInteger(v))) wrong = s.kind === "int" ? "This has to be a whole number." : "This has to be a number.";
@@ -104,7 +107,7 @@ export class Settings {
                 bad.textContent = wrong;
                 if (!wrong) set(v);
             };
-            put = (n) => { if (document.activeElement !== field || !bad.textContent) field.value = plain(n.value); };
+            put = (n) => { if (document.activeElement !== field || !(typing || bad.textContent)) field.value = plain(n.value); };
         } else {
             const long = /gcode/.test(s.key) || String(s.value).includes("\n");
             field = el(long ? "textarea" : "input", { class: "field", id, spellcheck: false, autocomplete: "off", onchange: () => set(field.value) });
