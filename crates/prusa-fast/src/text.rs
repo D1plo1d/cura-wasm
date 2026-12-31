@@ -46,10 +46,14 @@ pub fn rounded(v: f64) -> f64 {
 
 /// What `<<` makes of a number: `%g`, six digits at most
 pub fn general(v: f64) -> String {
+    general_to(v, 6)
+}
+/// `%.*g`
+pub fn general_to(v: f64, most: i32) -> String {
     if v == 0.0 || !v.is_finite() {
         return format!("{v}").replace("NaN", "nan");
     }
-    let s = format!("{v:.5e}");
+    let s = format!("{v:.*e}", most as usize - 1);
     let (digits, power) = s.split_once('e').unwrap_or((&s, "0"));
     let power: i32 = power.parse().unwrap_or(0);
     let trim = |s: &str| {
@@ -59,8 +63,8 @@ pub fn general(v: f64) -> String {
             s.to_string()
         }
     };
-    if (-4..6).contains(&power) {
-        trim(&format!("{v:.*}", (5 - power) as usize))
+    if (-4..most).contains(&power) {
+        trim(&format!("{v:.*}", (most - 1 - power) as usize))
     } else {
         format!("{}e{}{:02}", trim(digits), if power < 0 { '-' } else { '+' }, power.abs())
     }

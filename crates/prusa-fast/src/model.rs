@@ -46,6 +46,91 @@ pub fn put_near(p: &[[f32; 4]; 3], c: V3) -> V3 {
 pub fn near(p: &Place) -> [[f32; 4]; 3] {
     p.map(|r| r.map(|v| v as f32))
 }
+/// `Transformation::get_scaling_factor`: how much larger it makes things along each axis. Takes the move apart as Eigen's
+/// `JacobiSVD` does.
+pub fn sizes(p: &Place) -> [f64; 3] {
+    type M = [[f64; 3]; 3];
+    const ONE: M = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    // For the columns, or with the matrix on its side for the rows
+    fn turn(m: &mut M, a: usize, b: usize, (c, s): (f64, f64)) {
+        for r in m {
+            let (x, y) = (r[a], r[b]);
+            r[a] = c * x + s * y;
+            r[b] = -s * x + c * y;
+        }
+    }
+    let flip = |m: &M| -> M { std::array::from_fn(|r| std::array::from_fn(|c| m[c][r])) };
+    let most = p.iter().flat_map(|r| &r[..3]).fold(0.0, |m: f64, v| m.max(v.abs()));
+    let by = if most == 0.0 { 1.0 } else { most };
+    let mut m: M = std::array::from_fn(|r| std::array::from_fn(|c| p[r][c] / by));
+    let (mut left, mut right) = (ONE, ONE);
+    let mut large = (0..3).map(|k| m[k][k].abs()).fold(0.0, f64::max);
+    let mut done = false;
+    while !done {
+        done = true;
+        for (a, b) in [(1, 0), (2, 0), (2, 1)] {
+            let least = f64::MIN_POSITIVE.max(2.0 * f64::EPSILON * large);
+            if !(m[a][b].abs() > least || m[b][a].abs() > least) {
+                continue;
+            }
+            done = false;
+            // `real_2x2_jacobi_svd`
+            let (t, d) = (m[a][a] + m[b][b], m[b][a] - m[a][b]);
+            let (c, s) = if d.abs() < f64::MIN_POSITIVE {
+                (1.0, 0.0)
+            } else {
+                let u = t / d;
+                let l = (1.0 + u * u).sqrt();
+                (u / l, 1.0 / l)
+            };
+            let x = c * m[a][a] + s * m[b][a];
+            let y = c * m[a][b] + s * m[b][b];
+            let z = -s * m[a][b] + c * m[b][b];
+            let twice = 2.0 * y.abs();
+            let (rc, rs) = if twice < f64::MIN_POSITIVE {
+                (1.0, 0.0)
+            } else {
+                let tau = (x - z) / twice;
+                let w = (tau * tau + 1.0).sqrt();
+                let t = 1.0 / if tau > 0.0 { tau + w } else { tau - w };
+                let sign = if t > 0.0 { 1.0 } else { -1.0 };
+                let n = 1.0 / (t * t + 1.0).sqrt();
+                (n, -sign * (y / y.abs()) * t.abs() * n)
+            };
+            // The first turn after the other one backwards
+            let (lc, ls) = (c * rc - s * -rs, c * -rs + s * rc);
+            let mut rows = flip(&m);
+            turn(&mut rows, a, b, (lc, ls));
+            m = flip(&rows);
+            turn(&mut left, a, b, (lc, ls));
+            turn(&mut m, a, b, (rc, -rs));
+            turn(&mut right, a, b, (rc, -rs));
+            large = large.max(m[a][a].abs().max(m[b][b].abs()));
+        }
+    }
+    let mut own: [f64; 3] = std::array::from_fn(|k| m[k][k].abs());
+    for k in (0..3).filter(|k| m[*k][*k] < 0.0) {
+        left.iter_mut().for_each(|r| r[k] = -r[k]);
+    }
+    own.iter_mut().for_each(|v| *v *= by);
+    for i in 0..3 {
+        let k = (i..3).fold(i, |k, j| if own[j] > own[k] { j } else { k });
+        if own[k] == 0.0 {
+            break;
+        }
+        if k != i {
+            own.swap(i, k);
+            left.iter_mut().chain(&mut right).for_each(|r| r.swap(i, k));
+        }
+    }
+    // Eigen adds up the last row the other way round.
+    let row = |r: usize, [a, b, c]: [f64; 3]| if r < 2 { a + b + c } else { a + (b + c) };
+    let both: M =
+        std::array::from_fn(|r| std::array::from_fn(|c| row(r, std::array::from_fn(|k| left[r][k] * right[c][k]))));
+    let part = |a: usize, b: usize, c: usize| both[0][a] * (both[1][b] * both[2][c] - both[1][c] * both[2][b]);
+    own[0] *= part(0, 1, 2) - part(1, 0, 2) + part(2, 0, 1);
+    std::array::from_fn(|r| row(r, std::array::from_fn(|k| right[r][k] * own[k] * right[r][k])).abs())
+}
 /// The least and the most of some corners, or else nothing
 pub fn reach(all: impl Iterator<Item = [f64; 3]>) -> [[f64; 3]; 2] {
     all.fold([[f64::MAX; 3], [-f64::MAX; 3]], |[low, high], c| {
@@ -114,6 +199,8 @@ impl Part {
 #[derive(Clone, Default)]
 pub struct Thing {
     pub name: String,
+    /// What it was read from
+    pub file: String,
     /// The first is what it is made of.
     pub parts: Vec<Part>,
     pub place: Place,

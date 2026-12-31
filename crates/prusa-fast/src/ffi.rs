@@ -2433,7 +2433,7 @@ type TakePiece = extern "C" fn(*mut c_void, i32, *const u8, usize);
 
 /// A print, and then what writes its G-code. The latter borrows from the first two, so it goes first.
 pub struct ExportHeld {
-    export: Option<export::Export>,
+    export: Option<export::Export<'static>>,
     print: *mut print::Print,
     host: *mut FastHost,
 }
@@ -2490,7 +2490,7 @@ pub unsafe extern "C" fn fast_export_ready(e: *mut ExportHeld, wrong: TakeText, 
     e.export = or_wrong(export::Export::new(&*e.print, &*e.host), wrong, ctx);
     e.export.is_some() as i32
 }
-unsafe fn ready<'a>(e: *const ExportHeld) -> &'a export::Export {
+unsafe fn ready<'a>(e: *const ExportHeld) -> &'a export::Export<'static> {
     (*e).export.as_ref().expect("fast_export_ready comes first")
 }
 fn pieces(all: export::Pieces, take: TakePiece, ctx: *mut c_void) {
@@ -2748,5 +2748,27 @@ pub unsafe extern "C" fn fast_code_differs(
 ) {
     if let Some(out) = crate::codes::compare(&mut Stream(list(data, length))) {
         take(ctx, out.as_ptr(), out.len());
+    }
+}
+/// Slices a model once more, all of it in Rust, and says what differs from what C++ made of it. `model` as for
+/// `fast_start_differs`, and `made` is what `crate::one::compare` reads.
+///
+/// # Safety
+/// As for `fast_whole_new`
+#[no_mangle]
+pub unsafe extern "C" fn fast_slice_differs(
+    model: *const u8,
+    length: usize,
+    made: *const u8,
+    size: usize,
+    meshes: *const FastMesh,
+    count: usize,
+    take: TakeText,
+    ctx: *mut c_void,
+) {
+    let meshes: Vec<slices::Mesh> = list(meshes, count).iter().map(|m| m.mesh()).collect();
+    let wrong = crate::one::compare(&mut Stream(list(model, length)), &mut Stream(list(made, size)), &meshes);
+    if let Some(wrong) = wrong {
+        take(ctx, wrong.as_ptr(), wrong.len());
     }
 }

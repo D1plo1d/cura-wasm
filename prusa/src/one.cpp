@@ -17,6 +17,10 @@
 #include "libslic3r/Format/OBJ.hpp"
 #include "libslic3r/Print.hpp"
 #include "process_in_rust.h"
+#ifdef COMPARE
+#include "bytes_in_rust.h"
+#include <ctime>
+#endif
 #include "setup.hpp"
 
 namespace prusa {
@@ -294,6 +298,43 @@ static void more_of_it(Model &model, const DynamicPrintConfig &config, unsigned 
 }
 #endif
 
+#ifdef COMPARE
+static Made slice_old(Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool with_preview,
+           const std::function<void(const std::function<void()> &)> &shapes_done);
+// The same again, all in Rust
+Made slice(Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool with_preview,
+           const std::function<void(const std::function<void()> &)> &shapes_done)
+{
+    const auto times = [](Bytes &out, const std::string &text) {
+        int         t[6] = {};
+        const auto  at   = text.find(" on ");
+        std::time_t now  = std::time(nullptr);
+        if (at != std::string::npos) std::sscanf(text.c_str() + at, " on %d-%d-%d at %d:%d:%d", t, t + 1, t + 2, t + 3, t + 4, t + 5);
+        for (int v : t) out.put(int32_t(v));
+        const std::tm *l = std::localtime(&now);
+        for (int v : {1900 + l->tm_year, 1 + l->tm_mon, l->tm_mday, l->tm_hour, l->tm_min, l->tm_sec}) out.put(int32_t(v));
+    };
+    try {
+        Made made = slice_old(model, config, progress, true, shapes_done);
+        compare_slice(model, config, [&](Bytes &out) {
+            const auto num = [&out](auto v) { out.put(v); };
+            times(out, (made.text.empty() ? made.gcode : made.text).substr(0, 200)), out.put(true);
+            out.text(made.gcode), out.text(made.text), num(made.time);
+            for (double v : made.times) num(v);
+            num(made.filament), num(made.grams), out.list(made.filaments, num), out.list(made.grams_each, num), out.size(made.layers);
+            out.list(made.path, num), out.list(made.path_layers, num), out.list(made.warnings, [&out](const std::string &s) { out.text(s); });
+        });
+        if (!with_preview) made.path.clear(), made.path_layers.clear();
+        return made;
+    } catch (const std::runtime_error &e) {
+        const std::string why = e.what();
+        if (!std::getenv("START") && why != "Stopped.") compare_slice(model, config, [&](Bytes &out) { times(out, ""), out.put(false), out.text(why); });
+        throw;
+    }
+}
+#define slice slice_old
+static
+#endif
 Made slice(Model &model, const DynamicPrintConfig &config, const std::function<bool(float)> &progress, bool with_preview,
            const std::function<void(const std::function<void()> &)> &shapes_done)
 {

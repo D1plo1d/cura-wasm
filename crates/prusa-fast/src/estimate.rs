@@ -33,6 +33,11 @@ pub struct Limit {
     count: i32,
 }
 impl Limit {
+    pub fn new(l: &[f64]) -> Limit {
+        let mut out = Limit { v: [0.0; 2], count: l.len().min(2) as i32 };
+        out.v.iter_mut().zip(l).for_each(|(v, l)| *v = *l as f32);
+        out
+    }
     fn at(&self, mode: usize) -> f32 {
         match self.count {
             0 => 0.0,

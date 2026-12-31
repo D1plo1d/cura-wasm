@@ -65,6 +65,12 @@ struct Bytes {
             case coPoints: { const auto &v = static_cast<const ConfigOptionVector<Vec2d> *>(o)->values; size(v.size() * 2); for (const Vec2d &p : v) number(p.x()), number(p.y()); break; }
             case coString: size(0), texts = {static_cast<const ConfigOptionString *>(o)->value}; break;
             case coStrings: size(0), texts = static_cast<const ConfigOptionVector<std::string> *>(o)->values; break;
+            case coEnums: {
+                const auto *v = static_cast<const ConfigOptionVectorBase *>(o);
+                size(v->size());
+                for (size_t i = 0; i < v->size(); ++i) number(static_cast<const ConfigOptionEnumsGeneric *>(o)->values[i]);
+                break;
+            }
             default: size(0);
             }
             list(texts, [this](const std::string &t) { text(t); });

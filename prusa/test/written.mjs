@@ -80,6 +80,13 @@ const all = {
     start_filament_gcode: [";start {filament_extruder_id} {layer_z}", ""],
     end_filament_gcode: [";end {filament_extruder_id} {e_retracted[0]}"],
     notes: ["", "one\\ntwo"],
+    binary_gcode: ["0", "0", "1"],
+    silent_mode: ["0", "1"],
+    gcode_substitutions: ["", "", "", '"M10(\\\\d)";"M10$1 ";"r";""', '"G1 ";"G1  ";"";"";"TYPE:";"type:";"i";"b"'],
+    start_gcode: ["", ";{scale[0]} {input_filename_base} {num_objects} {num_instances} {print_preset} {printer_preset} {filament_preset[0]}\n;{print_bed_min[0]} {print_bed_max[1]} {print_bed_size[0]} "
+        + "{first_layer_print_min[0]} {first_layer_print_max[1]} {first_layer_print_size[0]} {first_layer_print_convex_hull[0]}\n;{initial_tool} {current_extruder} {total_layer_count} {total_toolchanges} {has_wipe_tower} "
+        + "{has_single_extruder_multi_material_priming} {num_extruders} {is_extruder_used[0]} {is_extruder_used[1]} {wipe_tower_x} {wipe_tower_y} {wipe_tower_rotation_angle}\n;{retract_length[0]} {retract_lift[0]} {year} {month} "
+        + "{extruded_volume_total} {extruded_weight_total} {position[2]} {zhop} {local n = 3}{n * 2} {global all = 7}", "G28\nG1 Z5 e0 F3000 ; up\nM117 x*y\n  ;last"],
     avoid_crossing_curled_overhangs: ["0", "0", "1"],
 };
 const [program, data, out] = process.argv.slice(2, 5).map((p) => resolve(p)), [a, b] = (process.argv[5] || "1-20").split("-").map(Number); mkdirSync(out, { recursive: true });
@@ -101,9 +108,17 @@ for (let seed = a; seed <= b; seed++) {
     if (c.avoid_crossing_perimeters === "1") c.avoid_crossing_curled_overhangs = "0";
     if (c.gcode_flavor === "klipper" && c.machine_limits_usage === "emit_to_gcode") c.machine_limits_usage = "ignore";
     if (c.spiral_vase === "1") Object.assign(one.changes, { perimeters: "1", top_solid_layers: "0", fill_density: "0%", support_material: "0", raft_layers: "0", thin_walls: "0", complete_objects: "1", ironing: "0" });
+    // The page can only give one text for each nozzle, so these go into the printer.
+    const others = c.gcode_substitutions; delete c.gcode_substitutions;
     if (only) Object.assign(one.changes, only);
     if (last) for (const f of old(last)) rmSync(f);
-    writeFileSync(`${out}/calls.json`, JSON.stringify(calls(data, stl, one)));
+    const list = calls(data, stl, one);
+    if (others) {
+        const printer = JSON.parse(readFileSync(list[0][1].file, "utf8"));
+        for (const p of printer.prints) p.config.gcode_substitutions = others;
+        list[0][1].file = `${out}/printer.json`, writeFileSync(list[0][1].file, JSON.stringify(printer));
+    }
+    writeFileSync(`${out}/calls.json`, JSON.stringify(list));
     const p = spawnSync(program, ["run", `${out}/calls.json`, out], { env: { ...process.env, TELL: "1", TEXT: out, ...(any(3) ? {} : { CODES: seed }) }, encoding: "utf8", maxBuffer: 1 << 29 });
     last = p.pid;
     same += [...p.stderr.matchAll(/^G-code: the same/gm)].length;

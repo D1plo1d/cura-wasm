@@ -588,13 +588,13 @@ fn shrink(all: &Settings, used: &[usize]) -> f64 {
     }
 }
 
-/// What differs between a job made here and what C++ made of the same model
-pub fn compare(model: &mut Stream, theirs: &mut Stream, meshes: &[Mesh]) -> Option<String> {
-    let said = (model.text(), model.list(Stream::text));
+/// Settings and a model from C++, to compare
+pub fn unpack(model: &mut Stream, meshes: &[Mesh]) -> (Settings, Model) {
     let place = |s: &mut Stream| -> Place { std::array::from_fn(|_| std::array::from_fn(|_| s.f64())) };
     let all = Settings::unpack(model);
     let things = model.list(|s| Item {
         name: s.text(),
+        file: s.text(),
         place: place(s),
         own: Settings::unpack(s),
         parts: s.list(|s| {
@@ -617,6 +617,12 @@ pub fn compare(model: &mut Stream, theirs: &mut Stream, meshes: &[Mesh]) -> Opti
         mode: model.i32(),
         codes: model.list(|s| Code { z: s.f64(), kind: s.i32(), nozzle: s.i32(), color: s.text(), text: s.text() }),
     };
+    (all, model)
+}
+/// What differs between a job made here and what C++ made of the same model
+pub fn compare(model: &mut Stream, theirs: &mut Stream, meshes: &[Mesh]) -> Option<String> {
+    let said = (model.text(), model.list(Stream::text));
+    let (all, model) = unpack(model, meshes);
     let theirs = format!("{:#?}", Job::read(theirs, meshes));
     let paints = Paints::new(&model, all.nums("nozzle_diameter").len());
     let ours = Job::new(&model, &paints, &all);

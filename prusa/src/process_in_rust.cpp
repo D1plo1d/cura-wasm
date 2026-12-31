@@ -148,16 +148,12 @@ static Bytes pack(const Print &print, Meshes &m)
 }
 
 #ifdef COMPARE
-extern "C" void fast_start_differs(const uint8_t *model, size_t length, const uint8_t *data, size_t size, const FastMesh *meshes, size_t count, FastTakeText take, void *ctx);
-void compare_start(const Print &print, const Model &model, const DynamicPrintConfig &config, const std::string &why, const std::vector<std::string> &odd)
+// A model and its settings, for `start::unpack`
+static void pack_model(Meshes &m, Bytes &out, const Model &model, const DynamicPrintConfig &config)
 {
-    Meshes      m;
-    const Bytes theirs = pack(print, m);
-    Bytes       out;
-    out.text(why), out.list(odd, [&out](const std::string &s) { out.text(s); });
     out.settings(config);
     out.list(model.objects, [&](const ModelObject *o) {
-        out.text(o->name), place(out, o->instances.front()->get_matrix()), out.settings(o->config.get());
+        out.text(o->name), out.text(o->input_file), place(out, o->instances.front()->get_matrix()), out.settings(o->config.get());
         out.list(o->volumes, [&](const ModelVolume *v) {
             out.size(size_t(v->type())), out.text(v->name), place(out, v->get_matrix()), m.mesh(out, v->mesh().its), out.settings(v->config.get());
             for (const FacetsAnnotation *f : {&v->supported_facets, &v->seam_facets, &v->mm_segmentation_facets, &v->fuzzy_skin_facets}) {
@@ -174,10 +170,29 @@ void compare_start(const Print &print, const Model &model, const DynamicPrintCon
     const auto &codes = model.custom_gcode_per_print_z();
     out.put(model.wipe_tower().position.x()), out.put(model.wipe_tower().position.y()), out.put(double(model.wipe_tower().rotation)), out.put(int32_t(codes.mode));
     out.list(codes.gcodes, [&out](const CustomGCode::Item &i) { out.put(i.print_z), out.put(int32_t(i.type)), out.put(int32_t(i.extruder)), out.text(i.color), out.text(i.extra); });
+}
+extern "C" void fast_start_differs(const uint8_t *model, size_t length, const uint8_t *data, size_t size, const FastMesh *meshes, size_t count, FastTakeText take, void *ctx);
+void compare_start(const Print &print, const Model &model, const DynamicPrintConfig &config, const std::string &why, const std::vector<std::string> &odd)
+{
+    Meshes      m;
+    const Bytes theirs = pack(print, m);
+    Bytes       out;
+    out.text(why), out.list(odd, [&out](const std::string &s) { out.text(s); });
+    pack_model(m, out, model, config);
     std::string wrong;
     fast_start_differs(out.data(), out.s.size(), theirs.data(), theirs.s.size(), m.meshes.data(), m.meshes.size(), take, &wrong);
     if (!wrong.empty()) std::fprintf(stderr, "start: something else\n%s\n", wrong.c_str());
     if (std::getenv("START")) throw Slic3r::SlicingError("Only the start");
+}
+extern "C" void fast_slice_differs(const uint8_t *model, size_t length, const uint8_t *made, size_t size, const FastMesh *meshes, size_t count, FastTakeText take, void *ctx);
+void compare_slice(const Model &model, const DynamicPrintConfig &config, const std::function<void(Bytes &)> &made)
+{
+    Meshes      m;
+    Bytes       out, theirs;
+    std::string wrong;
+    pack_model(m, out, model, config), made(theirs);
+    fast_slice_differs(out.data(), out.s.size(), theirs.data(), theirs.s.size(), m.meshes.data(), m.meshes.size(), take, &wrong);
+    if (!wrong.empty()) std::fprintf(stderr, "all in Rust: something else\n%s\n", wrong.c_str());
 }
 #endif
 

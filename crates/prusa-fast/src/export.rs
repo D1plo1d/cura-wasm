@@ -52,15 +52,15 @@ pub struct Totals {
     pub tower_cost: f64,
     pub highest: f64,
 }
-pub struct Export {
+pub struct Export<'a> {
     runs: Vec<Run>,
     known: Known,
     /// Which copy comes when, if all are printed together
     order: Vec<(usize, usize)>,
-    gen: Mutex<Gen<'static>>,
+    gen: Mutex<Gen<'a>>,
     tolerance: f64,
     percent: f64,
-    print: &'static Print,
+    print: &'a Print,
 }
 
 /// `ObjectLayerToPrint::print_z`
@@ -187,8 +187,8 @@ fn volumetric(print: &Print) -> f64 {
     }
 }
 
-impl Export {
-    pub fn new(print: &'static Print, host: &'static dyn Host) -> Out<Export> {
+impl<'a> Export<'a> {
+    pub fn new(print: &'a Print, host: &'a dyn Host) -> Out<Export<'a>> {
         let f = &print.fixed;
         let mut runs = vec![];
         for r in &print.runs {
@@ -227,8 +227,12 @@ impl Export {
     pub fn count(&self, run: usize) -> usize {
         self.runs[run].levels.len()
     }
-    fn gen(&self) -> std::sync::MutexGuard<'_, Gen<'static>> {
+    fn gen(&self) -> std::sync::MutexGuard<'_, Gen<'a>> {
         self.gen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// What changes the nozzle, up to its number
+    pub fn change(&self) -> &'static str {
+        self.gen().w.change_prefix()
     }
     /// Where the nozzle is
     pub fn at(&self) -> [f64; 3] {
