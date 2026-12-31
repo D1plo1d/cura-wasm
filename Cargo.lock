@@ -486,6 +486,7 @@ name = "prusa-fast"
 version = "0.1.0"
 dependencies = [
  "boostvoronoi",
+ "miniz_oxide",
  "serde_json",
  "smallvec",
 ]

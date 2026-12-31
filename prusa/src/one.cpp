@@ -71,6 +71,19 @@ void Shape::put(const std::string &name, const std::string &path, TriangleMesh &
     model->add_object(name.c_str(), path.c_str(), std::move(mesh));
 }
 
+#ifdef COMPARE
+extern "C" void fast_file_differs(FastText name, const char *data, size_t length, const Vec3f *corners, size_t corner_count, const Vec3f *centred, const double *middle, const Vec3i *faces, size_t face_count, FastTakeText take, void *ctx);
+static void compare_file(const std::string &name, const char *data, size_t size, const Shape *s)
+{
+    std::string wrong;
+    const ModelVolume *v = s ? s->model->objects.front()->volumes.front() : nullptr;
+    const auto *faces = v ? &v->mesh().its.indices : nullptr;
+    const Vec3d middle = v ? v->get_offset() : Vec3d::Zero();
+    fast_file_differs({name.data(), name.size()}, data, size, s ? s->corners.data() : nullptr, s ? s->corners.size() : 0, v ? v->mesh().its.vertices.data() : nullptr, middle.data(), faces ? faces->data() : nullptr, faces ? faces->size() : 0,
+        [](void *to, const char *text, size_t length) { static_cast<std::string *>(to)->append(text, length); }, &wrong);
+    if (!wrong.empty()) std::fprintf(stderr, "%s: something else\n%s\n", name.c_str(), wrong.c_str());
+}
+#endif
 std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t size)
 {
     auto       shape = std::make_shared<Shape>();
@@ -98,11 +111,17 @@ std::shared_ptr<Shape> load(const std::string &name, const char *data, size_t si
         }
     } catch (const std::exception &) { ok = false; }
     std::remove(path.c_str());
+#ifdef COMPARE
+    if (!ok || mesh.empty()) compare_file(name, data, size, nullptr);
+#endif
     if (!ok || mesh.empty())
         throw std::runtime_error(name + " could not be read.");
     shape->put(name, end[1] == '3' ? "" : path, std::move(mesh));
     ModelObject &o = *shape->model->objects.front();
     o.input_file   = name;
+#ifdef COMPARE
+    compare_file(name, data, size, shape.get());
+#endif
     return shape;
 }
 

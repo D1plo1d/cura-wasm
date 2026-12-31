@@ -131,6 +131,15 @@ pub fn sizes(p: &Place) -> [f64; 3] {
     own[0] *= part(0, 1, 2) - part(1, 0, 2) + part(2, 0, 1);
     std::array::from_fn(|r| row(r, std::array::from_fn(|k| right[r][k] * own[k] * right[r][k])).abs())
 }
+pub fn bounds<'a>(mut all: impl Iterator<Item = &'a V3>) -> [V3; 2] {
+    let Some(first) = all.next() else { return [[0.0; 3]; 2] };
+    all.fold([*first; 2], |[low, high], c| {
+        [
+            std::array::from_fn(|k| if low[k] < c[k] { low[k] } else { c[k] }),
+            std::array::from_fn(|k| if c[k] < high[k] { high[k] } else { c[k] }),
+        ]
+    })
+}
 /// The least and the most of some corners, or else nothing
 pub fn reach(all: impl Iterator<Item = [f64; 3]>) -> [[f64; 3]; 2] {
     all.fold([[f64::MAX; 3], [-f64::MAX; 3]], |[low, high], c| {
@@ -151,10 +160,13 @@ pub struct Shape {
     pub middle: [f64; 3],
 }
 impl Shape {
-    /// `ModelVolume::center_geometry_after_creation`
     pub fn new(name: String, read: Vec<V3>, faces: Vec<Face>) -> Shape {
-        let used = faces.iter().flatten().map(|c| read[*c as usize].map(|v| v as f64));
-        let [low, high] = reach(used);
+        let bounds = bounds(read.iter());
+        Shape::within(name, read, faces, bounds)
+    }
+    /// `ModelVolume::center_geometry_after_creation`: `bounds` is what it was within before anything was repaired.
+    pub fn within(name: String, read: Vec<V3>, faces: Vec<Face>, bounds: [V3; 2]) -> Shape {
+        let [low, high] = bounds.map(|c| c.map(|v| v as f64));
         let middle: [f64; 3] = std::array::from_fn(|k| (low[k] + high[k]) / 2.0);
         let by = middle.map(|v| -(v as f32));
         let corners = if by == [0.0; 3] {

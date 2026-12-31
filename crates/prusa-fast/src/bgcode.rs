@@ -25,15 +25,24 @@ const HEATSHRINK: u16 = 3;
 /// No block has more G-code than that.
 const MOST: usize = 65536;
 
-fn checksum(parts: &[&[u8]]) -> u32 {
-    let mut v = u32::MAX;
-    for c in parts.iter().flat_map(|p| p.iter()) {
-        v ^= *c as u32;
-        for _ in 0..8 {
+const SUMS: [u32; 256] = {
+    let mut out = [0; 256];
+    let mut k = 0;
+    while k < 256 {
+        let mut v = k as u32;
+        let mut n = 0;
+        while n < 8 {
             v = if v & 1 != 0 { v >> 1 ^ 0xEDB8_8320 } else { v >> 1 };
+            n += 1;
         }
+        out[k] = v;
+        k += 1;
     }
-    !v
+    out
+};
+/// CRC32
+pub fn checksum(parts: &[&[u8]]) -> u32 {
+    !parts.iter().flat_map(|p| p.iter()).fold(u32::MAX, |v, c| v >> 8 ^ SUMS[(v as u8 ^ c) as usize])
 }
 /// `length`: how long the data is before it is packed
 fn block(kind: u16, how: u16, length: usize, encoding: u16, data: &[u8], out: &mut Vec<u8>) {

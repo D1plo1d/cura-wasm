@@ -2772,3 +2772,42 @@ pub unsafe extern "C" fn fast_slice_differs(
         take(ctx, wrong.as_ptr(), wrong.len());
     }
 }
+/// Reads a model file once more, and says what differs from the corners and faces that C++ got: none if it could not read it
+///
+/// # Safety
+/// All have to be as long as it says next to them.
+#[no_mangle]
+pub unsafe extern "C" fn fast_file_differs(
+    name: FastText,
+    data: *const u8,
+    length: usize,
+    corners: *const slices::V3,
+    corner_count: usize,
+    centred: *const slices::V3,
+    middle: *const [f64; 3],
+    faces: *const slices::Face,
+    face_count: usize,
+    take: TakeText,
+    ctx: *mut c_void,
+) {
+    let theirs = (list(corners, corner_count), list(faces, face_count));
+    let wrong = match crate::files::read(&String::from_utf8_lossy(list(name.text, name.length)), list(data, length)) {
+        Err(e) if theirs.1.is_empty() => return drop(e),
+        Err(e) => e,
+        Ok(s) => {
+            let bits = |l: &[slices::V3]| l.iter().map(|c| c.map(f32::to_bits)).collect::<Vec<_>>();
+            if bits(&s.read) == bits(theirs.0) && s.faces == theirs.1 {
+                if bits(&s.corners) != bits(list(centred, corner_count)) || s.middle != *middle {
+                    let why = format!("in the middle of {:?} and not {:?}", s.middle, *middle);
+                    take(ctx, why.as_ptr(), why.len());
+                }
+                return;
+            }
+            let at = s.read.iter().zip(theirs.0).position(|(a, b)| a != b);
+            let face = s.faces.iter().zip(theirs.1).position(|(a, b)| a != b);
+            let (a, b) = ((s.read.len(), s.faces.len()), (corner_count, face_count));
+            format!("{a:?} and not {b:?} corners and faces, first {at:?} and {face:?}")
+        }
+    };
+    take(ctx, wrong.as_ptr(), wrong.len());
+}
