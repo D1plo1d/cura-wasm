@@ -64,24 +64,24 @@ The app also slices with PrusaSlicer 2.9.8: 249 printers with their nozzles, fil
 
 **The same G-code as PrusaSlicer 2.9.8**, down to the byte, comments included. The reference is its unchanged source built for 64-bit Linux:
 
-- 54 prints chosen to use every kind of wall, infill, support, seam and wipe tower, and 120 with printers, settings and models picked at random. All that can be sliced are the same, natively and in WebAssembly. In one of six the original does not agree with itself from run to run, as with fuzzy skin or the numbers of its labels. Those are held against the original with only that settled.
+- 60 prints chosen to use every kind of wall, infill, support, seam and wipe tower, and 120 with printers, settings and models picked at random. All that can be sliced are the same, natively and in WebAssembly. In one of six the original does not agree with itself from run to run, as with fuzzy skin or the numbers of its labels. Those are held against the original with only that settled.
 - The settings of 243 printers as they come. The original's command line refuses the other six.
 - In sets of printers, each file is the same as for that printer alone.
 
 The builds for Windows and Mac were not compared.
 
-One print takes about as long in Chrome as with PrusaSlicer itself. How long five take depends on how much their profiles have in common, as each has to get just what it gets alone. The sample part, "speed" being PrusaSlicer's time for one print against the browser's for five:
+One print takes about half as long in Chrome as with PrusaSlicer itself on the same machine. How long five take depends on how much their profiles have in common, as each has to get just what it gets alone. The sample part, "speed" being PrusaSlicer's time for one print against the browser's for five:
 
 | Five printers at once | PrusaSlicer, one print | Chrome, five | speed | WebKit (Safari's engine), five | speed |
 |---|---|---|---|---|---|
-| Four cores (EPYC 9V45): of one maker | 2.53 s | 2.36 s | 107% | 2.62 s | 97% |
-| Of five makers, all with 0.2 mm layers | 2.56 s | 5.63 s | 46% | 6.24 s | 41% |
-| Of five makers, as they come | 2.63 s | 6.22 s | 42% | 7.15 s | 37% |
-| Three cores (Apple M1): of one maker | 3.81 s | 2.64 s | 144% | 3.49 s | 109% |
-| Of five makers, all with 0.2 mm layers | 2.91 s | 6.83 s | 43% | 7.71 s | 38% |
-| Of five makers, as they come | 3.19 s | 8.35 s | 38% | 7.79 s | 41% |
+| Four cores (EPYC 7763): of one maker | 3.86 s | 2.70 s | 143% | 2.86 s | 135% |
+| Of five makers, all with 0.2 mm layers | 3.85 s | 7.64 s | 50% | 7.91 s | 49% |
+| Of five makers, as they come | 4.00 s | 8.73 s | 46% | 9.18 s | 44% |
+| Three cores (Apple M1): of one maker | 2.94 s | 1.96 s | 150% | 2.00 s | 147% |
+| Of five makers, all with 0.2 mm layers | 3.28 s | 4.96 s | 66% | 5.86 s | 56% |
+| Of five makers, as they come | 3.20 s | 5.87 s | 55% | 5.71 s | 56% |
 
-One of them alone takes 1.30 to 2.53 s in Chrome there. Memory stays below 650 MB. It has not been timed on a phone.
+One of them alone takes 1.29 to 2.55 s in Chrome there. Memory stays below 600 MB. It has not been timed on a phone.
 
 ## Build and run
 
