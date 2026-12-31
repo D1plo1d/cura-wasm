@@ -390,13 +390,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pack-web"
-version = "0.1.0"
-dependencies = [
- "gcode-pack",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -486,12 +479,12 @@ dependencies = [
 name = "prusa-cli"
 version = "0.1.0"
 dependencies = [
- "prusa-fast",
+ "prusa-engine",
  "serde_json",
 ]
 
 [[package]]
-name = "prusa-fast"
+name = "prusa-engine"
 version = "0.1.0"
 dependencies = [
  "boostvoronoi",
@@ -506,7 +499,7 @@ version = "0.1.0"
 dependencies = [
  "gcode-pack",
  "js-sys",
- "prusa-fast",
+ "prusa-engine",
  "serde_json",
  "wasm-bindgen",
  "web-heap",

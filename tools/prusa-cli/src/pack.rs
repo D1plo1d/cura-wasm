@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 
-use prusa_fast::codes::{truth, Named, Opt, Words};
-use prusa_fast::options::{full, profile, unescape_all, Settings, Value};
+use prusa_engine::codes::{truth, Named, Opt, Words};
+use prusa_engine::options::{full, profile, unescape_all, Settings, Value};
 use serde_json::{json, Map, Value as Json};
 
 type Out<T> = Result<T, String>;
@@ -164,7 +164,7 @@ fn normal(s: &mut Settings, filament: bool) {
         OF_NOZZLES.iter().for_each(|k| fit(k, count));
     }
     if filament {
-        let lists = profile("filament").0.keys().filter(|k| prusa_fast::options::def(k).is_some_and(|d| d.many));
+        let lists = profile("filament").0.keys().filter(|k| prusa_engine::options::def(k).is_some_and(|d| d.many));
         lists.filter(|k| !k.starts_with("compatible_")).for_each(|k| fit(k, 1));
     }
     if s.has("gap_fill_speed") && s.num("gap_fill_speed") <= 0.0 && s.has("gap_fill_enabled") {
@@ -173,7 +173,7 @@ fn normal(s: &mut Settings, filament: bool) {
     let first = s.share("first_layer_height");
     if s.has("first_layer_height") && first.percent && s.has("layer_height") {
         let value = first.of(s.num("layer_height"));
-        s.set("first_layer_height", Value::Shares(vec![prusa_fast::config::Share { value, percent: false }]));
+        s.set("first_layer_height", Value::Shares(vec![prusa_engine::config::Share { value, percent: false }]));
     }
 }
 fn profiles(file: &File, kind: &str) -> Out<Vec<Profile>> {

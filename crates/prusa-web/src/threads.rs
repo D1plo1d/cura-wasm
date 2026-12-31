@@ -1,6 +1,6 @@
 //! Threads are web workers that the page starts: each calls `run_thread` and stays in it.
 
-use prusa_fast::par;
+use prusa_engine::par;
 use wasm_bindgen::prelude::*;
 
 /// Runs in a worker of its own until the page closes.

@@ -7,7 +7,7 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-prusa-fast = { path = "../../crates/prusa-fast" }
+prusa-engine = { path = "../../crates/prusa-engine" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [lints]

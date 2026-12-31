@@ -3,8 +3,10 @@
 // The clock stands still for all of them (faketime), as the G-code says when it was made. A few things come out differently
 // each time in the original, most of them only with several threads, so it has one here. `--steady` is the original with only
 // prusa/patches/same-each-time.patch, to compare those too.
-// Each print goes to the original as a project file, and to each program of ours. ORIGINAL= is where the original's files are
-// kept, to take them from there the next time. OUT=file.md gets a table.
+// Each print goes to the original as a project file that the first program of ours has written. In that, corners of models lose a
+// little of their last digit, so the same program slices the project's models too, and that is what has to be the same. Further
+// programs, such as prusa/test/wasm.mjs, get the calls of the page like the first, and are held against that one.
+// ORIGINAL= is where the original's files are kept, to take them from there the next time. OUT=file.md gets a table.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFile, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -26,7 +28,7 @@ const all = models(join(folder, "models"));
 if (kept) await mkdir(kept, { recursive: true });
 
 const run = (program, args) => new Promise((ok) => {
-    execFile("faketime", ["-f", "2026-01-01 00:00:00", program, ...args], { env: { ...process.env, FAKETIME_DONT_FAKE_MONOTONIC: "1" }, maxBuffer: 1 << 28, timeout: 900000 }, (error, out, err) => ok({ bad: !!error, said: `${out}${err}`.trim() }));
+    execFile("faketime", ["-f", "2026-01-01 00:00:00", program, ...args], { env: { ...process.env, READ: "1", FAKETIME_DONT_FAKE_MONOTONIC: "1" }, maxBuffer: 1 << 28, timeout: 900000 }, (error, out, err) => ok({ bad: !!error, said: `${out}${err}`.trim() }));
 });
 const body = (file) => readFile(file).catch(() => null);
 /** What is different, in a few words */
@@ -70,7 +72,12 @@ for (const [i, [name, one]] of list.entries()) {
     for (const [k, [program, ...more]] of ours.entries()) {
         const to = join(at, `ours${k}`);
         if (k) await mkdir(to);
-        const r = k ? await run(program, [...more, "run", join(at, "calls.json"), to]) : made, b = await body(join(k ? to : at, "0.gcode"));
+        const r = k ? await run(program, [...more, "run", join(at, "calls.json"), to]) : made, b = await body(k ? join(to, "0.gcode") : join(at, "0.read.gcode"));
+        if (k) {
+            const mine = await body(join(at, "0.gcode"));
+            results.push(mine || b ? difference(mine, b) + (b ? "" : `: ${r.said.slice(-160)}`) : "");
+            continue;
+        }
         // The original's command line prints beside the bed too. Its window does not, and nor do we.
         if (!b && r.said.includes("too large for this printer")) { outside++; results.push(""); continue; }
         let what = a || b ? difference(a, b) + (b ? "" : `: ${r.said.slice(-160)}`) : "";
@@ -81,7 +88,7 @@ for (const [i, [name, one]] of list.entries()) {
         results.push(what);
     }
     const wrong = results.some(Boolean);
-    if (wrong) bad++; else if (outside === ours.length) refused++; else if (varies) steadied++; else if (a) same++; else refused++;
+    if (wrong) bad++; else if (outside) refused++; else if (varies) steadied++; else if (a) same++; else refused++;
     const what = wrong ? results.map((r) => r || "same").join(" | ") : outside ? "beside the bed" : varies ? "same as the steady original" : a ? "same" : `both refuse: ${said.slice(0, 100)}`;
     rows.push(`| ${name} | ${one.printer} | ${a ? `${(a.length / 1e6).toFixed(1)} MB` : ""} | ${what} |`);
     console.log(`${i + 1}/${list.length} ${name}, ${one.printer}: ${what}`);

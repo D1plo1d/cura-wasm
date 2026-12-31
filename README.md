@@ -211,7 +211,7 @@ A setting that is not there yet says so in the app, and again after slicing if i
 | `crates/gcode-pack` | The G-code of a print for several printers in one file |
 | `crates/cura-web` | What the page calls, threads, and the memory allocator (the only `unsafe` in the slicer) |
 | `prusa` | PrusaSlicer's engine: how it is fetched, patched and compiled, what stands around it, and its tests |
-| `crates/prusa-fast` | The parts of PrusaSlicer that are in Rust: Clipper, Voronoi diagrams, walls, layers of a mesh, kinds of surfaces |
+| `crates/prusa-engine` | The parts of PrusaSlicer that are in Rust: Clipper, Voronoi diagrams, walls, layers of a mesh, kinds of surfaces |
 | `crates/pack-web` | Makes `.printpack` files from PrusaSlicer's G-code |
 | `tools/cura-cli` | Packs Cura's files for the web, and slices on the command line |
 | `web` | The app: plain JavaScript and WebGL 2, with no dependencies |

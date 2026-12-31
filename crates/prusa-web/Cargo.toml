@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 gcode-pack = { path = "../gcode-pack" }
 js-sys = "0.3"
-prusa-fast = { path = "../prusa-fast" }
+prusa-engine = { path = "../prusa-engine" }
 serde_json = { version = "1", features = ["preserve_order"] }
 wasm-bindgen = "0.2.130"
 web-heap = { path = "../web-heap" }

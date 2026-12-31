@@ -1,12 +1,12 @@
 //! What the web app calls, under the same names as in crates/cura-web, so that a page can use either slicer. What the calls do is
-//! in crates/prusa-fast/src/slicer.rs.
+//! in crates/prusa-engine/src/slicer.rs.
 
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 mod threads;
 
 use js_sys::{Array, Date, Float64Array, Reflect, Uint8Array};
-use prusa_fast::file::{Made, When};
-use prusa_fast::slicer;
+use prusa_engine::file::{Made, When};
+use prusa_engine::slicer;
 use serde_json::{json, Value as Json};
 use wasm_bindgen::prelude::*;
 

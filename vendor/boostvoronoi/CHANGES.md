@@ -21,7 +21,7 @@ builder by Andrii Sydorchuk, under the Boost Software License 1.0 (see LICENSE).
   or on which whole unit its vertex falls, then with pairs of floating point numbers, and in the end in the same steps
   as Boost, so that the last bits are those of Boost. Most events go away or are far from all others.
 - `Builder::build_quick` leaves the vertices as they were first worked out, each with a bound of how far off it may be,
-  and gives the events along, so that the last bits of any one can be had later. `crates/prusa-fast` uses it.
+  and gives the events along, so that the last bits of any one can be had later. `crates/prusa-engine` uses it.
 - `utils/sort.rs` sorts like GNU's `std::sort` and has the heap of its `std::priority_queue`: both leave equals in an
   order of their own, and results depend on it.
 - The beach line (`beach_line.rs`) is a linked list whose nodes also stand in a sorted row, in place of the skip list

@@ -1,6 +1,6 @@
 # PrusaSlicer's engine in the browser
 
-This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/prusa-fast`; the rest is its own C++, compiled to WebAssembly. `prusa/get.sh` fetches the source from Prusa's repository and applies `prusa/patches`; nothing of it is kept in this repository. Around it stand small replacements for what a browser has no use for or does otherwise.
+This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/prusa-engine`; the rest is its own C++, compiled to WebAssembly. `prusa/get.sh` fetches the source from Prusa's repository and applies `prusa/patches`; nothing of it is kept in this repository. Around it stand small replacements for what a browser has no use for or does otherwise.
 
 | | |
 |---|---|
@@ -8,7 +8,7 @@ This is PrusaSlicer 2.9.8 on its way to Rust. What has been moved is in `crates/
 | `prusa/patches/nothing-kept.patch` | A print keeps nothing for the next one: PrusaSlicer has values that stay as the first print of the program had them |
 | `prusa/patches/same-each-time.patch` | Where the original gives something else each time, one of its answers, always the same (below) |
 | `prusa/patches/faster.patch`, `patches/boost` | Calls to the parts in Rust, and the same results sooner: what nothing asks for is left out, and results that come up again are looked up |
-| `crates/prusa-fast` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them. `process_in_rust.cpp` hands a print over, `export_in_rust.cpp` has its G-code written |
+| `crates/prusa-engine` | The parts in Rust, see below. `prusa/src/fast.h` and `fast_more.h` are how C++ calls them. `process_in_rust.cpp` hands a print over, `export_in_rust.cpp` has its G-code written |
 | `prusa/shim/tbb*` | One pool of threads for all prints in place of oneTBB |
 | `prusa/shim/clipper` | Clipper's names for C++, with the work done in Rust |
 | `prusa/shim/wasm` | GCC's sorting, hash tables and random numbers, whose order ends up in the G-code |
