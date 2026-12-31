@@ -146,6 +146,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "wasm-bindgen",
+ "web-heap",
 ]
 
 [[package]]
@@ -500,6 +501,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "prusa-web"
+version = "0.1.0"
+dependencies = [
+ "gcode-pack",
+ "js-sys",
+ "prusa-fast",
+ "serde_json",
+ "wasm-bindgen",
+ "web-heap",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -743,6 +756,10 @@ checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "web-heap"
+version = "0.1.0"
 
 [[package]]
 name = "zmij"

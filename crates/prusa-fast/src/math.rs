@@ -1,6 +1,10 @@
 //! The maths of the C library that PrusaSlicer is linked with: glibc's, or in the browser its functions from `prusa/libm`. Those
 //! of Rust may differ in the last digit.
 
+#[cfg(target_os = "unknown")]
+pub use crate::glibc::{acos, asin, asinf, atan, atan2, cos, cosf, hypot, sin, sinf, tan, tanf};
+
+#[cfg(not(target_os = "unknown"))]
 mod c {
     extern "C" {
         pub fn sin(x: f64) -> f64;
@@ -17,6 +21,7 @@ mod c {
         pub fn asinf(x: f32) -> f32;
     }
 }
+#[cfg(not(target_os = "unknown"))]
 macro_rules! of_c {
     ($t:ty: $($name:ident($($x:ident),*)),*) => {
         $(pub fn $name($($x: $t),*) -> $t {
@@ -25,5 +30,7 @@ macro_rules! of_c {
         })*
     };
 }
+#[cfg(not(target_os = "unknown"))]
 of_c!(f64: sin(x), cos(x), tan(x), asin(x), acos(x), atan(x), atan2(y, x), hypot(x, y));
+#[cfg(not(target_os = "unknown"))]
 of_c!(f32: sinf(x), cosf(x), tanf(x), asinf(x));

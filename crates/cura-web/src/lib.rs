@@ -1,7 +1,5 @@
 //! What the web app calls: models, a printer's settings, and slicing on all cores.
 
-#[cfg(any(target_arch = "wasm32", test))]
-mod heap;
 mod paint;
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 mod threads;
@@ -21,7 +19,7 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
-static HEAP: heap::Heap = heap::Heap;
+static HEAP: web_heap::Heap = web_heap::Heap;
 
 /// How far the slicer is, as the bits of an `f32`. The page reads it from the shared memory.
 static PROGRESS: AtomicU32 = AtomicU32::new(0);
@@ -651,6 +649,10 @@ impl Slicer {
     }
     pub fn gcode(&self, file: usize) -> Vec<u8> {
         self.made.get(file).map_or(vec![], |m| m.out.gcode.clone())
+    }
+    /// The G-code as text, which it always is here
+    pub fn text(&self, file: usize) -> Vec<u8> {
+        self.gcode(file)
     }
     /// Every place the nozzle goes to, four numbers each: see `Output::path`
     pub fn path(&self, file: usize) -> Vec<f32> {

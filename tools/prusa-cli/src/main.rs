@@ -60,8 +60,16 @@ fn now() -> (When, u64) {
     (When { utc: of(utc), here: of(here) }, at as u64)
 }
 
+/// A print with the models as the original reads them from a project
+fn as_read(model: &Model, all: &Settings) -> Out<Made> {
+    let model = project::again(model);
+    let paints = Paints::new(&model, all.nums("nozzle_diameter").len());
+    let (when, random) = now();
+    let ask = Ask { when, random, drawn: true, tell: &|_| true };
+    prepare(&model, &paints, all, &ask)?.write(&model, &ask)
+}
 /// What the page does: a list of calls, `[name, arguments]`. A `file` is read, for a model, a printer or a picture. Then each file
-/// as G-code and as a project, and what each call gives.
+/// as G-code and as a project, and what each call gives. With READ=1 also the G-code of that project.
 fn run(calls: &str, to: &str) -> Out<()> {
     let mut slicer = Slicer::new();
     slicer.now = Some(now);
@@ -70,6 +78,10 @@ fn run(calls: &str, to: &str) -> Out<()> {
         slicer.watch = Some(Box::new(move |i: usize, model: &Model, all: &Settings| {
             if let Err(e) = write(&format!("{to}/{i}.3mf"), &project::write(model, all)) {
                 eprintln!("{e}");
+            }
+            if std::env::var_os("READ").is_some() {
+                let made = as_read(model, all).and_then(|m| write(&format!("{to}/{i}.read.gcode"), &m.gcode));
+                made.unwrap_or_else(|e| eprintln!("As a project: {e}"));
             }
         }));
     }

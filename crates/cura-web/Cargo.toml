@@ -17,9 +17,7 @@ js-sys = "0.3"
 rayon = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 wasm-bindgen = "0.2.130"
-
-# Only pulled in for random numbers that nothing here depends on.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-heap = { path = "../web-heap" }
 
 [lints]
 workspace = true

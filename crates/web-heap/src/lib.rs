@@ -3,8 +3,7 @@
 //! thread keeps freed blocks of up to 32 kB for itself, sorted by size, and goes to the shared
 //! store only for a batch at a time.
 //!
-//! This is the one place in the project with `unsafe` code: an allocator cannot be written
-//! without it.
+//! An allocator cannot be written without `unsafe` code.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;

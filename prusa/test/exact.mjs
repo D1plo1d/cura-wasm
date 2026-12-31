@@ -68,7 +68,9 @@ for (const [i, [name, one]] of list.entries()) {
     const [a, said] = await ask(original, "original"), results = [];
     let again, varies = false, outside = 0;
     for (const [k, [program, ...more]] of ours.entries()) {
-        const out = join(at, `ours${k}.gcode`), r = await run(program, [...more, "slice", "-", out, project]), b = await body(out);
+        const to = join(at, `ours${k}`);
+        if (k) await mkdir(to);
+        const r = k ? await run(program, [...more, "run", join(at, "calls.json"), to]) : made, b = await body(join(k ? to : at, "0.gcode"));
         // The original's command line prints beside the bed too. Its window does not, and nor do we.
         if (!b && r.said.includes("too large for this printer")) { outside++; results.push(""); continue; }
         let what = a || b ? difference(a, b) + (b ? "" : `: ${r.said.slice(-160)}`) : "";

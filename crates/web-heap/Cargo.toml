@@ -1,0 +1,10 @@
+[package]
+name = "web-heap"
+description = "An allocator for slicers that run on many threads in a browser"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

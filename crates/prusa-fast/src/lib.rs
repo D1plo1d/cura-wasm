@@ -23,6 +23,7 @@ pub mod ensure;
 pub mod estimate;
 pub mod export;
 pub mod external;
+#[cfg(not(target_os = "unknown"))]
 mod ffi;
 pub mod file;
 pub mod files;
@@ -31,6 +32,10 @@ pub mod fine;
 pub mod fitted;
 mod fuzzy;
 mod geo;
+#[cfg(any(target_os = "unknown", test))]
+mod glibc;
+#[cfg(any(target_os = "unknown", test))]
+mod glibc_tables;
 pub mod grow;
 pub mod hang;
 mod hashed;

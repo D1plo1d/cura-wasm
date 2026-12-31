@@ -264,6 +264,53 @@ impl Reader {
         Some(())
     }
 }
+/// A thing of one part is where that part is.
+fn settle(copies: &mut [Place], own: &mut Place) {
+    let moved = |p: &Place, own: &Place| after(p, own);
+    let Some(p) = copies.first() else { return };
+    let at = |p: &Place| [p[0][3], p[1][3], p[2][3]];
+    let (a, b) = (at(&moved(p, own)), at(p));
+    let long = |v: [f64; 3]| v[0] * v[0] + (v[1] * v[1] + v[2] * v[2]);
+    let far = long(std::array::from_fn(|k| a[k] - b[k]));
+    if far > 1e-12 * 1e-12 * long(a).min(long(b)) {
+        for p in copies {
+            let new = moved(p, own);
+            (0..3).for_each(|k| p[k][3] = new[k][3]);
+        }
+        (0..3).for_each(|k| own[k][3] = 0.0);
+    }
+}
+/// What the original has after it has read what `write` makes of a model. Numbers of corners lose a little on the way.
+pub fn again(model: &Model) -> Model {
+    let mut out = model.clone();
+    for t in &mut out.things {
+        for p in &mut t.parts {
+            let mut corners: Vec<V3> = p.shape.corners.iter().map(|c| put(&p.place, *c).map(|v| v as f32)).collect();
+            let mut faces = p.shape.faces.clone();
+            if turned(&p.place) {
+                faces.iter_mut().for_each(|f| f.swap(0, 2));
+            }
+            let used = || faces.iter().flatten().copied();
+            if let (Some(low), Some(high)) = (used().min(), used().max()) {
+                corners = corners[low as usize..=high as usize].to_vec();
+                faces.iter_mut().flatten().for_each(|c| *c -= low);
+            }
+            if volume(&corners, &faces) < 0.0 {
+                faces.iter_mut().for_each(|f| f.swap(1, 2));
+            }
+            p.shape = std::sync::Arc::new(Shape::new(p.shape.name.clone(), corners, faces));
+            p.place = p.shape.place();
+        }
+        if let [p] = &mut t.parts[..] {
+            settle(std::slice::from_mut(&mut t.place), &mut p.place);
+        }
+    }
+    out
+}
+fn turned(m: &Place) -> bool {
+    let part = |a: usize, b: usize, c: usize| m[0][a] * (m[1][b] * m[2][c] - m[1][c] * m[2][b]);
+    part(0, 1, 2) - part(1, 0, 2) + part(2, 0, 1) < 0.0
+}
 /// `its_compactify_vertices`
 fn compact(corners: &mut Vec<V3>, faces: &mut [Face]) {
     let mut used = vec![false; corners.len()];
@@ -403,21 +450,7 @@ pub fn mesh(d: &[u8]) -> Option<Raw> {
     let mut faces: Vec<Face> = vec![];
     for o in &mut r.objects {
         if let [(_, own, _)] = &mut o.volumes[..] {
-            // A thing of one part is where that part is.
-            let moved = |p: &Place| after(p, own);
-            if let Some(p) = o.copies.first() {
-                let at = |p: &Place| [p[0][3], p[1][3], p[2][3]];
-                let (a, b) = (at(&moved(p)), at(p));
-                let long = |v: [f64; 3]| v[0] * v[0] + (v[1] * v[1] + v[2] * v[2]);
-                let far = long(std::array::from_fn(|k| a[k] - b[k]));
-                if far > 1e-12 * 1e-12 * long(a).min(long(b)) {
-                    for p in &mut o.copies {
-                        let new = moved(p);
-                        (0..3).for_each(|k| p[k][3] = new[k][3]);
-                    }
-                    (0..3).for_each(|k| own[k][3] = 0.0);
-                }
-            }
+            settle(&mut o.copies, own);
         }
         if o.copies.is_empty() {
             o.copies.push(HERE);
@@ -490,9 +523,7 @@ pub fn write(model: &Model, all: &Settings) -> Vec<u8> {
                     let _ = write!(paint[k], " slic3rpe:{name}=\"{s}\"");
                 }
             }
-            let m = &p.place;
-            let part = |a: usize, b: usize, c: usize| m[0][a] * (m[1][b] * m[2][c] - m[1][c] * m[2][b]);
-            let turned = part(0, 1, 2) - part(1, 0, 2) + part(2, 0, 1) < 0.0;
+            let turned = turned(&p.place);
             for (f, paint) in p.shape.faces.iter().zip(&paint) {
                 let [mut a, b, mut c] = f.map(|c| c + corner);
                 if turned {
