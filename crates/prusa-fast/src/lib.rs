@@ -79,6 +79,7 @@ pub mod seam_points;
 pub mod seams;
 pub mod setup;
 pub mod sight;
+pub mod slicer;
 pub mod slices;
 pub mod smooth;
 pub mod spiral;

@@ -171,9 +171,10 @@ struct Edge {
     which: i32,
 }
 #[derive(Default)]
-struct Edges(HashMap<[u32; 6], Vec<Edge>, std::hash::BuildHasherDefault<Hash>>);
+struct Edges(HashMap<[u32; 6], Vec<Edge>, Quick>);
+pub type Quick = std::hash::BuildHasherDefault<Hash>;
 #[derive(Default)]
-struct Hash(u64);
+pub struct Hash(u64);
 impl std::hash::Hasher for Hash {
     fn finish(&self) -> u64 {
         self.0 ^ self.0 >> 29

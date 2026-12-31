@@ -482,6 +482,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "prusa-cli"
+version = "0.1.0"
+dependencies = [
+ "prusa-fast",
+ "serde_json",
+]
+
+[[package]]
 name = "prusa-fast"
 version = "0.1.0"
 dependencies = [

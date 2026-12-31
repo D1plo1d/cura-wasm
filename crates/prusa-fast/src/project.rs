@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::files::{volume, Raw};
-use crate::model::{after, put, sizes, Shape, HERE};
+use crate::model::{after, put, sizes, Model, Shape, HERE};
+use crate::object::Kind;
 use crate::options::Settings;
 use crate::slices::{Face, Place, V3};
 use crate::text::real;
@@ -438,4 +439,150 @@ pub fn mesh(d: &[u8]) -> Option<Raw> {
         }
     }
     Some((corners, faces))
+}
+
+fn quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out += "&amp;",
+            '<' => out += "&lt;",
+            '>' => out += "&gt;",
+            '"' => out += "&quot;",
+            '\n' => out += "&#10;",
+            '\r' => out += "&#13;",
+            '\t' => out += "&#9;",
+            c => out.push(c),
+        }
+    }
+    out
+}
+/// A project that PrusaSlicer reads as this model with these settings, for tests and to go on there. Mixed filaments are not in it.
+pub fn write(model: &Model, all: &Settings) -> Vec<u8> {
+    use std::fmt::Write;
+    let mut objects = String::new();
+    let mut build = String::new();
+    let mut abouts = String::new();
+    let mut heights = String::new();
+    let mut ranges = String::new();
+    let own = |out: &mut String, kind: &str, key: &str, v: &str| {
+        let _ = writeln!(out, "<metadata type=\"{kind}\" key=\"{key}\" value=\"{}\"/>", quoted(v));
+    };
+    for (id, t) in (1..).zip(&model.things) {
+        let _ = writeln!(objects, "<object id=\"{id}\" type=\"model\"><mesh><vertices>");
+        for p in &t.parts {
+            for c in &p.shape.corners {
+                let [x, y, z] = put(&p.place, *c).map(|v| v as f32);
+                let _ = writeln!(objects, "<vertex x=\"{x:?}\" y=\"{y:?}\" z=\"{z:?}\"/>");
+            }
+        }
+        objects += "</vertices><triangles>\n";
+        let _ = writeln!(abouts, "<object id=\"{id}\" instances_count=\"1\">");
+        own(&mut abouts, "object", "name", &t.name);
+        t.own.0.keys().for_each(|k| own(&mut abouts, "object", k, &t.own.write(k)));
+        let (mut corner, mut face) = (0, 0);
+        for p in &t.parts {
+            let mut paint = vec![String::new(); p.shape.faces.len()];
+            for (paints, name) in
+                p.paint.iter().zip(["custom_supports", "custom_seam", "mmu_segmentation", "fuzzy_skin"])
+            {
+                for (k, s) in paints.texts() {
+                    let _ = write!(paint[k], " slic3rpe:{name}=\"{s}\"");
+                }
+            }
+            let m = &p.place;
+            let part = |a: usize, b: usize, c: usize| m[0][a] * (m[1][b] * m[2][c] - m[1][c] * m[2][b]);
+            let turned = part(0, 1, 2) - part(1, 0, 2) + part(2, 0, 1) < 0.0;
+            for (f, paint) in p.shape.faces.iter().zip(&paint) {
+                let [mut a, b, mut c] = f.map(|c| c + corner);
+                if turned {
+                    std::mem::swap(&mut a, &mut c);
+                }
+                let _ = writeln!(objects, "<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"{paint}/>");
+            }
+            let last = face + p.shape.faces.len();
+            let _ = writeln!(abouts, "<volume firstid=\"{face}\" lastid=\"{}\">", last - 1);
+            own(&mut abouts, "volume", "name", &p.name);
+            let kind = match p.kind {
+                Kind::Part => "ModelPart",
+                Kind::Negative => "NegativeVolume",
+                Kind::Modifier => "ParameterModifier",
+                Kind::Blocker => "SupportBlocker",
+                Kind::Enforcer => "SupportEnforcer",
+            };
+            own(&mut abouts, "volume", "volume_type", kind);
+            p.own.0.keys().for_each(|k| own(&mut abouts, "volume", k, &p.own.write(k)));
+            abouts += "</volume>\n";
+            corner += p.shape.corners.len() as i32;
+            face = last;
+        }
+        objects += "</triangles></mesh></object>\n";
+        abouts += "</object>\n";
+        let m = &t.place;
+        let place: Vec<String> = (0..12).map(|k| m[k % 3][k / 3].to_string()).collect();
+        let _ = writeln!(build, "<item objectid=\"{id}\" transform=\"{}\" printable=\"1\"/>", place.join(" "));
+        if t.profile.len() >= 4 {
+            let all: Vec<String> = t.profile.iter().map(|v| format!("{v:.6}")).collect();
+            let _ = writeln!(heights, "object_id={id}|{}", all.join(";"));
+        }
+        if !t.ranges.is_empty() {
+            let _ = writeln!(ranges, "<object id=\"{id}\">");
+            for ([a, b], s) in &t.ranges {
+                let _ = writeln!(ranges, "<range min_z=\"{a}\" max_z=\"{b}\">");
+                for k in s.0.keys() {
+                    let _ = writeln!(ranges, "<option opt_key=\"{k}\">{}</option>", quoted(&s.write(k)));
+                }
+                ranges += "</range>\n";
+            }
+            ranges += "</object>\n";
+        }
+    }
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    let mut config = format!("; generated by {} on 2026-01-01 at 00:00:00 UTC\n\n", crate::file::BY);
+    for k in all.0.keys().filter(|k| *k != "compatible_printers") {
+        let _ = writeln!(config, "; {k} = {}", all.write(k));
+    }
+    let [x, y] = model.tower;
+    let mut files = vec![
+        ("[Content_Types].xml", format!("{head}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n<Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/>\n</Types>\n")),
+        ("_rels/.rels", format!("{head}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n<Relationship Target=\"/3D/3dmodel.model\" Id=\"rel-1\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>\n</Relationships>\n")),
+        ("3D/3dmodel.model", format!("{head}<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\">\n<metadata name=\"slic3rpe:Version3mf\">1</metadata>\n<metadata name=\"slic3rpe:MmPaintingVersion\">1</metadata>\n<metadata name=\"Application\">PrusaSlicer-2.9.8</metadata>\n<resources>\n{objects}</resources>\n<build>\n{build}</build>\n</model>\n")),
+        ("Metadata/Slic3r_PE_model.config", format!("{head}<config>\n{abouts}</config>\n")),
+        ("Metadata/Prusa_Slicer_wipe_tower_information.xml", format!("{head}<wipe_tower_information bed_idx=\"0\" position_x=\"{x}\" position_y=\"{y}\" rotation_deg=\"{}\"/>\n", model.turn)),
+    ];
+    if !heights.is_empty() {
+        files.push(("Metadata/Slic3r_PE_layer_heights_profile.txt", heights));
+    }
+    if !ranges.is_empty() {
+        let all = format!("{head}<objects>\n{ranges}</objects>\n");
+        files.push(("Metadata/Prusa_Slicer_layer_config_ranges.xml", all));
+    }
+    if !model.codes.is_empty() {
+        let mut out = format!("{head}<custom_gcodes_per_print_z bed_idx=\"0\">\n");
+        for c in &model.codes {
+            let gcode = match c.kind {
+                0 => all.text("color_change_gcode"),
+                1 => all.text("pause_print_gcode"),
+                2 => "tool_change",
+                3 => all.text("template_custom_gcode"),
+                _ => &c.text,
+            };
+            let _ = writeln!(
+                out,
+                "<code print_z=\"{}\" type=\"{}\" extruder=\"{}\" color=\"{}\" extra=\"{}\" gcode=\"{}\"/>",
+                c.z,
+                c.kind,
+                c.nozzle,
+                quoted(&c.color),
+                quoted(&c.text),
+                quoted(gcode)
+            );
+        }
+        let mode = ["SingleExtruder", "MultiAsSingle", "MultiExtruder"][(model.mode as usize).min(2)];
+        let _ = writeln!(out, "<mode value=\"{mode}\"/>\n</custom_gcodes_per_print_z>");
+        files.push(("Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml", out));
+    }
+    files.push(("Metadata/Slic3r_PE.config", config));
+    let files: Vec<_> = files.into_iter().map(|(name, s)| (name, s.into_bytes())).collect();
+    crate::zip::write(&files)
 }

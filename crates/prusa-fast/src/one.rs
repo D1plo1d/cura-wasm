@@ -19,8 +19,14 @@ pub struct Ask<'a> {
     /// Is told how far it is, up to 100, and says whether to go on
     pub tell: &'a (dyn Fn(i32) -> bool + Sync),
 }
+/// A print with all its shapes, for which the file is still to be written
+pub struct Ready<'a> {
+    whole: Whole<'a>,
+    all: Settings,
+    warnings: Vec<String>,
+}
 /// `all`: a full set of settings, see `Settings::finish`. `paints`: of this model, for as many nozzles
-pub fn slice(model: &Model, paints: &Paints, all: &Settings, ask: &Ask) -> Result<Made, String> {
+pub fn prepare<'a>(model: &'a Model, paints: &'a Paints, all: &Settings, ask: &Ask) -> Result<Ready<'a>, String> {
     if let Some(name) = too_large(model, all) {
         return Err(format!("{name} is too large for this printer."));
     }
@@ -32,23 +38,28 @@ pub fn slice(model: &Model, paints: &Paints, all: &Settings, ask: &Ask) -> Resul
         }
     }
     all.normal();
-    let all = &all;
-    let job = Job::new(model, paints, all);
-    let warnings = check(&job, model, all)?;
+    let job = Job::new(model, paints, &all);
+    let warnings = check(&job, model, &all)?;
     if job.sources.is_empty() {
         return Err("Nothing to print.".into());
     }
     let whole = Whole::new(job, ask.tell).map_err(|e| e.text())?;
-    let middle = ask.drawn.then(|| {
-        let bed = all.points("bed_shape");
-        std::array::from_fn(|k| {
-            let of = |f: fn(f64, f64) -> f64| bed.iter().map(|p| p[k]).reduce(f).unwrap_or(0.0);
-            (of(f64::min) + of(f64::max)) * 0.5
-        })
-    });
-    let goes = || (ask.tell)(90);
-    let made = write(whole, model, all, &ask.when, ask.random, middle, &goes)?;
-    Ok(Made { warnings, ..made })
+    Ok(Ready { whole, all, warnings })
+}
+impl Ready<'_> {
+    pub fn write(self, model: &Model, ask: &Ask) -> Result<Made, String> {
+        let all = &self.all;
+        let middle = ask.drawn.then(|| {
+            let bed = all.points("bed_shape");
+            std::array::from_fn(|k| {
+                let of = |f: fn(f64, f64) -> f64| bed.iter().map(|p| p[k]).reduce(f).unwrap_or(0.0);
+                (of(f64::min) + of(f64::max)) * 0.5
+            })
+        });
+        let goes = || (ask.tell)(90);
+        let made = write(self.whole, model, all, &ask.when, ask.random, middle, &goes)?;
+        Ok(Made { warnings: self.warnings, ..made })
+    }
 }
 
 /// What differs between what C++ made of a model and what comes out here
@@ -57,7 +68,7 @@ pub fn compare(model: &mut Stream, made: &mut Stream, meshes: &[Mesh]) -> Option
     let paints = Paints::new(&model, all.nums("nozzle_diameter").len());
     let time = |s: &mut Stream| std::array::from_fn(|_| s.i32());
     let ask = Ask { when: When { utc: time(made), here: time(made) }, random: 1, drawn: true, tell: &|_| true };
-    let ours = slice(&model, &paints, &all, &ask);
+    let ours = prepare(&model, &paints, &all, &ask).and_then(|r| r.write(&model, &ask));
     if !made.flag() {
         let why = made.text();
         // C++ also tells the names of its files.
