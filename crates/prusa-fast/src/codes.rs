@@ -329,16 +329,18 @@ impl<'s> Reader<'s, '_> {
     }
     /// Whether that comes next, after blanks
     fn is(&mut self, what: &str) -> Out<bool> {
+        let start = self.at;
         self.blank()?;
         let is = self.rest().starts_with(what.as_bytes());
-        self.at += if is { what.len() } else { 0 };
+        self.at = if is { self.at + what.len() } else { start };
         Ok(is)
     }
     fn word(&mut self, what: &str) -> Out<bool> {
+        let start = self.at;
         self.blank()?;
         let r = self.rest();
         let is = r.starts_with(what.as_bytes()) && !r.get(what.len()).is_some_and(|c| part_of_word(*c));
-        self.at += if is { what.len() } else { 0 };
+        self.at = if is { self.at + what.len() } else { start };
         Ok(is)
     }
     fn expected<T>(&self, tag: &str) -> Out<T> {
@@ -348,6 +350,7 @@ impl<'s> Reader<'s, '_> {
         if self.is(what)? {
             Ok(())
         } else {
+            self.blank()?;
             self.expected(if what.len() == 1 { "literal-char" } else { "literal-string" })
         }
     }
@@ -468,6 +471,7 @@ impl<'s> Reader<'s, '_> {
     /// What comes after `if`
     fn branches(&mut self) -> Out<String> {
         let mut out = None;
+        self.blank()?;
         let yes = self.condition("expect_operator")?;
         out = self.within(yes, |r| r.branch(false))?.or(out);
         while self.word("elsif")? {
@@ -766,7 +770,7 @@ impl<'s> Reader<'s, '_> {
             let e = self.table()?;
             self.need(")")?;
             return Ok(Some(e));
-        } else if let Some(v) = self.number() {
+        } else if let Some(v) = self.number()? {
             made = Some(v);
         } else if self.word("true")? {
             made = Some(Val::Bool(true));
@@ -784,7 +788,8 @@ impl<'s> Reader<'s, '_> {
         Ok(Some(Expr { v: if self.skipping() { Val::Empty } else { v }, at: Span { from, to } }))
     }
     /// With a dot or an exponent, or else a whole one
-    fn number(&mut self) -> Option<Val> {
+    fn number(&mut self) -> Maybe<Val> {
+        self.blank()?;
         let r = self.rest();
         let digits = |at: usize| r[at.min(r.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
         let whole = digits(0);
@@ -794,7 +799,7 @@ impl<'s> Reader<'s, '_> {
             n += 1 + digits(n + 1);
             exact = false;
         } else if whole == 0 {
-            return None;
+            return Ok(None);
         }
         if matches!(r.get(n), Some(b'e' | b'E')) {
             let sign = matches!(r.get(n + 1), Some(b'+' | b'-')) as usize;
@@ -805,9 +810,9 @@ impl<'s> Reader<'s, '_> {
             }
         }
         let s = &self.s[self.at..self.at + n];
-        let v = if exact { Val::Int(s.parse().ok()?) } else { Val::Num(s.parse().ok()?) };
-        self.at += n;
-        Some(v)
+        let v = if exact { s.parse().map(Val::Int).ok() } else { s.parse().map(Val::Num).ok() };
+        self.at += if v.is_some() { n } else { 0 };
+        Ok(v)
     }
     /// A text in quotes, or a pattern between slashes, with those
     fn quoted(&mut self, by: char) -> Maybe<Span> {
@@ -966,7 +971,7 @@ impl<'s> Reader<'s, '_> {
     }
     fn one_of(&mut self) -> Out<Expr> {
         const NO_TEXT: &str = "one_of(): First parameter (the string to match against) has to be a string value";
-        let what = self.needs_unary()?;
+        let what = self.must("one_of", Self::unary)?;
         let mut out = Expr { v: Val::Bool(false), at: what.at };
         if !self.is(",")? {
             return Ok(out);
@@ -1095,6 +1100,8 @@ impl<'s> Reader<'s, '_> {
                 out.index = Some(index);
             }
             out.at.to = to;
+        } else {
+            self.blank()?;
         }
         Ok(Some(out))
     }
@@ -1164,8 +1171,11 @@ impl<'s> Reader<'s, '_> {
         if self.is("(")? {
             let mut list = vec![];
             if !self.is(")")? {
+                let mut tag = "alternative";
+                self.blank()?;
                 loop {
-                    let e = self.needs_conditional()?;
+                    let e = self.must(tag, Self::conditional)?;
+                    tag = "conditional_expression";
                     if e.v != Val::Empty {
                         list.push(e);
                     }
