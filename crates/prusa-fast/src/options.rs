@@ -195,6 +195,14 @@ impl Value {
         }
         each!(self, l => grow(l, n))
     }
+    /// `resize`: exactly that many. New ones are like the first one, or the first of `o` if there is none.
+    pub fn fit(&mut self, n: usize, o: &Value) {
+        if self.len() == 0 && n > 0 && o.len() > 0 {
+            *self = o.only(0);
+        }
+        each!(self, l => l.truncate(n));
+        let _ = self.grow(n);
+    }
     /// `apply_override`: what a filament says, where it says something. Whether that changes anything
     pub fn override_with(&mut self, o: &Value) -> bool {
         let mut changed = false;
